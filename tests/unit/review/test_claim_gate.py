@@ -18,6 +18,7 @@ from appsec_review.config.inference_review import parse_inference_review_setting
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.teams import run_lane
+from appsec_review.retrieval import RetrievalGap
 from appsec_review.review import claim_gate
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.issue_stream import IssueGateWriter, Rating, merge_records, read_records
@@ -343,13 +344,13 @@ def test_an_outage_stops_the_lane_instead_of_vetting_everything(review) -> None:
     assert not VETTING_ROLES & set(review.model.roles)
 
 
-def test_a_fault_in_the_gate_fails_its_package_and_accounts_for_the_claims(review) -> None:
+def test_a_lookup_without_an_answer_in_the_gate_fails_its_package_and_accounts_for_the_claims(review) -> None:
     class Broken:
         vetting = EVERY_SEVERITY
 
         def settle(self, _lane, package_id, issues, **_options):
             if package_id == "hunt_pkg-sql":
-                raise ValueError("broken")
+                raise RetrievalGap("no answer")
             return gate(review.root / "attempt", PathJudge({ISOLATED: "reachable"}), vetting=EVERY_SEVERITY).settle(
                 "hunt", package_id, issues)
 
