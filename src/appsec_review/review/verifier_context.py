@@ -338,13 +338,16 @@ def _route(reachability: Any) -> dict[str, Any] | None:
               **({"certainty": EXACT if step.get("certain") and not step.get("judged") else POSSIBLE,
                   "how": HOW.get(step["edge"], str(step["edge"]).replace("_", " "))} if step.get("edge") else {})}
              for step in reachability.path if not never_shown(str(step.get("path") or ""))]
-    if not steps:
+    if not reachability.path:
         return {"known": "no", "note": _NO_ROUTE}
+    hidden = len(reachability.path) - len(steps)
     root = reachability.root if isinstance(reachability.root, Mapping) else {}
     starts = root.get("source") or str(root.get("kind") or "").replace("_", " ")
-    sure = reachability.state == "reachable" and all(step.get("certainty") != POSSIBLE for step in steps)
+    sure = not hidden and reachability.state == "reachable" and all(step.get("certainty") != POSSIBLE for step in steps)
+    notes = [f"{hidden} step(s) of this route are left out here, because their files are not shown to reviewers."] if hidden else []
+    notes += [] if sure else ["Not every step is established."]
     return {"known": EXACT if sure else POSSIBLE, **({"input_comes_in_at": starts} if starts else {}), "steps": steps,
-            "note": _ROUTE_LIMIT if sure else f"Not every step is established. {_ROUTE_LIMIT}"}
+            "note": " ".join([*notes, _ROUTE_LIMIT])}
 
 
 def _bytes(value: Any) -> int:

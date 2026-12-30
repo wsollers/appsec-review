@@ -298,6 +298,16 @@ def test_the_known_route_says_how_sure_it_is_and_what_it_does_not_show(steps, st
     assert "route_from_untrusted_input" not in context().task_input({})
 
 
+@pytest.mark.parametrize("hidden", [1, 3], ids=["one-step", "every-step"])
+def test_a_route_through_a_file_that_is_not_shown_says_so_and_is_not_exact(hidden):
+    path = [{"name": f"step{number}", "path": "AGENTS.md" if 3 - hidden <= number else "src/net.cpp", "line": 1,
+             **({"edge": "direct", "certain": True} if number else {})} for number in range(3)]
+    found = SimpleNamespace(state="reachable", path=path, root={"source": "network"})
+    route = context(reachability=found).task_input({})["route_from_untrusted_input"]
+    assert route["known"] == "possible" and len(route["steps"]) == 3 - hidden
+    assert f"{hidden} step(s) of this route are left out" in route["note"] and "AGENTS.md" not in json.dumps(route)
+
+
 # -- in a cell -----------------------------------------------------------------------------------------
 
 

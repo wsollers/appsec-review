@@ -356,7 +356,7 @@ Its first request already holds, as far as the run has them (`review/verifier_co
 | --- | --- |
 | `source_lines` | the functions around the claim's places and those its text names, whole as far as they fit |
 | `calls_around_the_claim` | the direct callers and callees of those functions, each `exact` or `possible`. If none is recorded, the request says that this does not mean that there are none |
-| `route_from_untrusted_input` | the result of the reachability check if the claim had one before, with its path (`exact`, `possible` or none found). A route does not show that the value is under outside control |
+| `route_from_untrusted_input` | the result of the reachability check if the claim had one before, with its path (`exact`, `possible` or none found). Steps in files that are not shown to reviewers are left out; the note counts them and the route is then only `possible`. A route does not show that the value is under outside control |
 | `source_notes` | what could not be given, and why |
 
 What a verifier names as missing at the end of a round (a file with lines, a function, the uses of a name) is given to all
