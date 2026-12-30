@@ -8,7 +8,7 @@ import sqlite3
 
 import pytest
 
-from appsec_review.reachability import Program, StoreError, query, query_pairs
+from appsec_review.reachability import evidence, Program, StoreError, query, query_pairs
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import load_export
@@ -176,6 +176,15 @@ def test_an_open_call_of_a_binary_keeps_every_pair_of_its_caller_open(program):
     assert (found["rows_used"], found["open_calls_added"]) == ({"open_call": 1}, 3)
     assert program.pair("helper", "second")["reasons"] == program.pair("helper", "idle")["reasons"] == ["unresolved_calls"]
     assert program.pair("idle", "second")["result"] == "not_reachable"
+
+
+def test_the_texts_of_open_calls_are_counted_and_limited(program, monkeypatch):
+    rows = [open_call("helper", 3), {**open_call("helper", 2), "basis": "jumps"}, open_call("parse")]
+    found = program.load((ONE, rows))
+    assert found["open_calls_added_by_basis"] == {"calls in the machine code": 4, "jumps": 2} and found["open_calls_added"] == 6
+    monkeypatch.setattr(evidence, "BASES", 1)
+    with pytest.raises(ValueError, match="more than 1 different texts"):
+        program.load((ONE, rows))
 
 
 def test_nothing_closes_an_open_call_that_only_a_binary_has(program):

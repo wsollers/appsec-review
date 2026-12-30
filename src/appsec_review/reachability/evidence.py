@@ -109,7 +109,7 @@ class Evidence:
         self._unnamed_functions = 0
         self._closed = 0
         self._not_open = 0
-        self._open_calls = 0                        # that only a binary has
+        self._open_calls: Counter[str] = Counter()  # that only a binary has, by basis
 
     # -- reading ----------------------------------------------------------------------------------------
     def add(self, builder: Builder) -> None:
@@ -357,6 +357,8 @@ class Evidence:
     def _open_call(self, row: dict[str, Any]) -> None:
         """A function has calls through a pointer that the export lacks. They have no place, so no row can close them."""
         _basis(row["basis"])
+        if row["basis"] not in self._open_calls and len(self._open_calls) >= BASES:
+            raise ValueError(f"more than {BASES} different texts in basis: it names the method, not the place")
         calls = _count(row["calls"], "calls")
         if not calls:
             raise ValueError("calls must be at least 1")
@@ -364,7 +366,7 @@ class Evidence:
             self._ignored["unknown_caller"] += 1
             return
         self._used["open_call"] += 1
-        self._open_calls += calls
+        self._open_calls[row["basis"]] += calls
         self._opened.append(Unresolved(row["caller"], kind="pointer"))
         self._waiting += 300
 
@@ -589,7 +591,8 @@ class Evidence:
             "edges_added": sum(count for _, count in added),
             "calls_with_target_set": store.execute("SELECT count(*) FROM set_calls").fetchone()[0],
             "open_calls_closed": self._closed, "open_calls_left_open": dict(sorted(self._left_open.items())),
-            "call_rows_without_open_call": self._not_open, "open_calls_added": self._open_calls,
+            "call_rows_without_open_call": self._not_open, "open_calls_added": self._open_calls.total(),
+            "open_calls_added_by_basis": dict(sorted(self._open_calls.items())),
             "gaps_lifted": lifted, "gaps_kept": kept, "functions_without_that_gap": without,
             "functions_with_unnamed_callers": dict(sorted(self._unnamed.items())),
             "disagreements": {name: count for name, count in sorted(self._disagreements.items()) if count},

@@ -197,8 +197,9 @@ class _Converter:
         self.not_found: dict[str, int] = {}
         self._elsewhere: set[tuple[int, int]] = set()   # lines with a pointer call that wasn't given to a caller
         self._somewhere: set[int] = set()               # callers with such a call at an unknown line
-        self._only_here: Counter[int] = Counter()       # by caller, the calls that the store lacks as open calls
-        self._only_among: Counter[frozenset[frozenset[int]]] = Counter()    # the same for calls that any of these can make
+        # By caller and kind of call, the calls that the store lacks as open calls, and the same for calls of one of several.
+        self._only_here: Counter[tuple[int, str]] = Counter()
+        self._only_among: Counter[tuple[frozenset[frozenset[int]], str]] = Counter()
         self._unsettled: set[int] = set()
         self._lists: dict[frozenset[int], tuple[int, ...]] = {}     # one object for each list of targets, so its id() names it
         self._sets: dict[int, tuple[str, int]] = {}     # by list of targets, the name of its set and _KINDS of its callers
@@ -467,6 +468,9 @@ class _Converter:
                 self.calls["direct_without_target"] += 1
                 self._count_without_place(site, set())
                 continue
+            if site.kind == "jump":
+                self._collect_jump(site, put)
+                continue
             callers, reason = self._callers(site)
             if proven := [result for result in site.results if result.proven]:
                 self._write_callers(site, proven, {caller[:2] for caller in callers}, put)
@@ -492,6 +496,18 @@ class _Converter:
                     place.indirect.setdefault((result.basis, result.proven), set()).add(result.targets)
         return places
 
+    def _collect_jump(self, site: Site, put: _Put) -> None:
+        """A jump to another function is a possible call, and one with an unknown target is an open call. It has no line."""
+        for result in site.results:
+            if not result.targets:
+                self._count_without_place(site, set(), result.basis)
+                self._somewhere.update(function for number in site.owners if (match := self.matches[number])
+                                       for function in match.functions)
+                continue
+            self._write_callers(site, [result], set(), put)
+            if any(self._is_nameless(address) for address in result.targets):
+                self._count_without_place(site, set())
+
     def _is_known(self, address: int) -> bool:
         """Whether a function of the store is or may be there."""
         found = self.one(address)
@@ -502,13 +518,13 @@ class _Converter:
         code = self.index.code.get(address)
         return code is None or not code.linkage and not any(self.index.symbols[number].name for number in code.symbols)
 
-    def _count_without_place(self, site: Site, placed: set[tuple[int, str]]) -> None:
+    def _count_without_place(self, site: Site, placed: set[tuple[int, str]], why: str = ONLY_HERE) -> None:
         """Count a call with unknown targets for each function that may make it and gets no row with a place for it."""
         callers = [number for number in site.owners if self.matches[number] is None or self._owner(number) not in placed]
         if site.around and any(self._why[number] for number in site.owners):
             callers += site.around
         if found := frozenset(functions for number in callers for functions in self.may_be(number)):
-            self._only_among[found] += 1
+            self._only_among[found, why] += 1
         elif not placed:
             self.calls["open_calls_without_caller"] += 1
 
@@ -594,14 +610,14 @@ class _Converter:
                     for number in around:
                         self._nameless[number] |= self._why[number] > 0
                 for targets in ((found.every,) if found.every else ()) + found.unsure:
-                    self._write_calls(site, address, targets, result.basis, callers, (why, names), put)
+                    self._write_calls(site, address, targets, result, callers, (why, names), put)
 
-    def _write_calls(self, site: Site, address: int, targets: tuple[int, ...], basis: str, callers: list[int],
+    def _write_calls(self, site: Site, address: int, targets: tuple[int, ...], result: Result, callers: list[int],
                      unnamed: tuple[str, str], put: _Put) -> None:
         """Write a call to these functions for each of its callers."""
         found, (why, names) = self.one(address), unnamed
-        sure, text = targets is found.every, basis + (found.notes if targets is found.every else UNSURE)
-        proven = sure and not found.possible
+        sure, text = targets is found.every, result.basis + (found.notes if targets is found.every else UNSURE)
+        proven = sure and not found.possible and result.proven
         for number in callers:
             if (pair := (self._owner(number), *((0, address) if sure else (1, id(targets))))) not in self._run[1]:
                 self._run[1].add(pair)
@@ -610,7 +626,7 @@ class _Converter:
                 if match.group >= 0:
                     self._unsettled.add(match.group)
                 for function in match.functions:
-                    self.calls["direct_without_place"] += 1
+                    self.calls["jump_rows" if site.kind == "jump" else "direct_without_place"] += 1
                     self._write_call(self.functions[function].key, address, targets, proven and match.exact and match.group < 0,
                                      text, LAMBDAS if match.group >= 0 else "" if match.exact else WEAK, put)
         if not why:
@@ -663,7 +679,8 @@ class _Converter:
         return tuple(_UNNAMED)[min(reasons) - 1], ("" if missing else "joined with ") + self._names(missing or around)
 
     def _names(self, numbers: Sequence[int]) -> str:
-        name = self.index.symbols[numbers[0]].name
+        first = self.index.symbols[numbers[0]]
+        name = first.name or first.linkage
         return name[:_NAME_CHARS] + (f" and {len(numbers) - 1} more" if len(numbers) > 1 else "")
 
     def _place_in_binary(self, site: Site, names: str) -> str:
@@ -752,7 +769,7 @@ class _Converter:
     def _count_open(self, at: _At, rows: Iterable[_Row], pointers: int) -> None:
         """The store must know of every pointer call that can have more targets, also if the source analysis doesn't have it."""
         if pointers and at not in self._open and not any(row.complete for row in rows):
-            self._only_here[at[0]] += pointers
+            self._only_here[at[0], ONLY_HERE] += pointers
 
     # -- functions whose callers are known, and functions that aren't there -----------------------------
     def _known(self) -> list[tuple[int, Absent, bool]]:
@@ -840,7 +857,9 @@ class _Converter:
     def _count_not_found(self) -> None:
         """Count the functions of the store without a body here. That proves nothing, so they get no row."""
         body, copy = set(), set()
+        # Only the code of a function has a linkage name, never an inlined copy.
         own = {number for code in self.index.code.values() for number in code.symbols}
+        own.update(number for number, symbol in enumerate(self.index.symbols) if symbol.linkage)
         for number, match in enumerate(self.matches):
             if match:
                 (body if number in own else copy).update(match.functions)
@@ -878,10 +897,10 @@ class _Converter:
                     with_targets.add(place)
         for found in self._caller_rows(known):
             put(found)
-        for lists, calls in self._only_among.items():
-            self._only_here.update(dict.fromkeys(frozenset().union(*lists), calls))
-        for caller, calls in sorted(self._only_here.items()):
-            put({"kind": "open_call", "caller": self.functions[caller].key, "calls": calls, "basis": ONLY_HERE})
+        for (lists, why), calls in self._only_among.items():
+            self._only_here.update(dict.fromkeys(((caller, why) for caller in frozenset().union(*lists)), calls))
+        for (caller, why), calls in sorted(self._only_here.items()):
+            put({"kind": "open_call", "caller": self.functions[caller].key, "calls": calls, "basis": why})
         put({"kind": "end", "rows": self.rows.total()})
         del self.rows["end"]
         self.open_calls = {"places": len(self._open_calls), "with_row": len(with_row), "with_targets": len(with_targets)}

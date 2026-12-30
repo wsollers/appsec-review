@@ -69,6 +69,8 @@ one. If not, it's an incomplete candidate, and nothing is said about callers or 
 | direct call whose target has no certain match, but may be functions of the store | a candidate for each of them, not complete, see below |
 | direct call without an address, or to an address that nothing names | `open_call` for its caller |
 | call through a pointer that the export doesn't have as an open call at its place, with or without known targets | `open_call`, one row per caller with the number of calls, beside the row with the targets |
+| jump into another function, at its start or in the middle, also a conditional one | candidate for the function that has the address, not complete. For joined code each of its functions |
+| jump whose target nobody knows, or is no code of a known function | `open_call` with a basis of its own, see [Jumps out of a function](#jumps-out-of-a-function) |
 | import | as a direct call to a function with that linkage name. By number only: no row, only counted |
 | call to a function that can't be any of the store | no row, only counted |
 
@@ -93,6 +95,37 @@ The row has no place, so nothing closes it. A direct call without a known target
 that only checks a pointer and then calls it. A call whose caller can't be any function of the store is only counted, as
 `open_calls_without_caller`. That is normal for library code. If the caller is in the store after all, under a name and a place that
 both differ, nothing marks it.
+
+## Jumps out of a function
+
+The index lists a jump as a call only if it looks like a call at the end of a function. Every other jump that can leave its function also
+runs other code, so the reader goes through all of them:
+
+| Jump | Row | Count in `index.jumps` |
+|---|---|---|
+| to the start of another function | candidate | `to_function_start` |
+| into the middle of another function | candidate for the function that has the address | `into_function` |
+| to a stub that leads to an imported function | candidate, if the import has a name | `to_imported_function` |
+| to another place in the same function, also to a part of it that the compiler put elsewhere | none | not counted |
+| to code whose function the index doesn't name | `open_call` | `to_code_without_a_function` |
+| to an address outside all code that the index knows | `open_call` | `outside_known_code` |
+| to a target that the index doesn't have | `open_call` | `without_target` |
+| through a register or a table (`dispatch`), and any jump to a function that only checks a pointer | `open_call` | `through_register_or_table` |
+| instruction that the index couldn't read | `open_call` | `not_read` |
+
+- A known target needs no open call. The index has no line for a jump, so its rows have none, and they are never proven.
+- A part of a function that was put elsewhere has its owner in `instance.parent_id` (kind `fragment`). A jump to such a part of another
+  function is a call of its owner. If the owner is null, the jump is an open call. The index doesn't have the owner of code that only the
+  unwind data shows, not even if that data names one.
+- **Every `dispatch` is an open call, a `switch` too.** The index has no field that says which targets a jump table has and that these are
+  all. It has a gap for some tables that it couldn't resolve. The others have none, but that doesn't prove anything.
+- The code of a caller that only has a public name counts as the function with that linkage name.
+- A jump in inlined code belongs to every function whose inlined copy has the address, since the index names the innermost one only for calls.
+- `without_caller` counts the jumps of code without a known function. If the target is known, it gets the row of a
+  [caller without a match](#callers-without-a-match), else the jump is only counted, also as `open_calls_without_caller`.
+- Jumps of a linker stub aren't counted: the calls that go through it have rows of their own.
+
+`open_calls_added_by_basis` in the summary of the store counts these open calls by reason, and `by_source` the added possible calls.
 
 ## Functions that it may be
 
@@ -210,7 +243,8 @@ target with a basis of its own.
 - unmerged parts (`shard-*.sqlite` without `index.sqlite`)
 - fewer or more gaps than the manifest says
 - two rows for one call or one stub, or for one virtual set. Sets that differ only in `adjustment` are two sets
-- a call that uses a set that isn't there, or a call instruction of an unknown kind. Leaving such a call out would hide a caller
+- a call that uses a set that isn't there, or a call or jump of an unknown kind. Leaving such a call out would hide a caller.
+  A jump of a known kind in the list of calls is no reason: it counts as a jump
 
 Stores and evidence files that were made from an older index can still be read. That doesn't make their answers safe:
 
@@ -244,6 +278,7 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 | `gaps` | the tool's gaps by family and code |
 | `open_calls` | pointer calls for which the index doesn't claim to know all targets, by its reason |
 | `settled_calls_kept_open` | pointer calls for which it does. They stay open here |
+| `jumps` | jumps that can leave their function and aren't in the list of calls, [by kind](#jumps-out-of-a-function) |
 | `virtual_targets_missing` | tables, slots and targets that the virtual sets lack, by reason. `in_another_binary`: the target is an import |
 | `calls_with_unplaced_object` | calls for which at least one set wasn't used, because the place of the object in its class isn't known |
 | `calls_with_a_type_without_a_set` | calls that have a set, but not for each type of object |
@@ -252,13 +287,13 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 
 | Counter in `calls` | Calls |
 |---|---|
-| `direct`, `indirect`, `import` | all calls of that kind |
-| `direct_without_place` | rows with a matched caller and no line |
+| `direct`, `indirect`, `import`, `jump` | all calls of that kind. A jump counts once for its targets and once if it is an open call too |
+| `direct_without_place`, `jump_rows` | rows with a matched caller and no line, for calls and for jumps |
 | `unnamed_caller_*` | direct calls whose caller has no certain match, by reason |
 | `target_*` | direct calls and imports to code that has no certain match, by reason. `target_partly_in_store`: joined code, of which some functions have one. They have a row if the target may be in the store |
 | `direct_without_target` | direct calls for which the index has no address. Each is an open call of its caller |
 | `left_out_*` | pointer calls whose targets got no row, by reason. The call itself may still be in an `open_call` row |
-| `open_calls_without_caller` | pointer calls, and direct calls without a target, without any row, because no function of the store can be the caller. Only there if there are some |
+| `open_calls_without_caller` | pointer calls, and direct calls and jumps without a target, without any row, because no function of the store can be the caller. Only there if there are some |
 | `rows_*` | rows by certainty and completeness |
 
 `unnamed_callers` helps to judge how many functions are open only because of such calls:

@@ -11,8 +11,8 @@ from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.binary_index import LAMBDAS, ONLY_HERE, SHARED, UNSURE, WEAK, _short_names, write_evidence
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.peelf_index import (
-    ADDRESS, DIRECT, FOLLOWED, NO_TARGET, SIGNATURE, SINGLE, STORED, UNKNOWN_KIND, VIRTUAL, VIRTUAL_LACKING, WRITER, Absent, Callers,
-    Code, PeelfIndex, Result, Site, Symbol,
+    ADDRESS, DIRECT, FOLLOWED, JUMP_INTO, JUMP_NAMELESS, JUMP_OUTSIDE, JUMP_REGISTER, JUMP_START, JUMP_UNKNOWN, JUMP_UNREAD, NO_TARGET,
+    SIGNATURE, SINGLE, STORED, UNKNOWN_KIND, VIRTUAL, VIRTUAL_LACKING, WRITER, Absent, Callers, Code, PeelfIndex, Result, Site, Symbol,
 )
 
 ONE, TWO, OTHER = "1" * 64, "2" * 64, "3" * 64
@@ -93,8 +93,11 @@ class Case:
                   row["certainty"], row["complete"], row["basis"]) for row in rows if row["kind"] == "call_targets"]
         self.calls = [call for call in calls if call[0] in self.keys]
         self.unnamed = [(caller, *more) for caller, _, *more in calls if caller not in self.keys]
-        self.open = {names[row["caller"]]: row["calls"] for row in rows if row["kind"] == "open_call"}
+        opened = [(names[row["caller"]], row["basis"], row["calls"]) for row in rows if row["kind"] == "open_call"]
+        self.open = {caller: sum(calls for name, _, calls in opened if name == caller) for caller, *_ in opened}
+        self.why_open = {(caller, basis) for caller, basis, _ in opened}
         assert self.loaded["open_calls_added"] == sum(self.open.values())
+        assert self.loaded["open_calls_added_by_basis"].keys() == {basis for _, basis in self.why_open}
         self.others = [{**row, "function": names[row["function"]]} for row in rows if "function" in row]
         return self.calls
 
@@ -820,14 +823,15 @@ def test_a_call_closes_and_a_gap_lifts_only_with_every_binary(tmp_path):
 
 # -- the reader of the tool's export ------------------------------------------------------------------------
 TABLES = {
-    "address_use": "image_id,site,target,kind", "call_inline": "image_id,site,instance_id", "call_line": "image_id,site,line_id",
+    "address_use": "image_id,site,target,kind", "body_range": "body_id,start,end", "call_inline": "image_id,site,instance_id", "call_line": "image_id,site,line_id",
     "call_signature": "image_id,site,evidence_id", "call_site": "image_id,site,kind,target,resolution,target_proof,target_reason,import_id",
     "candidate_record": "image_id,site,target,kind",
     "debug_signature": "evidence_id,kind,instance_id,class_name,member,return_type,parameters,variadic,class_type_id,receiver_adjustment",
     "definition": "id,source_id,line,col", "external_candidate": "image_id,site,import_id", "gap": "id,family,code", "image": "id,sha256",
-    "import_slot": "evidence_id,name",
-    "instance": "id,definition_id,body_id,start,kind", "line_span": "id,source_id,line", "name": "definition_id,kind,spelling",
-    "source": "id,path", "thunk": "start,target,kind", "transfer": "image_id,site,kind", "transfer_body": "image_id,site,role,body_id",
+    "import_slot": "image_id,evidence_id,name,slot",
+    "instance": "id,definition_id,body_id,start,kind,end,parent_id", "line_span": "id,source_id,line",
+    "name": "definition_id,kind,spelling", "source": "id,path", "thunk": "image_id,start,target,kind,slot",
+    "transfer": "image_id,site,kind,target,resolution", "transfer_body": "image_id,site,role,body_id",
     "virtual_import": "set_id,pure_virtual", "virtual_option": "set_id,target_image_id,target,receiver_offset",
     "virtual_set": "set_id,image_id,identity,byte_offset,adjustment,enclosing,missing_table",
     "virtual_source": "image_id,site,type_evidence_id,set_id,shared", "virtual_unresolved": "set_id,reason,receiver_offset"}
@@ -856,11 +860,14 @@ class Export:
         values = tuple(f"{value.at:016x}" if isinstance(value, Address) else value for value in values)
         self.db.execute(f"INSERT INTO {table} VALUES ({','.join('?' * len(values))})", values)
 
+    def stub(self, start, target, kind="incremental", slot=None):
+        self.add("thunk", "image-1", Address(start), target and Address(target), kind, slot)
+
     def function(self, start, name, line, kind="standalone", signature=None):
         number = f"{kind}:{name}"
         self.add("definition", number, "file", line, None)
         self.add("name", number, "original", name)
-        self.add("instance", number, number, f"body:{name}", Address(start), kind)
+        self.add("instance", number, number, f"body:{name}", Address(start), kind, Address(start + 8), None)
         if signature:
             self.add("debug_signature", f"type:{name}", "function", number, None, 0, "int", signature, 0, None, None)
 
@@ -868,7 +875,7 @@ class Export:
         where = "image-1", Address(site)
         pointer = target is None if pointer is None else pointer
         self.add("call_site", *where, "indirect" if pointer else "direct", target and Address(target), "", proof, reason, None)
-        self.add("transfer", *where, transfer or ("indirect_call" if pointer else "direct_call"))
+        self.add("transfer", *where, transfer or ("indirect_call" if pointer else "direct_call"), None, None)
         self.add("transfer_body", *where, "caller", f"body:{caller}")
         self.add("line_span", f"line:{site}", "file", line)
         self.add("call_line", *where, f"line:{site}")
@@ -877,6 +884,21 @@ class Export:
         if signature:
             self.add("debug_signature", f"site:{site}", "site", None, None, 0, "int", signature, 0, None, None)
             self.add("call_signature", *where, f"site:{site}")
+
+    def body(self, name, start, public=None):
+        """Code that no function of the debug data has."""
+        self.add("body_range", f"body:{name}", Address(start), Address(start + 8))
+        if public:
+            self.add("name", f"public:{public}", "linkage", public)
+            self.add("instance", f"public:{public}", f"public:{public}", None, Address(start), "public", None, None)
+
+    def jump(self, site, callers, kind, target=None, inside=(), resolution="direct"):
+        """A jump in the code of these functions to an address, which is in the code of the functions ``inside``."""
+        where = "image-1", Address(site)
+        self.add("transfer", *where, kind, target and Address(target), resolution)
+        for role, names in (("caller", callers), ("target", inside)):
+            for name in names:
+                self.add("transfer_body", *where, role, f"body:{name}")
 
     def candidate(self, site, target, kind):
         self.add("candidate_record", "image-1", Address(site), target and Address(target), kind)
@@ -920,7 +942,7 @@ def test_the_command_writes_what_the_loader_reads(tmp_path, export, capsys):
     case = Case(tmp_path, [("run", 1), ("step", 2), ("hook", 3), ("gone", 4)], [("run", 1, "unresolved_pointer")])
     for start, name, line in ((0x10, "run", 1), (0x20, "step", 2), (0x30, "hook", 3)):
         export.function(start, name, line, signature="[]")
-    export.add("thunk", Address(0x90), Address(0x30), "incremental")
+    export.stub(0x90, 0x30)
     export.add("address_use", "image-1", Address(0x21), Address(0x90), "code")
     export.call(0x11, "run", 1, signature="[]")
     export.call(0x22, "step", 2, target=0x90)
@@ -951,7 +973,7 @@ def test_calls_have_an_address_and_a_linker_stub_is_no_caller(export):
     export.function(0x10, "run", 1)
     export.function(0x12, "small", 3, "inline")
     export.function(0x20, "step", 2)
-    export.add("thunk", Address(0x90), Address(0x20), "incremental")
+    export.stub(0x90, 0x20)
     export.call(0x11, "run", 1, target=0x90)
     export.call(0x13, "run", 3, target=0x20, inside="small")
     export.call(0x90, "nobody", 1, target=0x20)
@@ -1185,7 +1207,7 @@ def test_an_imported_function_can_be_one_of_the_store(tmp_path, export, name, ta
     """The build can have several binaries, and the source analysis may not know who calls whom between them."""
     case = with_leaf(tmp_path)
     export.function(0x10, "run", 1)
-    export.add("import_slot", "slot", name)
+    export.add("import_slot", "image-1", "slot", name, "s1")
     export.call(0x11, "run", 1)
     export.db.execute("UPDATE call_site SET kind='import', import_id='slot'")
     with PeelfIndex(export.folder) as index:
@@ -1245,7 +1267,7 @@ def refuse(export, problem):
     ("INSERT INTO image VALUES ('image-2','')", "several binaries"),
     ("INSERT INTO call_site(image_id,site) VALUES ('image-2','1')", "calls of another binary"),
     ("INSERT INTO virtual_source(site,set_id) VALUES ('1',9)", "set 9, which isn't there"),
-    ("INSERT INTO thunk VALUES ('90','10','standard'),('90','20','standard')", "two stubs at 90"),
+    ("INSERT INTO thunk(start,target,kind) VALUES ('90','10','standard'),('90','20','standard')", "two stubs at 90"),
 ], ids=("table", "version", "images", "foreign-call", "unknown-set", "stubs"))
 def test_an_index_that_does_not_fit_is_refused(export, change, problem):
     export.db.execute(change)
@@ -1272,3 +1294,259 @@ def test_parts_of_an_index_are_refused(export):
     export.db.close()
     (export.folder / "index.sqlite").rename(export.folder / "shard-0.sqlite")
     refuse(export, "only parts of one")
+
+
+# -- jumps that the index doesn't list as calls ---------------------------------------------------------------
+def with_jumps(tmp_path, export):
+    """The source has ``run``, ``step``, ``leaf`` and ``small``, and no calls between them. Each has 8 bytes of code from 0x10 on."""
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("leaf", 3), ("small", 4)])
+    for start, name, line in ((0x10, "run", 1), (0x20, "step", 2), (0x30, "leaf", 3)):
+        export.function(start, name, line)
+    return case
+
+
+def convert(case, export):
+    with PeelfIndex(export.folder) as index:
+        return case.convert(index)
+
+
+@pytest.mark.parametrize("kind", ["conditional_jump", "unknown_jump"])
+@pytest.mark.parametrize(("target", "basis", "counted"), [
+    (0x20, JUMP_START, "to_function_start"), (0x24, JUMP_INTO, "into_function")], ids=("start", "middle"))
+def test_a_jump_into_another_function_is_a_possible_call(tmp_path, export, kind, target, basis, counted):
+    case = with_jumps(tmp_path, export)
+    export.jump(0x11, ["run"], kind, target, ["step"], "other_body_interior")
+    assert convert(case, export) == [("run", 0, ["step"], "candidate", False, basis)]
+    assert case.open == {} and case.counts["index"]["jumps"] == {counted: 1}
+    assert case.pair("run", "step") == "unknown" and case.pair("run", "leaf") == "not_reachable"
+    assert {name.rpartition(": ")[2]: counts for name, counts in case.loaded["by_source"].items()} == {basis: {"edges_added": 1}}
+
+
+def test_a_jump_to_code_that_functions_share_can_reach_each(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    export.add("instance", "folded", "standalone:leaf", "body:step", Address(0x20), "standalone", Address(0x28), None)
+    export.jump(0x11, ["run"], "conditional_jump", 0x24, ["step"])
+    assert convert(case, export) == [("run", 0, ["step", "leaf"], "candidate", False, JUMP_INTO + SHARED)]
+
+
+def fragment(export, owner):
+    """Another part of a function, far from the rest."""
+    export.add("instance", "part", "standalone:step", "body:part", Address(0x80), "fragment", Address(0x88), owner)
+    export.body("part", 0x80)
+
+
+@pytest.mark.parametrize("target", [0x80, 0x84])
+def test_a_jump_to_another_part_of_the_function_is_no_call(tmp_path, export, target):
+    case = with_jumps(tmp_path, export)
+    fragment(export, "standalone:step")
+    export.jump(0x21, ["step"], "conditional_jump", target, ["part"])
+    export.jump(0x81, ["part"], "unknown_jump", 0x24, ["step"])
+    assert convert(case, export) == [] and case.open == {} and case.counts["index"]["jumps"] == {}
+
+
+def test_a_jump_to_another_function_in_the_same_code_is_a_possible_call(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    fragment(export, "standalone:step")
+    export.add("instance", "within", "standalone:leaf", "body:step", Address(0x24), "standalone", Address(0x28), None)
+    export.jump(0x81, ["part"], "conditional_jump", 0x24, ["step"])
+    export.jump(0x82, ["part"], "conditional_jump", 0x20, ["step"])
+    assert ("step", 0, ["leaf"], "candidate", False, JUMP_START) in convert(case, export)
+    assert case.counts["index"]["jumps"]["to_function_start"] == 1
+
+
+def test_code_that_unknown_code_shares_can_jump_into_its_own_function(tmp_path, export):
+    """The jump stays in ``step``, but for the other code, whose function nobody knows, it leads into another function."""
+    case = with_jumps(tmp_path, export)
+    fragment(export, "standalone:step")
+    export.body("nameless", 0x7c)
+    export.jump(0x81, ["part", "nameless"], "conditional_jump", 0x24, ["step"])
+    convert(case, export)
+    assert case.counts["index"]["jumps"] == {"into_function": 1}
+
+
+def test_inlined_code_in_a_part_of_a_function_is_found(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    fragment(export, "standalone:step")
+    export.function(0x40, "small", 4, "inline")
+    export.db.execute("UPDATE instance SET body_id=NULL,start=?,end=?,parent_id='standalone:step' WHERE id='inline:small'",
+                      (f"{0x80:016x}", f"{0x84:016x}"))
+    export.jump(0x81, ["part"], "dispatch", resolution="register")
+    assert convert(case, export) == [] and case.why_open == {("small", JUMP_REGISTER)}
+
+
+def test_a_part_of_a_function_belongs_to_its_owner(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    fragment(export, "standalone:step")
+    export.jump(0x11, ["run"], "conditional_jump", 0x80, ["part"])
+    export.jump(0x81, ["part"], "conditional_jump", 0x30, ["leaf"])
+    assert convert(case, export) == [("run", 0, ["step"], "candidate", False, JUMP_INTO),
+                                     ("step", 0, ["leaf"], "candidate", False, JUMP_START)]
+    assert case.open == {}
+
+
+def test_a_part_without_a_known_owner_is_an_open_call(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    fragment(export, None)
+    export.jump(0x11, ["run"], "conditional_jump", 0x80, ["part"])
+    assert convert(case, export) == [] and case.why_open == {("run", JUMP_NAMELESS)}
+
+
+def test_code_with_only_a_public_name_can_be_jumped_to_and_can_jump(tmp_path, export):
+    """The name can be that of a function of the store, whether the code jumps or is jumped to."""
+    case = with_jumps(tmp_path, export)
+    export.body("public", 0x50, "?small@@YAXXZ")
+    export.jump(0x11, ["run"], "conditional_jump", 0x54, ["public"])
+    export.jump(0x51, ["public"], "conditional_jump", 0x30, ["leaf"])
+    export.jump(0x52, ["public"], "dispatch", resolution="register")
+    assert convert(case, export) == [("run", 0, ["small"], "candidate", False, JUMP_INTO + UNSURE)]
+    assert case.why_open == {("small", JUMP_REGISTER)}
+    assert [(caller.split("|")[-1], targets) for caller, targets, *_ in case.unnamed] == [("?small@@YAXXZ", ["leaf"])]
+    assert case.pair("run", "small") == case.pair("small", "step") == case.pair("run", "leaf") == "unknown"
+
+
+def test_a_public_name_that_the_export_has_is_that_function(tmp_path, export):
+    case = Case(tmp_path, [("run", 1), ("small", 4, {"linkage_name": "?small@@YAXXZ"})])
+    export.function(0x10, "run", 1)
+    export.body("public", 0x50, "?small@@YAXXZ")
+    export.call(0x51, "public", 4)
+    export.call(0x52, "public", 4, target=0x10)
+    assert ("small", 4, ["run"], "proven", False, DIRECT) in convert(case, export)
+    assert case.open == {"small": 1} and case.counts["functions_without_a_body_here"] == {"only_inlined_copies": 0, "not_matched": 0}
+
+
+@pytest.mark.parametrize(("kind", "resolution", "target", "inside", "basis", "counted"), [
+    ("conditional_jump", "direct", 0x99, [], JUMP_OUTSIDE, "outside_known_code"),
+    ("unknown_jump", "unowned", 0x99, [], JUMP_OUTSIDE, "outside_known_code"),
+    ("conditional_jump", "direct", 0x74, ["nameless"], JUMP_NAMELESS, "to_code_without_a_function"),
+    ("unknown_jump", "below_image_base", None, [], JUMP_UNKNOWN, "without_target"),
+    ("dispatch", "register", None, [], JUMP_REGISTER, "through_register_or_table"),
+    ("dispatch", "indexed_memory", None, [], JUMP_REGISTER, "through_register_or_table"),
+    ("unknown", "unclassified", None, [], JUMP_UNREAD, "not_read"),
+    ("unknown", None, None, [], JUMP_UNREAD, "not_read"),
+], ids=("outside", "unowned", "nameless", "no-target", "register", "table", "undecoded", "null"))
+def test_a_jump_to_anywhere_is_an_open_call(tmp_path, export, kind, resolution, target, inside, basis, counted):
+    case = with_jumps(tmp_path, export)
+    export.body("nameless", 0x70)
+    export.jump(0x11, ["run"], kind, target, inside, resolution)
+    assert convert(case, export) == [] and case.why_open == {("run", basis)} and case.unnamed == []
+    assert case.counts["index"]["jumps"] == {counted: 1} and case.loaded["open_calls_added_by_basis"] == {basis: 1}
+    assert case.pair("run", "leaf") == "unknown" and case.pair("step", "leaf") == "not_reachable"
+
+
+def test_each_kind_of_open_call_is_counted(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    export.call(0x11, "run", 1)
+    for site in (0x12, 0x13):
+        export.jump(site, ["run"], "dispatch", resolution="register")
+    export.jump(0x21, ["step"], "unknown_jump", resolution="target_overflow")
+    convert(case, export)
+    assert case.loaded["open_calls_added_by_basis"] == {ONLY_HERE: 1, JUMP_REGISTER: 2, JUMP_UNKNOWN: 1}
+    assert case.open == {"run": 3, "step": 1}
+
+
+@pytest.mark.parametrize(("kind", "resolution", "target", "inside"), [
+    ("conditional_jump", "direct", 0x14, ["run"]), ("intra_body_jump", "direct", 0x14, ["run"]), ("return", None, None, []),
+    ("unknown", "system", None, [])], ids=("own-code", "own-jump", "return", "trap"))
+def test_what_stays_in_the_function_is_no_open_call(tmp_path, export, kind, resolution, target, inside):
+    case = with_jumps(tmp_path, export)
+    export.jump(0x11, ["run"], kind, target, inside, resolution)
+    assert convert(case, export) == [] and case.open == {} and case.counts["index"]["jumps"] == {}
+
+
+def test_a_jump_to_a_linker_stub_leads_to_the_function_behind_it(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    for start, slot, name in ((0x90, "s1", "?small@@YAXXZ"), (0x98, "s2", "other"), (0xa0, "s3", "")):
+        export.add("import_slot", "image-1", slot, name, slot)
+        export.stub(start, None, "standard", slot)
+    export.stub(0xb0, 0x20, "jump_candidate")
+    export.stub(0xc0, None, "jump_candidate")
+    for start in (0x90, 0xb0, 0xc0):
+        export.jump(start, [], "unknown_jump", 0x20 if start == 0xb0 else None, ["step"] if start == 0xb0 else [], "unowned")
+    for site, target in ((0x11, 0x90), (0x12, 0x98), (0x13, 0xa0), (0x14, 0xb0)):
+        export.jump(site, ["run"], "unknown_jump", target, [], "unowned")
+    assert convert(case, export) == [("run", 0, ["small"], "candidate", False, JUMP_START + UNSURE),
+                                     ("run", 0, ["step"], "candidate", False, JUMP_START)]
+    assert case.open == {} and case.unnamed == []       # The jumps of the stubs aren't callers of their own.
+    assert case.counts["index"]["jumps"] == {
+        "to_function_start": 1, "to_imported_function": 2, "without_caller": 1, "without_target": 1}
+    export.jump(0x15, ["run"], "unknown_jump", 0xc0, [], "unowned")
+    (tmp_path / "evidence1.jsonl").unlink()
+    convert(case, export)
+    assert case.why_open == {("run", JUMP_OUTSIDE)}
+
+
+def test_a_jump_of_unknown_code_keeps_its_target_open(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    export.body("nameless", 0x70)
+    export.jump(0x71, ["nameless"], "conditional_jump", 0x24, ["step"])
+    export.jump(0x99, [], "unknown_jump", 0x30, ["leaf"], "unowned")
+    assert convert(case, export) == [] and case.open == {}
+    assert sorted(targets for _, targets, *_ in case.unnamed) == [["leaf"], ["step"]]
+    assert case.pair("run", "step") == case.pair("run", "leaf") == "unknown" and case.pair("run", "small") == "not_reachable"
+
+
+def test_a_jump_in_inlined_code_belongs_to_the_inlined_functions(tmp_path, export):
+    """The index lists the inlined functions of a place only for calls, so all copies around it count."""
+    case = with_jumps(tmp_path, export)
+    export.function(0x40, "small", 4, "inline")
+    export.function(0x40, "tiny", 5, "inline")
+    export.db.execute("UPDATE instance SET body_id=NULL,start=?,end=?,parent_id='standalone:run' WHERE id='inline:small'",
+                      (f"{0x12:016x}", f"{0x15:016x}"))
+    export.db.execute("UPDATE instance SET body_id=NULL,start=?,end=?,parent_id='inline:small' WHERE id='inline:tiny'",
+                      (f"{0x13:016x}", f"{0x15:016x}"))
+    export.jump(0x12, ["run"], "dispatch", resolution="register")
+    export.jump(0x13, ["run"], "conditional_jump", 0x20, ["step"])
+    export.jump(0x15, ["run"], "conditional_jump", 0x30, ["leaf"])
+    assert convert(case, export) == [("small", 0, ["step"], "candidate", False, JUMP_START),
+                                     ("run", 0, ["step"], "candidate", False, JUMP_START),
+                                     ("run", 0, ["leaf"], "candidate", False, JUMP_START)]
+    assert case.why_open == {("small", JUMP_REGISTER)}
+
+
+@pytest.mark.parametrize("kind", ["unknown_jump", "conditional_jump", "dispatch", "unknown"])
+def test_a_jump_in_the_list_of_calls_is_read_as_a_jump(tmp_path, export, kind):
+    case = with_jumps(tmp_path, export)
+    export.call(0x11, "run", 1, transfer=kind)
+    convert(case, export)
+    assert case.open == {"run": 1} and case.pair("run", "leaf") == "unknown"
+
+
+def test_a_jump_to_code_that_nothing_names_is_an_open_call(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)])
+    index = Fake({1: [[RUN]], 8: [[at("", 0)]]})
+    run = (index.symbols.index(RUN),)
+    index._sites = [Site("jump", (), run, (Result(frozenset((8,)), JUMP_INTO),)), Site("jump", (), run, (Result(frozenset(), JUMP_REGISTER),))]
+    assert case.convert(index) == [] and case.why_open == {("run", ONLY_HERE), ("run", JUMP_REGISTER)}
+
+
+@pytest.mark.parametrize("jump", [True, False])
+def test_a_jump_through_a_register_can_be_the_open_call_of_the_source(tmp_path, jump):
+    """It has no line, so nothing says that the one call which the binary has at the line is all of them."""
+    case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
+    index = Fake({1: [[RUN]], 2: [[STEP]]})
+    index._sites = [index.pointer(RUN, 1, [2], ADDRESS, True)]
+    if jump:
+        index._sites.append(Site("jump", (), (index.symbols.index(RUN),), (Result(frozenset(), JUMP_REGISTER),)))
+    assert case.convert(index) == [("run", 1, ["step"], "proven", not jump, ADDRESS)]
+
+
+def test_a_jump_beside_a_sure_call_leaves_the_call_proven(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    export.jump(0x11, ["run"], "conditional_jump", 0x20, ["step"])
+    export.call(0x12, "run", 1, target=0x20)
+    assert ("run", 1, ["step"], "proven", True, DIRECT) in convert(case, export)
+    assert case.counts["calls"].items() >= {"direct": 1, "jump": 1, "jump_rows": 1}.items()
+
+
+def test_a_jump_to_a_guard_function_can_reach_anything(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    export.function(0x60, "_guard_dispatch_icall_nop", 7)
+    export.jump(0x11, ["run"], "conditional_jump", 0x60, ["_guard_dispatch_icall_nop"])
+    assert convert(case, export) == [] and case.why_open == {("run", JUMP_REGISTER)}
+
+
+@pytest.mark.parametrize("kind", ["new_jump", None])
+def test_a_jump_of_an_unknown_kind_is_refused(export, kind):
+    export.function(0x10, "run", 1)
+    export.jump(0x11, ["run"], kind)
+    refuse(export, f"is a {kind}, which this version doesn't know")

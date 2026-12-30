@@ -712,7 +712,8 @@ in the whole process. If a target has no key, the row must say `complete: false`
 list by type leaves out a function of another type that a cast put into the pointer.
 
 **A tool must write `open_call` for every call through a pointer that it sees and the export doesn't record**, whether it knows a
-target or not, and for every function that may be the caller. The same goes for a direct call without a known target. `load` can't
+target or not, and for every function that may be the caller. The same goes for a direct call without a known target, and for
+every jump that may leave its function to a place that the tool can't tell, such as one through a table that isn't proven to stay in it. `load` can't
 notice that such a row is missing: a `call_targets` row at a place without an open call only adds its targets. So the header has
 `"open_calls_listed": true` if the tool did this. If it is missing or `false`, as in files from before these rows, the store gets the
 gap `open_calls_not_listed`: nothing that isn't found is `not_reachable`, for the program and for pairs. A warning names the binary.
@@ -828,7 +829,7 @@ that cites it should add the store's `evidence` summary.
 
 `summary` prints that as `evidence`: the binaries with their hashes and tool, `binaries_of_build`, `rows_used`, `edges_added`
 (calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `open_calls_added` (calls in
-`open_call` rows; the store keeps one per caller), `gaps_lifted`, `disagreements`, the counts above, `by_source` (what each `via` changed) and `warnings`.
+`open_call` rows; the store keeps one per caller), `open_calls_added_by_basis` (the same by the text of the row), `gaps_lifted`, `disagreements`, the counts above, `by_source` (what each `via` changed) and `warnings`.
 
 #### What a binary can't prove
 
