@@ -2370,9 +2370,12 @@ def _as_source_read(request: Any, view: Any) -> dict[str, Any] | None:
     if not isinstance(request, Mapping) or not isinstance(parameters := request.get("parameters"), Mapping):
         return None
     tool, path, line, end, character = request.get("tool"), None, None, None, None
+    if not isinstance(tool, str):
+        return None
     if tool == EXPAND_TOOL and set(parameters) <= {"files", "offset"}:
         path, offset = parameters.get("files"), parameters.get("offset")
-        if view is not None and path in getattr(view, "files", ()) or is_context_group(view, path):
+        if not isinstance(path, str) or view is not None and path in getattr(view, "files", ()) or is_context_group(
+                view, path):
             return None
         if type(offset) is int and offset > 0:
             line, end = offset + 1, 10_000_000

@@ -13,7 +13,7 @@ from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.retrieval.workers import LookupUnanswered
 from appsec_review.review import verifier_context
 from appsec_review.review.asked_source import lines_shown, next_source, places_read, reads_of, wants_in
-from appsec_review.review.cells import _bound
+from appsec_review.review.cells import _as_source_read, _bound
 from appsec_review.review.models import CellStatus, Lane, Role
 from appsec_review.review.source_reads import SourceReads
 from appsec_review.review.verifier_context import claim_context
@@ -161,6 +161,16 @@ def test_lines_functions_and_missing_files_are_read_from_a_sentence(text, wanted
     found = {(want.kind, want.path if want.kind != "absent" else "", want.first, want.last)
              for want in wants_in(text, reader(), ("src/parser.cpp",)) if want.kind != "uses"}
     assert found == wanted
+
+
+def test_a_line_number_of_any_length_in_an_answer_is_read_as_past_the_end_of_the_file():
+    wants = wants_in(f"Show src/net.cpp:{'9' * 5000}-{'9' * 5001}.", reader())
+    assert any(want.kind == "absent" and "it ends at 10" in want.name for want in wants)
+
+
+def test_a_line_of_the_target_that_looks_like_a_long_line_number_is_no_number():
+    [first, last] = [f"{'1' * 5000}| x", f"[lines {'1' * 5000}-{'2' * 5000} omitted]"]
+    assert lines_shown([{"path": "a.txt", "excerpt": f"{first}\n{last}"}]) == {"a.txt": {1, 2}}
 
 
 def following(texts, shown=({},), given=None, *, files=FILES, room=ROOM, read=None):
@@ -402,6 +412,26 @@ def test_a_verifier_reads_the_rest_of_a_long_line(tmp_path, request_, status):
     assert answer["status"] == status
     if status == "ok":
         assert answer["results"][0]["excerpt"] == "1| last();"
+
+
+@pytest.mark.parametrize("request_", [
+    {"tool": ["read_source"], "parameters": {"path": "src/net.cpp"}},
+    {"tool": {}, "parameters": {"files": "src/net.cpp"}},
+    {"tool": "expand", "parameters": {"files": []}},
+    {"tool": "expand", "parameters": {"files": {"src/net.cpp": 1}, "offset": 2}},
+    {"tool": "read_source", "parameters": {"locator": {"path": ["src/net.cpp"], "line": 1}}},
+    {"tool": "find", "parameters": {"path": "src/net.cpp", "line": {}, "end_line": []}},
+], ids=["tool-list", "tool-object", "files-list", "files-object", "path-list", "line-object"])
+def test_a_garbled_request_of_a_verifier_is_refused_and_the_cell_goes_on(tmp_path, request_):
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256, entities=(LEAD,),
+                       tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(request_), final(LEAD))
+    view = SimpleNamespace(files={}, document={})
+    outcome = run(tmp_path, infer, core=CellCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    assert outcome.record.status is CellStatus.SUCCEEDED
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert answer["status"] != "ok"
+    assert _as_source_read(request_, view) is None or isinstance(request_["tool"], str)
 
 
 def test_a_role_without_the_tool_is_refused_and_its_other_requests_stay_what_they_were(tmp_path):

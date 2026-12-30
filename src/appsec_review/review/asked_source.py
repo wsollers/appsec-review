@@ -39,8 +39,8 @@ _SPEC = re.compile(r"(\d+)(?:\s*(?:-|\u2013|\u2014|to|through)\s*(\d+)|(\s*\+|\s
 _NAME = re.compile(r"(`?)((?:[A-Za-z_]\w*\s*(?:<[^<>`]*>)?::\s*)*~?[A-Za-z_]\w*)(`|\s?\()?")
 _USES = re.compile(r"\b(?:call(?:s|ed|ers?|ing)?|call[- ]?sites?|writ(?:e|es|ers?|ten|ing)|assign\w*|sets?|where|uses?|used|"
                    r"usages?|references?|populat\w+|initiali[sz]\w+|producers?|consumers?|reads?|readers?)\b", re.IGNORECASE)
-_NUMBERED = re.compile(r"(\d+)(?: in [^|\n]*)?\| ?")
-_OMITTED = re.compile(r"\[lines (\d+)-(\d+) omitted(?:; entity window lines (\d+)-(\d+))?\]")
+_NUMBERED = re.compile(r"(\d{1,12})(?: in [^|\n]*)?\| ?")
+_OMITTED = re.compile(r"\[lines (\d{1,12})-(\d{1,12}) omitted(?:; entity window lines (\d{1,12})-(\d{1,12}))?\]")
 _NO_NAMES = frozenset({item.value for item in Predicate} | {
     "evidence_requests", "cannot_tell", "ast_node", "source_file", "read_source", "read_excerpt", "find", "search",
     "sizeof", "return", "while", "switch", "if", "for", "function", "functions"})
@@ -109,7 +109,7 @@ def wants_in(text: str, reader: SourceReads, near: Sequence[str] = ()) -> list[W
         if meant is None:
             meant = files[0][2] if files else [_only_file(names, reader, near)]
         for spec in _SPEC.finditer(numbers):
-            first, last = int(spec[1]), int(spec[2]) if spec[2] else None
+            first, last = _line_number(spec[1]), _line_number(spec[2]) if spec[2] else None
             for file in meant:
                 if file is None:
                     continue
@@ -147,6 +147,11 @@ def wants_in(text: str, reader: SourceReads, near: Sequence[str] = ()) -> list[W
     if not placed and not names and len(mentioned) == 1 and len(files) == 1:
         wants.append(Want("lines", next(iter(mentioned)), 1, 1_000_000))
     return list(dict.fromkeys(wants))
+
+
+def _line_number(digits: str) -> int:
+    """The number, cut to more digits than the lines of any file need: ``int`` refuses thousands of them."""
+    return int(digits[:12])
 
 
 def _names(text: str) -> Iterator[tuple[str, bool]]:
