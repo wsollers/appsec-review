@@ -846,3 +846,42 @@ def test_single_line_suggestion_omits_start_line_and_rejected_patch_omits_sugges
         export_github_bundle(run_root, out_dir, repo="not-a-valid-repo")
     with pytest.raises(ValueError, match="pr_number"):
         export_github_bundle(run_root, out_dir, pr_number=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", ["%s", "[redacted]", "[REDACTED]", "<redacted:9 chars>"])
+def test_a_patch_that_only_the_dossier_has_is_a_suggestion_only_without_a_hidden_part(tmp_path: Path, value: str) -> None:
+    run_root = tmp_path / "runs" / "2026-12-30-0001"
+    run_root.mkdir(parents=True)
+    title = "Hard-coded password (`src/net/login.cpp:42`, `kDefaultPassword`)"
+    finding = {"finding_package_id": "finding-" + "6" * 64, "claim_id": "claim-" + "6" * 64, "sha256": "0" * 64}
+    old = "    start();\n"
+    dossier = {
+        "schema": "appsec-review/dossier/1",
+        "kind": "confirmed_finding",
+        "finding": finding,
+        "sources": [{"path": "src/net/login.cpp", "start_line": 42, "end_line": 42, "excerpt": old}],
+        "remediation": [{"patch": {
+            "schema": "appsec-review/remediation-exact-patch/1",
+            "files": [{"path": "src/net/login.cpp", "before_sha256": "a" * 64, "absence_proof": False, "edits": [
+                {"start": 0, "end": len(old), "old": old, "new": f'    login(user, "{value}");\n'}]}],
+        }}],
+        "remediation_guide": {"validation_tier": "build_checked"},
+    }
+    _publish_instance_attempt(run_root, "job_dossier_publication", {"dossier_publications/0/dossier.json": dossier})
+    _publish_instance_attempt(run_root, "job_final_report_publication", {
+        "final_report_publications/final-report.json": {
+            "schema": "appsec-review/final-report/4",
+            "run_id": run_root.name,
+            "findings": [{**finding, "state": "confirmed", "title": title, "cwe": "CWE-798",
+                          "source_path": "src/net/login.cpp", "start_line": 42, "end_line": 42}],
+        },
+    })
+
+    manifest = export_github_bundle(run_root, tmp_path / "export")
+
+    [comment] = json.loads((tmp_path / "export" / PR_REVIEW_COMMENTS_FILENAME).read_text(encoding="utf-8"))["comments"]
+    usable = value == "%s"
+    assert manifest["counts"]["suggestions_generated"] == int(usable)
+    assert ("```suggestion" in comment["body"]) is usable
+    assert (comment["path"], comment["line"]) == ("src/net/login.cpp", 42)
+    assert title in comment["body"] and "CWE-798" in comment["body"]

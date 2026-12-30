@@ -157,19 +157,21 @@ def test_success_label_does_not_override_actual_qualification_checks(tmp_path, m
     assert bundle.gaps == () and bundle.result["terminal_status"] == "SUCCEEDED"
 
 
-@pytest.mark.parametrize("private", [False, True], ids=["bounded", "redacted"])
+@pytest.mark.parametrize("private", [
+    None, 'password = "private-patch-secret7";', 'login(\n    user,\n    "private-patch-secret7");',
+], ids=["bounded", "redacted", "redacted-argument"])
 def test_private_or_truncated_patch_is_never_an_applicable_sarif_fix(tmp_path, monkeypatch, private):
     proposal = None if not private else {
         "schema": "appsec-review/remediation-exact-patch/1", "files": [
             {"path": "src/example.c", "before_sha256": "a" * 64, "absence_proof": False,
-             "edits": [{"start": 2, "end": 3, "old": "a", "new": 'password = "PRIVATE_PATCH_SECRET";'}]}]}
+             "edits": [{"start": 2, "end": 3, "old": "a", "new": private}]}]}
     limits = DossierLimits() if private else DossierLimits(code_chars=8)
     env, gate, report, _, _ = _bound(tmp_path, monkeypatch, limits=limits, proposal=proposal)
     bundle = gate_sarif(env.root, gate, report)
     assert "fixes" not in bundle.sarif_log["runs"][0]["results"][0]
     assert any("patch_projection_is_not_exact" in row["reason"] for row in _limitations(bundle))
     assert bundle.gaps == () and bundle.result["terminal_status"] == "SUCCEEDED"
-    assert b"PRIVATE_PATCH_SECRET" not in bundle.sarif_bytes
+    assert b"private-patch-secret7" not in bundle.sarif_bytes
 
 
 def test_sarif_byte_edits_match_producer_patch_for_multibyte_text_and_new_files(tmp_path, monkeypatch):
