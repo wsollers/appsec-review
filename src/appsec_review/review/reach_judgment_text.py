@@ -137,10 +137,13 @@ def text_of(shown: Evidence, room: int, *, piece: Piece | None = None, more: Mor
             if (size := tokens({}, [main])) > left:
                 too_large = True
                 lines = len(main.lines) * max(0, left) * 2 // (3 * size)
-                main = shown.window(lines) if shown.window is not None and lines else None
-                if main is None:
-                    return Text(content, (), missing, True)
-                main = _within(main, left)
+                if tokens({}, [cut := _within(main, left)]) <= left:
+                    main = cut
+                else:
+                    main = shown.window(lines) if shown.window is not None and lines else None
+                    if main is None:
+                        return Text(content, (), missing, True)
+                    main = _within(main, left)
             found[main] = None
     for read in shown.signatures:
         block = read()

@@ -93,13 +93,14 @@ def folder(tmp_path, files):
     return tmp_path / "source"
 
 
-def store(path, edges, reader, functions=FUNCTIONS, *, build="server", spelled=str, bodyless=()):
+def store(path, edges, reader, functions=FUNCTIONS, *, build="server", spelled=str, bodyless=(), virtual=(),
+          readers=()):
     used = sorted({end for edge in edges for end in edge[:2]})
     with Builder(path, build=build, producer="test") as builder:
-        builder.add_functions([Function(name, name, spelled(functions[name][0]), *functions[name][1:], name not in bodyless)
+        builder.add_functions([Function(name, name, spelled(functions[name][0]), *functions[name][1:], name not in bodyless, name in virtual)
                                for name in used])
-        builder.add_edges([Edge(source, target, kind, spelled(functions[source][0]), line) for source, target, kind, line in edges])
-        builder.add_roots([Root("main", "main"), Root(reader, "untrusted_input", source="network", detail="recv")])
+        builder.add_edges([Edge(source, target, kind, spelled(functions[source][0]), *line) for source, target, kind, *line in edges])
+        builder.add_roots([Root("main", "main"), *(Root(one, "untrusted_input", source="network", detail="recv") for one in (reader, *readers))])
         builder.finish(complete=True)
     return path
 

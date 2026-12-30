@@ -34,6 +34,7 @@ from appsec_review.review.lead_first_check import (
     RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, ScoringLimitError, UnusableAnswersError,
     check_accounting, first_check_states, run_first_check,
 )
+from appsec_review.review.lead_gate import lead_rating
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
@@ -288,6 +289,100 @@ def test_oversized_evidence_is_shortened_around_the_line_and_the_lead_goes_on() 
     source = row["evidence"][1]
     assert source["first_line"] <= 700 <= source["last_line"]
     assert outcome.gaps[-1] == "lead_first_check: 1 of 1 leads were judged on shortened evidence"
+
+
+LONG_LINE = "    int n = first(" + "a + " * 80 + "b); if (n) { copy(to, from, n); }"
+
+
+def _with_long_line(length: int = 1, **options) -> tuple[Lead, AcceptedLookSources]:
+    """A lead on the third line of a function; that line is ``LONG_LINE``, with its text before the end ``length`` times."""
+    text = LONG_LINE.replace("a + " * 80, "a + " * 80 * length)
+    files = {"src/a.c": ["void take(char *to, char *from) {", "    int other = 0;", text, "}"],
+             "src/b.c": ["int main(void) {", *["    step();"] * 60, "    take(0, 0);", "}"]}
+    lead = _lead("src/a.c#lead", path="src/a.c", line=3)
+    core = _Core(files, [("take", "src/a.c", 1), ("main", "src/b.c", 1)], callers=[("take", "src/b.c", 62)])
+    return replace(lead, **options), AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test")
+
+
+def test_a_long_line_is_shown_to_its_end_and_an_answer_about_it_settles_the_lead() -> None:
+    lead, sources = _with_long_line()
+    model = _Model(lambda *_args: "does_not_look_real")
+
+    outcome = _run([lead], model, sources=sources)
+
+    shown = next(iter(model.requests[0].task_input["sources"].values()))
+    assert shown["lines"][2] == f"3| {LONG_LINE}" and "cut_lines" not in shown
+    assert _states(outcome) == {lead.observation_id: "does_not_look_real"} and outcome.gaps == ()
+
+
+@pytest.mark.parametrize("answer", ["does_not_look_real", "true_but_harmless"])
+@pytest.mark.parametrize("rating", ["low", "high"])
+@pytest.mark.parametrize("admitted", [False, True])
+def test_no_answer_and_no_low_rating_sets_a_lead_aside_whose_line_does_not_fit(answer, rating, admitted) -> None:
+    lead, sources = _with_long_line(40, reported_severity="high")
+    model = _Model(lambda *_args: answer, lambda *_args: rating)
+
+    outcome = _run([lead], model, sources=sources, vetting=VETTED, profile=replace(PROFILE, max_input_tokens=2_000),
+                   admitted={lead.observation_id: ["reported_severity"]} if admitted else None, admit_undecided=False)
+
+    shown = next(iter(model.requests[0].task_input["sources"].values()))
+    assert shown["cut_lines"] == [3] and shown["lines"][2].endswith("...[line cut]")
+    row = outcome.document["leads"][0]
+    assert (row["state"], row["score"]["severity_floor"]) == ("admitted_rated" if admitted else "undecided", rating)
+    assert row["gap"]["code"] == "first_check_undecided:own_code_cut" and "1 lines shown only in part" in row["shortened"]
+    assert len(model.asked) == 1            # a second opinion couldn't settle it either
+    assert lead_rating(row).goes_on
+
+
+def test_a_low_rating_of_a_lead_that_looks_real_does_not_count_when_its_line_was_cut() -> None:
+    lead, sources = _with_long_line(40, reported_severity="medium")
+
+    outcome = _run([lead], _Model(lambda *_args: "looks_real", lambda *_args: "low"), sources=sources, vetting=VETTED,
+                   profile=replace(PROFILE, max_input_tokens=2_000))
+
+    row = outcome.document["leads"][0]
+    assert (row["state"], row["score"]["severity_floor"]) == ("looks_real", "low") and lead_rating(row).goes_on
+
+
+def test_related_code_is_left_out_before_any_of_the_leads_own_code_the_largest_block_first() -> None:
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            block = lambda kind, name, line, count: SourceBlock(  # noqa: E731
+                kind, name, 1, tuple(f"{number}| {line}" for number in range(1, count + 1)))
+            return Look((block("enclosing_function", "src/a.c", LONG_LINE, 3), block("callee", "src/small.c", "use(1);", 5),
+                         block("caller", "src/large.c", "use(buffer);", 1_000), block("type", "src/last.h", "int n;", 5)))
+
+    model = _Model(lambda *_args: "does_not_look_real")
+    outcome = _run([_lead("lead-0")], model, sources=Sources(), profile=replace(PROFILE, max_input_tokens=2_500))
+
+    shown = [source["path"] for source in model.requests[0].task_input["sources"].values()]
+    assert sorted(shown) == ["src/a.c", "src/last.h", "src/small.c"]
+    assert _states(outcome) == {"lead-0": "does_not_look_real"}
+
+
+def test_the_flagged_line_is_the_last_one_to_be_cut() -> None:
+    long = "x" * 3_000
+
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            return Look((SourceBlock("enclosing_function", "src/a.c", 1, tuple(f"{number}| {long}" for number in range(1, 6))),))
+
+    model = _Model(lambda *_args: "looks_real")
+    outcome = _run([_lead("lead-0", line=2)], model, sources=Sources(), profile=replace(PROFILE, max_input_tokens=3_300))
+
+    shown, = model.requests[0].task_input["sources"].values()
+    assert shown["lines"][1] == f"2| {long}" and shown["cut_lines"] and 2 not in shown["cut_lines"]
+    assert _states(outcome) == {"lead-0": "looks_real"}
+
+
+def test_a_secret_far_out_on_a_long_line_is_redacted() -> None:
+    line = "x = 1; " * 400 + "password = 'correct-horse-battery-staple-99'"
+    core = _Core({"src/a.c": [line]}, [])
+    lead = replace(_lead("src/a.c#lead", path="src/a.c", line=1), family="secret", rule_cwe=("CWE-798",))
+
+    look = AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test").first_look(lead)
+
+    assert "battery-staple" not in look.blocks[0].lines[0] and len(look.blocks[0].lines[0]) > 2_000
 
 
 def test_a_provider_outage_ends_the_dispatch_and_leaves_the_rest_unchecked(monkeypatch) -> None:

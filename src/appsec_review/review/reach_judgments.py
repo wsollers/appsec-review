@@ -1418,15 +1418,14 @@ class _Step:
             function = self.programs[at].function(number)
         return PURE.search(self._head(function["path"], function["start_line"] or 0)) is not None
 
-    def _callers_of(self, name: str, left: int) -> _Found | str | None:
-        """What a question about a single function would say about who runs the functions with this name."""
+    def _callers_of(self, name: str) -> _Found | str | None:
+        """What a question about a single function would say about who runs the functions with this name. Only for a name of
+        which ``_functions`` can show the source: so there aren't too many."""
         told: list[dict[str, Any]] = []
         reads: list[Read] = []
         functions = self._named_functions(name)
         if isinstance(functions, str) or not functions:
             return functions or None
-        if len(functions) > max(1, left // LINE_TOKENS):
-            return TOO_LONG
         self._outside_build(short_name(name))               # its search needn't hold the lock
         whole = True
         with self.lock:
@@ -1516,7 +1515,7 @@ class _Step:
         yield functions
         # The function is shown, so what the answer lacks is who runs it.
         if question.kind == ITEM and short_name(content["function"]["name"]) != short_name(name):
-            if (callers := self._callers_of(name, left)) is not None:
+            if (callers := self._callers_of(name)) is not None:
                 yield callers
 
     # -- asking -----------------------------------------------------------------------------------------

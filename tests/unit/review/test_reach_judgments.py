@@ -617,6 +617,8 @@ def test_every_call_through_an_unknown_pointer_is_shown_or_a_no_does_not_count(t
     else:
         assert states(decisions)["handler"] == KEPT and ("item", "handler") not in model.asked
         assert {row["status"] for row in decisions["handler"]["open"]} == {"evidence_shortened"}
+        record = next(row for row in map(json.loads, (tmp_path / "decisions.judgments.jsonl").read_text().splitlines()) if row["kind"] == "item")
+        assert 0 < record["left_out"] < count and not record["looks"]
 
 
 def test_a_no_about_one_call_by_name_does_not_close_it_for_another_caller(tmp_path):
