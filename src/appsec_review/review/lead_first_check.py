@@ -42,6 +42,10 @@ The answers to the first question, for a lead that admission leaves out:
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
   that never clears counts as gone, one that passes does not.
 
+An answer or a rating that would leave a lead out counts only when the request showed all of the lead's own code
+(``Look.whole``). If the first look did not, the lead gets the second look, which has no line limit. If the code does not
+fit into a request even alone, there is no second look and the lead goes on, as ``undecided`` unless it looks real.
+
 The step also fails when too many answers can't be used, over all leads or over the last ones in a row
 (``UnusableAnswersError``, ``check_usable``, ``_LastAnswers``).
 
@@ -189,7 +193,7 @@ class _Entry:
     fingerprint: str            # of the evidence and the model that is asked
     tokens: int
     shortened: str | None = None
-    main_cut: bool = False      # the request limit left out some of the lead's own code
+    whole: bool = True          # the request shows all of the lead's own code, or there is none to show
     unused_ratings: frozenset[str] = frozenset()        # the answers after which the lead's rating decides nothing
     usual_impact: str | None = None     # the worst level that the pinned catalog gives the lead's weakness types
     tries: int = 0
@@ -582,7 +586,7 @@ class _Check:
             note = "evidence over the request limit: " + "; ".join(parts)
         evidence = sha256_hex({"stage": stage, **content})
         entry = _Entry(lead, look, finding, references, evidence, self._fingerprint(evidence, self.profile), tokens,
-                       note, bool(full.blocks) and look.blocks[0] != full.blocks[0],
+                       note, not full.blocks or look.whole and len(look.own) == len(full.own),
                        self.unused_ratings.get(lead.observation_id, frozenset()),
                        _worst(_usual_impacts(lead, self.impact).values()))
         if tokens > room:
@@ -962,6 +966,17 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         return (is_used and serious_can_be_below(vetting) or (is_used or lead_id in rejecting)
                 and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
 
+    def sets_aside(lead_id: str, entry: _Entry) -> bool:
+        """Whether the answer alone would leave out one of the leads that it is about."""
+        answer = entry.answer["answer"]
+        low = below(settled(_claim(entry), vetting))
+        if low and answer not in entry.unused_ratings:
+            return True
+        if all(lead.observation_id in admitted for lead in members[lead_id]):
+            return False
+        return (answer == ANSWER_NOT_REAL and not settings.admit_not_real
+                or answer == ANSWER_HARMLESS and not settings.admit_true_but_harmless and (low or not rates))
+
     def announce(entries: Sequence[_Entry], calls: int) -> None:
         begins = not estimate                               # else a later look, or a second opinion
         opinions = {lead_id for lead_id, entry in first.items() if begins and may_be_doubted(lead_id, entry)}
@@ -1005,11 +1020,13 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             check_usable((entry.cause for entry in first.values()), checked=len(first), stopped=check.stopped,
                          limit=settings.max_unusable_share, profiles=profiles)
         # Without source text the first look already held everything there is.
-        again = [entry.lead for entry in first.values() if entry.look.blocks
-                 and entry.answer is not None and entry.answer["answer"] == ANSWER_CONTEXT]
+        again = [entry.lead for lead_id, entry in first.items() if entry.look.blocks and entry.answer is not None
+                 and (entry.answer["answer"] == ANSWER_CONTEXT or not entry.whole and sets_aside(lead_id, entry))]
         asked = []
         for entry in check.prepare(again, SECOND_LOOK) if again else ():
             lead_id = entry.lead.observation_id
+            if not entry.whole and first[lead_id].answer["answer"] != ANSWER_CONTEXT:
+                continue        # no second look can settle it either, so the lead goes on by the first one
             second[lead_id] = entry
             if entry.cause is None and not without_repeats(first[lead_id].look.blocks, entry.look.blocks):
                 entry.detail = "the accepted evidence holds no further source for this lead"
@@ -1024,7 +1041,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             if entry.answer is None:
                 continue
             answer = entry.answer["answer"]
-            if entry.main_cut:              # the lead goes on whatever a second opinion says
+            if not entry.whole:             # the lead goes on whatever a second opinion says
                 continue
             is_low = answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))
             if is_low and needs_second_opinion(None, rated=scores[lead_id].ceiling):
@@ -1055,7 +1072,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                 scores[lead_id] = with_second_opinion(scores[lead_id], _claim(opinion), vetting)
             elif used and (other := _claim(opinion)).status == SCORED:
                 scores[lead_id] = higher(scores[lead_id], other)
-        if entry.main_cut and below(scores[lead_id]):       # nothing sets a lead aside for code that was not shown
+        if not entry.whole and below(scores[lead_id]):      # nothing sets a lead aside for code that was not shown
             scores[lead_id] = replace(scores[lead_id], goes_on=True, reason=(
                 f"{scores[lead_id].reason} (goes on: a request can't hold all of the lead's own code)"))
             continue
@@ -1063,6 +1080,9 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                                   usual_impact=entry.usual_impact if used else None,
                                   rule_author_severity=author[lead_id] if used else None,
                                   rated=scores[lead_id].ceiling if used else None)
+
+    unshown = {lead_id for lead_id, entry in {**first, **second}.items()
+               if entry.answer is not None and not entry.whole and sets_aside(lead_id, entry)}
 
     def row_of(lead: Lead) -> dict[str, Any]:
         lead_id = lead.observation_id
@@ -1074,7 +1094,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             row, score = _unasked_row(lead), library[lead_id]
         else:
             row = _row(lead, first[asked_id], second.get(asked_id), settings, admitted=bool(reasons),
-                       opinion=not_real.get(asked_id))
+                       opinion=not_real.get(asked_id), unshown=asked_id in unshown)
             score = replace(scores[asked_id], issue_id=lead_id)
             score = library.get(lead_id) or (lead_score(lead, score) if rates else score)
         if lead_id in would_admit:
@@ -1193,9 +1213,10 @@ def _unasked_row(lead: Lead) -> dict[str, Any]:
 
 
 def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckSettings, *, admitted: bool,
-         opinion: _Entry | None = None) -> dict[str, Any]:
+         opinion: _Entry | None = None, unshown: bool = False) -> dict[str, Any]:
     """The lead's row by the answer to the first question; the entries may be those of a lead that says the same.
 
+    ``unshown``: the answer would leave the lead out, but not all of the lead's own code was shown.
     ``opinion`` is the second conversation about a lead that the first one called unreal. When it says something else,
     the row goes by its answer.
     """
@@ -1226,8 +1247,8 @@ def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckS
         row["shortened"] = shortened[-1]
     if last.answer is not None:
         row.update({key: last.answer[key] for key in ("answer", "answered_by", "reason", "evidence")})
-        if last.main_cut and last.answer["answer"] in {ANSWER_HARMLESS, ANSWER_NOT_REAL}:
-            undecided(f"{GAP_UNDECIDED}:own_code_cut", last.answer["reason"])
+        if unshown and last.answer["answer"] in {ANSWER_HARMLESS, ANSWER_NOT_REAL}:
+            undecided(f"{GAP_UNDECIDED}:own_code_not_whole", last.answer["reason"])
         elif last.answer["answer"] in DECIDED:
             row["state"] = DECIDED[last.answer["answer"]]
             if row["state"] == FIRST_CHECK_HARMLESS and not settings.admit_true_but_harmless:

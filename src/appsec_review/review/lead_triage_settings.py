@@ -214,7 +214,7 @@ class FirstCheckSettings:
     model_profile: str = "first_check"
     max_function_lines: int = 160  # an enclosing function up to this size is sent whole
     max_excerpt_lines: int = 80    # window around the cited line when no function of that size is known
-    max_context_lines: int = 400   # second look: lines of the function, and again for callees, callers and types
+    max_context_lines: int = 400   # second look: lines of callees, callers and types; the function has no line limit
     admit_undecided: bool = True
     admit_true_but_harmless: bool = False
     admit_not_real: bool = False
