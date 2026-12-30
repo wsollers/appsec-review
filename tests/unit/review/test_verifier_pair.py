@@ -226,6 +226,48 @@ def test_different_faults_in_one_function_or_file_are_no_agreement(first, second
     assert decision.verifier_panel["same_fault"] is None
 
 
+MECHANISM = ((110, 110), (120, 120))
+THE_CLAIM = _relation("red", PLACE, (100, 102), entity=SITE)       # what the finder cited names the file
+
+
+@pytest.mark.parametrize("whole,lined,named,agree", [
+    ((FILE, *MECHANISM), ((100, 102), *MECHANISM), True, True),
+    ((FILE, (110, 110), (120, 121)), ((100, 102), (300, 300), (121, 122)), True, True),
+    ((FILE, *MECHANISM), ((100, 102), *MECHANISM), False, False),
+    ((FILE, *MECHANISM), ((100, 102, HEADER), *MECHANISM), True, False),
+    ((FILE, (110, 110), (120, 120)), ((100, 102), (310, 310), (320, 320)), True, False),
+    ((FILE, (110, 110), (120, 120)), ((100, 102), (111, 111), (121, 121)), True, False),
+    ((FILE, FILE, FILE), ((100, 102), *MECHANISM), True, True),
+    ((FILE, FILE, FILE), ((100, 102), *MECHANISM), False, False),
+    ((FILE, FILE, FILE), ((100, 102, HEADER), *MECHANISM), True, False),
+    ((FILE, FILE, FILE), ((100, 102), (110, 110, HEADER), (120, 120, HEADER)), True, False),
+], ids=["same-lines", "same-guard", "claim-names-another-file", "line-in-another-file", "other-lines",
+        "only-neighbouring-lines", "file-throughout", "file-throughout-another-file-named",
+        "file-throughout-line-elsewhere", "file-throughout-mechanism-elsewhere"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["file-first", "line-first"])
+def test_a_whole_file_the_claim_names_meets_the_lines_in_it_unless_other_lines_are_the_mechanism(whole, lined, named, agree, swapped):
+    first, second = (lined, whole) if swapped else (whole, lined)
+    claimed = THE_CLAIM if named else replace(THE_CLAIM, locator=THE_CLAIM.locator.replace("handler", "other"))
+    decision = _decide([claimed, *_fault("a", *first), *_fault("b", *second)], _both())
+    if agree:
+        assert decision.state is ClaimState.CONFIRMED
+        assert decision.verifier_panel["same_fault"]["place"] == "line_in_named_file"
+    else:
+        _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
+def test_a_file_both_cite_as_the_place_meets_the_lines_only_one_of_them_adds():
+    more = [*_fault("b", (100, 102), *MECHANISM), _relation("b", PLACE, FILE[:2], **FILE[2])]
+    decision = _decide([THE_CLAIM, *_fault("a", FILE, FILE, FILE), *more], _both())
+    assert decision.verifier_panel["same_fault"] == {"place": "line_in_named_file", "mechanism": "in_named_file"}
+
+
+def test_a_verifier_that_cites_the_whole_file_and_another_line_named_another_place():
+    mine = [*_fault("a", FILE, *MECHANISM), _relation("a", PLACE, (700, 701))]
+    _assert_open(_decide([THE_CLAIM, *mine, *_fault("b", (100, 102), *MECHANISM)], _both()),
+                 PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
 def _unchecked(cell, check=BoundCheck.NOT_ANALYSED, **options):
     """A confirmation whose cited missing bound no machine check could judge."""
     return [replace(item, admissibility=Admissibility.ANALYST_ASSESSED, reason=check.value) if item.predicate is GUARD

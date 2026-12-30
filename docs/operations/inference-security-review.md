@@ -330,7 +330,9 @@ starts no further round of questions; another open point still does.
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
 configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's
 mechanism. The same function counts as the same place; the mechanism must then be the very lines both cite, so two
-different faults in one function are no agreement. `same_fault` records how they met. A judge cannot change the
+different faults in one function are no agreement. If one verifier cites its place only as a whole file, that meets the other's
+lines in this file only when the claim itself names the file; lines it cites for the mechanism must still be the other's.
+`same_fault` records how they met (`line_in_named_file` in this case). A judge cannot change the
 result. If a verifier's model refuses a request, a model of `refusal_fallback_models` may answer for it only when its
 model and its model family differ from the other verifiers' and from the models that may stand in for them; the record
 names the model that answered (`answered_by`, `stand_in`).

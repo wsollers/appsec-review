@@ -248,6 +248,33 @@ def _location(relation: EvidenceRelation) -> tuple[str, str, int, int] | None:
     return match["path"], match["sha"], int(match["start"]), int(match["end"])
 
 
+def _file(relation: EvidenceRelation) -> tuple[str, str] | None:
+    match = _LOCATED.match(relation.locator)
+    return None if match is None else (match["path"], match["sha"])
+
+
+def _meet_in_the_named_file(places: Sequence[Sequence[EvidenceRelation]], mechanisms: Sequence[Sequence[EvidenceRelation]],
+                            named_files: Collection[tuple[str, str]]) -> str | None:
+    """How two confirmations meet when one of them cites its place only as a whole file that the claim names.
+
+    The other's place must be a line in that file. Lines the first one cites for the mechanism must be the other's;
+    when it cites the whole file for that too, it names no other fault, and the other's mechanism must be in the file.
+    """
+    for whole, lined in ((0, 1), (1, 0)):
+        if any(map(_location, places[whole])):
+            continue
+        files = {_file(item) for item in places[whole] if item.entity_kind in _WHOLE_FILE_KINDS} & set(named_files)
+        files &= {place[:2] for place in map(_location, places[lined]) if place is not None}
+        if not files:
+            continue
+        if not any(map(_location, mechanisms[whole])):
+            in_file = all(files & {_file(item) for item in mechanisms[side]} for side in (whole, lined))
+            return "in_named_file" if in_file else None
+        met = _lines_met(*([item for item in side if item.entity_kind not in _WHOLE_FILE_KINDS] for side in mechanisms))
+        return met if met in {"same_entity", "overlapping_lines"} else None
+    return None
+
+
 def _lines_met(first: Sequence[EvidenceRelation], second: Sequence[EvidenceRelation]) -> str | None:
     """How closely the code both sides cite meets. A whole function holds many faults, so naming it is no line."""
     first, second = ([item for item in side if item.entity_kind not in _FUNCTION_KINDS] for side in (first, second))
@@ -282,12 +309,14 @@ def _functions_of(items: Iterable[EvidenceRelation], functions: Collection[Evide
 
 
 def _same_fault(claim: Claim, first: VerifierVerdict, second: VerifierVerdict,
-                functions: Collection[EvidenceRelation]) -> dict[str, str] | None:
+                functions: Collection[EvidenceRelation],
+                named_files: Collection[tuple[str, str]]) -> dict[str, str] | None:
     """How two confirmations of ``claim`` meet, or ``None`` when they are about different faults.
 
     Place and mechanism must both meet, and at least one of them at the lines both cite. Verifiers file the same line
     under different points, so one's place may be the other's mechanism. The same function alone proves a place,
-    never a fault: then the mechanism must be the very code both cite.
+    never a fault: then the mechanism must be the very code both cite. One of them may cite only a whole file, if
+    the claim names that file and the other's lines are in it.
     """
     def cited(verdict: VerifierVerdict, predicates: Collection[Predicate]) -> list[EvidenceRelation]:
         return [item for item in verdict.supports if item.predicate in predicates]
@@ -297,7 +326,7 @@ def _same_fault(claim: Claim, first: VerifierVerdict, second: VerifierVerdict,
 
     all_places = [cited(item, (Predicate.AFFECTED_CONSTRUCT,)) for item in (first, second)]
     places = [[item for item in side if item.entity_kind not in _WHOLE_FILE_KINDS] for side in all_places]
-    mechanisms = [cited(item, MECHANISM_PREDICATES) for item in (first, second)]
+    mechanisms = all_mechanisms = [cited(item, MECHANISM_PREDICATES) for item in (first, second)]
     crossed = _lines_met(places[0], mechanisms[1]) or _lines_met(mechanisms[0], places[1])
     if place := _lines_met(*places):
         mechanism = _lines_met(*mechanisms) or ("same_entity" if _shared_functions(*mechanisms) else None) or (
@@ -323,13 +352,15 @@ def _same_fault(claim: Claim, first: VerifierVerdict, second: VerifierVerdict,
     elif {item.entity_id for item in all_places[0]} & {item.entity_id for item in all_places[1]}:
         place = "same_file"
     else:
-        return None
-    if met not in {"same_entity", "overlapping_lines"}:
+        place = None
+    if place is not None:
+        if met in {"same_entity", "overlapping_lines"}:
+            return {"place": place, "mechanism": met}
         around = _functions_of(places[0], functions) | _functions_of(places[1], functions)
-        if not shared - around:
-            return None
-        met = "same_entity"
-    return {"place": place, "mechanism": met}
+        if shared - around:
+            return {"place": place, "mechanism": "same_entity"}
+    met = _meet_in_the_named_file(all_places, all_mechanisms, named_files)
+    return None if met is None else {"place": "line_in_named_file", "mechanism": met}
 
 
 def _stance(own: Sequence[EvidenceRelation], required: Collection[Predicate],
@@ -479,6 +510,8 @@ def decide(claim: Claim, slots: Sequence[VerifierSlot], answers: Iterable[Verifi
         by_slot[answer.slot].append(answer)
     relations = [item for item in relations if item.claim_id == claim.claim_id]
     functions = [item for item in relations if item.entity_kind in _FUNCTION_KINDS]
+    named_files = {file for item in relations if item.entity_id in claim.affected_entities
+                   and (file := _file(item)) is not None}
     receipted = [item for item in relations if item.provenance is None and item.retrieval_receipt_sha256]
     counted = [item for item in receipted if satisfies(item)]
     unchecked = [item for item in receipted if item.complete and not satisfies(item)
@@ -497,7 +530,7 @@ def decide(claim: Claim, slots: Sequence[VerifierSlot], answers: Iterable[Verifi
     if VerifierResult.MISSING in results:
         outcome = (PanelOutcome.NONE_ANSWERED if set(results) == {VerifierResult.MISSING} else PanelOutcome.MISSING)
     elif set(results) == {VerifierResult.CONFIRM}:
-        met = [_same_fault(claim, left, right, functions) for left, right in combinations(verdicts, 2)]
+        met = [_same_fault(claim, left, right, functions, named_files) for left, right in combinations(verdicts, 2)]
         outcome = (PanelOutcome.DIFFERENT_FAULTS if not all(met)
                    else PanelOutcome.CONFIRMED if all(item.machine_check is None for item in verdicts)
                    else PanelOutcome.CONFIRMED_UNCHECKED)
