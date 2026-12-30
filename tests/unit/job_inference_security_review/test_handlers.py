@@ -39,6 +39,7 @@ from appsec_review.review.ledger import LedgerWriter
 from appsec_review.review.models import (
     CellRecord, CellStatus, Claim, ClaimState, IntegrityError, Lane, Role, SecurityPredicate,
 )
+from appsec_review.review.pre_vetting import budget_end
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.ship_block import SEVERITY_PROVIDER
 from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
@@ -492,7 +493,7 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     assert unrated["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert [gap for gap in unrated["gaps"] if gap.startswith("claim_scoring")] == [
         "claim_scoring_unrated: none of the claims about leads (2) has a rating: refused: 1, second_opinion_refused: 1. "
-        "They are listed as not scored and were not vetted"]
+        "Those that are held as not scored were not vetted"]
     with pytest.raises(UnusableAnswersError, match="none of the claims about leads \\(2\\) has a rating: "):
         _run_unit(job, few("attempt-u3", "refused", "timeout"), "merge.claims", outputs)
 
@@ -1012,7 +1013,17 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
         **_early_units_template.outputs,
         "club_verification.verify_propositions": {"enabled": True, "preverified": written["preverified"]}}
     merged = outputs["merge.claims"]
-    outputs["merge.claims"] = {**merged, "gaps": [*merged["gaps"], lane_unrated, "claim scope: something else"]}
+    # The merged document says that the budget ended before every claim of the lanes had a score
+    document = _read(run_root, merged["artifact"])
+    document["accounting"] = {**document.get("accounting", {}),
+                              "claim_scoring": budget_end("claim_scoring", {"a": "budget", "b": "budget", "c": None})}
+    unfinished_merge = job_ctx.attempt_root / "unfinished-merge.json"
+    atomic_json(unfinished_merge, document)
+    lane_unfinished = "claim_scoring_unfinished: 0 failed and 2 waiting of 3: the review's call budget is used up (2)"
+    outputs["merge.claims"] = {
+        **merged, "gaps": [*merged["gaps"], lane_unrated, "claim scope: something else"],
+        "artifact": {"path": unfinished_merge.relative_to(run_root).as_posix(), "sha256": file_sha256(unfinished_merge),
+                     "size_bytes": unfinished_merge.stat().st_size}}
     for uid in LATE_UNITS:
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
 
@@ -1020,7 +1031,7 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
     assert handoff_out["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert [gap for gap in handoff_out["gaps"] if "club" in gap] == [
         "independent_review_club: blind verification or upstream club reported coverage gaps", unscored, unrated]
-    assert [gap for gap in handoff_out["gaps"] if gap.startswith("claim")] == [lane_unrated]
+    assert [gap for gap in handoff_out["gaps"] if gap.startswith("claim")] == [lane_unfinished, lane_unrated]
     handoff_doc = _read(job_ctx.run_root, handoff_out["artifact"])
     assert handoff_doc["schema"] == "appsec-review/inference-review-handoff/3"
 
