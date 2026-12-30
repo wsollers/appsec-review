@@ -143,6 +143,15 @@ def given(name, *, source=None, own="", listed=(), held=()):
     return named_code.entries(source or whole(), [name], own=own, path="game/use.cpp", listed=listed, held=held, hide=str)
 
 
+def test_a_member_that_two_bases_define_is_not_chosen():
+    files = {"left.h": "class Left {\npublic:\n    int Size() { return 1; }\n    int Only() { return 1; }\n};\n",
+             "right.h": "class Right {\npublic:\n    int Size() { return 2; }\n};\n",
+             "both.h": "class Both : public Left, public Right {\n    int m_own;\n};\n"}
+    source = whole(files)
+    assert source.inherited("Both", "Size") is None
+    assert source.inherited("Both", "Only")[0] == "Left"
+
+
 def test_one_definition_is_given_with_how_it_was_found():
     entry, = given("Queue::Size")
     assert (entry["found_as"], entry["path"], entry["lines"]) == ("named", "engine/queue.cpp", [10, 14])
