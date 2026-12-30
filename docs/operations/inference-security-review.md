@@ -296,7 +296,7 @@ The list must contain the profile of `roles.independent_verifier`. Two profiles 
 same family, are refused when the configuration loads. Each listed model checks the claims of both lanes, the club's
 claims and the weakest link of an attack chain in its own cell, a new conversation with the same evidence and tools. A
 verifier is not told about the finder's reasoning or another verifier, and no prompt names a model. Code decides
-(`review/verifier_pair.py`, `independent-verifiers/2`), not a model:
+(`review/verifier_pair.py`, `independent-verifiers/3`), not a model:
 
 | Answers | Result | Recorded as |
 | --- | --- | --- |
@@ -334,6 +334,12 @@ different faults in one function are no agreement. `same_fault` records how they
 result. If a verifier's model refuses a request, a model of `refusal_fallback_models` may answer for it only when its
 model and its model family differ from the other verifiers' and from the models that may stand in for them; the record
 names the model that answered (`answered_by`, `stand_in`).
+
+A verifier can look at a claim again in a further round. Its last answer counts, but no earlier one is lost: `looks`
+lists every answer with its reason and citations, `changed` marks a verifier that answered differently, and its `reason`
+says how. A verifier that confirmed and can no longer tell has withdrawn its confirmation, so the claim is not confirmed;
+the same holds for a rejection. When a further look gives no answer at all, the last confirmation or rejection stands and
+the failed look is recorded; an earlier "cannot tell" is then a missing answer.
 
 A claim that a dependency's version rules out afterwards is recorded as `confirmed_then_ruled_out`. Every claim's
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The

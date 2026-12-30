@@ -2463,6 +2463,26 @@ def _join_verifiers(runs: Sequence[_VerifierCellRun]) -> _VerifierCellRun:
     )
 
 
+def _with_earlier_rounds(
+    work: _VerifiedPropositionWork, rounds: Sequence[Sequence[_VerifierCellRun]],
+) -> _VerifiedPropositionWork:
+    """The settled work with what each of several verifiers said in every round, the first round first.
+
+    The joint decision needs all of it: a verifier that took an answer back must not lose it without a trace, and one
+    whose last call failed still has its answer of the round before. ``rounds`` ends with the round of ``work``.
+    """
+    if len(rounds) < 2:
+        return work
+    runs = [run for asked in rounds for run in asked]
+    standing = [next((asked[index] for asked in reversed(rounds)
+                      if asked[index].outcome.record.status is CellStatus.SUCCEEDED), rounds[-1][index])
+                for index in range(len(rounds[-1]))]
+    joined = _join_verifiers(runs)
+    return replace(work, relations=joined.relations, rel_gaps=joined.rel_gaps, ind_gaps=joined.ind_gaps,
+                   claim_warrants=joined.claim_warrants, independent=all(run.independent for run in standing),
+                   verifiers=tuple(runs))
+
+
 def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) -> dict[str, Any]:
     receipt_ref = _receipt_ref(run_root, work.outcome)
     outcome_gaps = {gap.gap_id: gap for run in work.verifiers or (work,) for gap in run.outcome.gaps}
@@ -2863,6 +2883,9 @@ def preverify_independent_club_propositions(
             return _join_verifiers([runs[slot.name] for slot in slots])
 
         def _settle_work(work: _VerifiedPropositionWork, handle: PipelineHandle) -> None:
+            with settled_lock:
+                asked = [answered.get((work.idx, index), {}) for index in range(work.bounces_executed + 1)]
+            work = _with_earlier_rounds(work, [[runs[slot.name] for slot in slots] for runs in asked if runs])
             settled_payload = _work_to_preverified_item(run_root, work)
             settled_ref = spool.publish(
                 "settled",

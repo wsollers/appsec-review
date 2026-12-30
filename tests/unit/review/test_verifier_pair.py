@@ -1,4 +1,4 @@
-"""``independent-verifiers/2``: how the blind answers of two verifiers decide one claim."""
+"""``independent-verifiers/3``: how the blind answers of two verifiers decide one claim."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -7,6 +7,7 @@ import pytest
 
 from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.stages import adjudication_json
+from appsec_review.reporting._tracker_common import _panel_words
 from appsec_review.review.adjudication import DecidingRow, adjudicate, policy_sha256
 from appsec_review.review.evidence import BoundCheck
 from appsec_review.review.identity import make_id, sha256_hex
@@ -298,11 +299,61 @@ def test_a_recorded_fact_against_any_required_point_keeps_an_unchecked_claim_ope
     assert _decide([*_supports("a"), *_supports("b"), fact], _both()).state is ClaimState.CONFIRMED
 
 
-def test_the_latest_position_of_a_verifier_counts():
-    later = replace(_answer("b2", SLOTS[1], "contradicted"), position=1)
-    reject = _relation("b2", GUARD, (130, 131), kind=RelationKind.CONTRADICTS)
-    decision = _decide([*_supports("a"), *_supports("b"), reject], [*_both(), later])
-    _assert_open(decision, PanelOutcome.DISAGREE, "verifiers disagree")
+def _look(position, said):
+    """One look of the second verifier: its answer and what it cites."""
+    cell = f"b{position}"
+    if said in {"failed", "not blind"}:
+        failed = said == "failed"
+        return (_answer(cell, SLOTS[1], position=position, answered=not failed, blind=failed, reason="timed out"),
+                [] if failed else _supports(cell))
+    disposition, cites = {
+        "confirm": ("confirmed", _supports(cell)), "cannot tell": ("insufficient_evidence", _supports(cell)[:1]),
+        "reject": ("contradicted", [_relation(cell, GUARD, (130, 131), kind=RelationKind.CONTRADICTS)])}[said]
+    return _answer(cell, SLOTS[1], disposition, position=position), cites
+
+
+@pytest.mark.parametrize("looks,outcome,reason", [
+    (("confirm", "cannot tell"), "verifiers_disagree", "it confirmed the claim at look 1 and could not tell at look 2"),
+    (("confirm", "reject"), "verifiers_disagree", "it confirmed the claim at look 1 and rejected the claim at look 2"),
+    (("reject", "cannot tell"), "verifiers_disagree", "it rejected the claim at look 1 and could not tell at look 2"),
+    (("cannot tell", "confirm"), "confirmed", "it could not tell at look 1 and confirmed the claim at look 2"),
+    (("reject", "confirm"), "confirmed", "it rejected the claim at look 1 and confirmed the claim at look 2"),
+    (("confirm", "confirm"), "confirmed", None),
+    (("confirm", "failed"), "confirmed", "its answer at look 1 stands; look 2 gave none (timed out)"),
+    (("reject", "failed"), "verifiers_disagree", "its answer at look 1 stands; look 2 gave none (timed out)"),
+    (("confirm", "cannot tell", "failed"), "verifier_missing", "timed out"),
+    (("cannot tell", "failed"), "verifier_missing", "timed out"),
+    (("confirm", "not blind"), "verifier_missing", None),
+], ids=["withdrawn", "turned_against", "rejection_withdrawn", "decided_later", "changed_to_confirm", "confirmed_twice",
+        "confirmed_then_failed", "rejected_then_failed", "withdrawn_then_failed", "never_decided", "confirmed_then_unusable"])
+def test_what_stands_when_a_verifier_looks_more_than_once(looks, outcome, reason):
+    pairs = [_look(position, said) for position, said in enumerate(looks)]
+    decision = _decide([*_supports("a"), *(item for _answer, cites in pairs for item in cites)],
+                       [_answer("a", SLOTS[0]), *(answer for answer, _cites in pairs)])
+    first, second = decision.verifier_panel["verifiers"]
+    assert decision.verifier_panel["outcome"] == outcome
+    assert (decision.state is ClaimState.CONFIRMED) == (outcome == "confirmed")
+    assert "looks" not in first
+    if reason is not None:
+        assert second["reason"].startswith(reason)
+    # Every answer stays in the record with its own reason and citations, and a change says so.
+    words = {"confirm": "confirm", "reject": "reject", "cannot tell": "undecided"}
+    assert [(item["look"], item["result"]) for item in second["looks"]] == [
+        (index + 1, words.get(said, "missing")) for index, said in enumerate(looks)]
+    assert [item["rationale"] for item in second["looks"] if item["result"] != "missing"] == [
+        f"why b{index}" for index, said in enumerate(looks) if said in words]
+    assert all(item["supports"] or item["contradicts"] for item in second["looks"] if item["result"] in {"confirm", "reject"})
+    assert second["changed"] == (len({said for said in looks if said in words}) > 1)
+
+
+def test_the_tracker_shows_one_answer_per_verifier_and_its_change():
+    first, second = _look(0, "confirm"), _look(1, "cannot tell")
+    answers = [_answer("a", SLOTS[0]), first[0], second[0]]
+    decision = _decide([*_supports("a"), *first[1], *second[1]], answers)
+    stance, words = _panel_words(VerifierPanel(SLOTS, tuple(answers), FINDER), decision.verifier_panel)
+    assert stance not in {"confirmed", "supported"}
+    assert "why b1 (it confirmed the claim at look 1 and could not tell at look 2" in words
+    assert "why a" in words and "why b0" not in words
 
 
 def test_one_verifier_keeps_its_policy_and_record():
@@ -348,7 +399,9 @@ def test_a_claim_is_finished_only_when_every_verifier_answered():
     assert every_verifier_answered(SLOTS, rows(first, second)) and every_verifier_answered(SLOTS[:1], [])
     assert not every_verifier_answered(SLOTS, rows(first)) and not every_verifier_answered(SLOTS, rows(first, failed))
     assert every_verifier_answered(SLOTS, rows(first, failed, replace(second, position=1)))
-    assert not every_verifier_answered(SLOTS, rows(first, second, replace(failed, position=1)))
+    later = replace(failed, position=1)
+    assert every_verifier_answered(SLOTS, rows(first, second, later))
+    assert not every_verifier_answered(SLOTS, rows(first, replace(second, disposition="insufficient_evidence"), later))
     cell = CellRecord(_cell("a"), Lane.LEAD, "p", Role.INDEPENDENT_VERIFIER, "persona", "stack", "verify", CLAIM.claim_id,
                       CellStatus.SUCCEEDED, 1)
     for unanswered, done in (((), 1), ((CLAIM.claim_id,), 0)):

@@ -1,4 +1,4 @@
-"""Decision over the blind answers of several independent verifiers (``independent-verifiers/2``).
+"""Decision over the blind answers of several independent verifiers (``independent-verifiers/3``).
 
 ``decide`` is a pure function. Every configured verifier checks a claim on its own; this module reads what each
 one proved with its own re-resolved citations and says whether they agree. A claim is confirmed only when every
@@ -24,7 +24,7 @@ from appsec_review.review.independence import BLINDNESS_FAILURE_REASONS, blindne
 from appsec_review.review.models import Claim, EvidenceRelation, Gap, Predicate, RelationKind
 from appsec_review.review.verifier_models import UNCHECKED, VerifierSlot, normalized_model, same_model, stand_in_allowed
 
-DECISION_RULE_VERSION = "independent-verifiers/2"
+DECISION_RULE_VERSION = "independent-verifiers/3"
 MAX_RATIONALE_CHARS = 1000
 
 # The predicates that say how the fault happens; ``affected_construct`` says where. Attacker control names the
@@ -68,6 +68,8 @@ REJECTING_DISPOSITIONS = frozenset({"contradicted", "not_reachable", "not_exploi
 # The verifiers decided the claim together; every other outcome leaves it open.
 JOINT_OUTCOMES = frozenset({PanelOutcome.CONFIRMED, PanelOutcome.CONFIRMED_UNCHECKED, PanelOutcome.REFUTED,
                             PanelOutcome.RULED_OUT})
+_SAID = {VerifierResult.CONFIRM: "confirmed the claim", VerifierResult.REJECT: "rejected the claim",
+         VerifierResult.UNDECIDED: "could not tell"}
 CONFIRMED_OUTCOMES = frozenset({PanelOutcome.CONFIRMED, PanelOutcome.CONFIRMED_UNCHECKED})
 # Outcomes shown together as "verifiers disagree".
 SPLIT_OUTCOMES = frozenset({PanelOutcome.DISAGREE, PanelOutcome.DIFFERENT_FAULTS})
@@ -84,7 +86,7 @@ class VerifierAnswer:
     blind: bool                              # own conversation, and the request held nothing of the other cells
     provider: str | None = None              # what really answered
     model: str | None = None
-    position: int = 0                        # the later look at the claim replaces the earlier one
+    position: int = 0                        # its look at the claim, from 0; see _standing_look for the one that counts
     rationale: str = ""
     reason: str | None = None                # why there is no answer
     disposition: str | None = None           # the closed conclusion the verifier itself gave
@@ -153,6 +155,7 @@ class VerifierVerdict:
     supports: tuple[EvidenceRelation, ...] = ()
     contradicts: tuple[EvidenceRelation, ...] = ()
     machine_check: BoundCheck | None = None  # why no machine check backs its confirmation of a missing bound
+    looks: tuple[tuple[int, "VerifierVerdict"], ...] = ()    # what it said at each look, when it looked more than once
 
     @property
     def stand_in(self) -> bool:
@@ -168,7 +171,17 @@ class VerifierVerdict:
             "supports": [_citation(item) for item in self.supports],
             "contradicts": [_citation(item) for item in self.contradicts],
             **({} if self.machine_check is None else {"machine_check": self.machine_check.value}),
+            **({} if not self.looks else {
+                "changed": self.changed,
+                "looks": [{"look": position + 1, **{key: value for key, value in look.to_json().items()
+                                                    if key not in {"verifier", "configured"}}}
+                          for position, look in self.looks]}),
         }
+
+    @property
+    def changed(self) -> bool:
+        """Whether two of its answers to this claim differ."""
+        return len({look.result for _position, look in self.looks} - {VerifierResult.MISSING}) > 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,15 +344,59 @@ def _stance(own: Sequence[EvidenceRelation], required: Collection[Predicate],
     return VerifierResult.UNDECIDED
 
 
+def _standing_look(answers: Sequence[VerifierAnswer]) -> int:
+    """The look whose answer counts: the last one.
+
+    When a verifier gave no answer at its last look, its conclusion of the look before stands: "confirmed" or a
+    rejection, but not an answer that left a point open. A conclusion it took back in between does not stand, and
+    neither does one that a later answer without proof of its blindness followed.
+    """
+    positions = sorted({item.position for item in answers}, reverse=True)
+    for position in positions:
+        given = [item for item in answers if item.position == position and item.answered]
+        if given:
+            concluded = any(item.disposition in {"confirmed"} | REJECTING_DISPOSITIONS for item in given)
+            return position if concluded else positions[0]
+    return positions[0] if positions else 0
+
+
+def standing_answers(panel: VerifierPanel) -> list[VerifierAnswer]:
+    """One answer per configured verifier: the one that counts."""
+    by_slot = [[item for item in panel.answers if item.slot == slot.name] for slot in panel.slots]
+    return [next(item for item in answers if item.position == _standing_look(answers))
+            for answers in by_slot if answers]
+
+
 def _verdict(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: Sequence[EvidenceRelation],
              required: Collection[Predicate], other_models: Collection[str],
              unchecked: Sequence[EvidenceRelation] = (), facts_against: Collection[Predicate] = ()) -> VerifierVerdict:
-    """``unchecked`` are citations of a missing bound that no machine check confirmed.
+    """What one verifier says about the claim, and what it said at each look when it looked more than once."""
+    looks = tuple((position, _look(slot, [item for item in answers if item.position == position], relations, required,
+                                   other_models, unchecked, facts_against))
+                  for position in sorted({item.position for item in answers}))
+    if len(looks) < 2:
+        return looks[0][1] if looks else _look(slot, (), relations, required, other_models)
+    standing = _standing_look(answers)
+    verdict = dict(looks)[standing]
+    said = [(position, look) for position, look in looks if look.result is not VerifierResult.MISSING]
+    before = next((item for item in reversed(said) if item[0] < standing and item[1].result is not verdict.result), None)
+    note = None
+    if standing != looks[-1][0]:
+        note = f"its answer at look {standing + 1} stands; look {looks[-1][0] + 1} gave none ({looks[-1][1].reason})"
+    elif verdict.result is not VerifierResult.MISSING and before is not None:
+        note = f"it {_SAID[before[1].result]} at look {before[0] + 1} and {_SAID[verdict.result]} at look {standing + 1}"
+    return replace(verdict, looks=looks, reason="; ".join(filter(None, (note, verdict.reason))) or None)
 
-    They complete a confirmation only while no recorded fact speaks against a required point (``facts_against``).
+
+def _look(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: Sequence[EvidenceRelation],
+          required: Collection[Predicate], other_models: Collection[str],
+          unchecked: Sequence[EvidenceRelation] = (), facts_against: Collection[Predicate] = ()) -> VerifierVerdict:
+    """What one verifier said at one look at the claim.
+
+    ``unchecked`` are citations of a missing bound that no machine check confirmed. They complete a confirmation only
+    while no recorded fact speaks against a required point (``facts_against``).
     """
-    last = max((item.position for item in answers), default=0)
-    current = sorted((item for item in answers if item.position == last), key=lambda item: item.cell_id)
+    current = sorted(answers, key=lambda item: item.cell_id)
     usable, refused = [], None
     for item in current:
         if not item.answered:
@@ -468,11 +525,11 @@ def panel_of(adjudication: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def every_verifier_answered(slots: Sequence[VerifierSlot], rows: Iterable[Mapping[str, Any]]) -> bool:
-    """Whether each configured verifier gave a blind answer at its last look at a claim; true for a single verifier."""
+    """Whether each configured verifier gave a blind answer that stands for a claim; true for a single verifier."""
     panel = VerifierPanel.from_rows(slots, rows)
     if panel is None:
         return True
-    last = {slot.name: max((item.position for item in panel.answers if item.slot == slot.name), default=None)
+    last = {slot.name: _standing_look([item for item in panel.answers if item.slot == slot.name])
             for slot in panel.slots}
     return all(any(item.answered and item.blind for item in panel.answers if (item.slot, item.position) == look)
                for look in last.items())

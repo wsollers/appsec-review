@@ -23,7 +23,7 @@ from appsec_review.review.ledger import claim_from_json, gap_from_json, relation
 from appsec_review.review.models import ClaimState
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.verifier_models import UNCHECKED, UNCHECKED_WORDS, VerifierSlot
-from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row
+from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row, standing_answers
 from appsec_review.review.warrants import warrant_from_json
 
 STATUS_REAL_ISSUE = "real_issue"
@@ -842,21 +842,25 @@ def _joint_stance(stances: Sequence[str | None]) -> str | None:
 def _verifier_panel_of_item(raw_item: Mapping[str, Any]) -> VerifierPanel | None:
     """The verifiers a pre-verified proposition records; ``None`` when one verifier checked it."""
     rows = [row for row in raw_item.get("verifiers") or () if isinstance(row, Mapping)]
-    answers = [answer for row in rows if (answer := answer_from_row(row)) is not None]
+    answers = {answer.slot: answer for row in rows if (answer := answer_from_row(row)) is not None}
     return VerifierPanel.from_rows(
-        [VerifierSlot(item.slot, str(item.provider), str(item.model)) for item in answers], rows)
+        [VerifierSlot(item.slot, str(item.provider), str(item.model)) for item in answers.values()], rows)
 
 
 def _panel_words(panel: VerifierPanel, decided: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
     """The joint stance and each verifier's reason; ``decided`` is what the adjudication recorded about them."""
-    stance = _joint_stance([item.disposition for item in panel.answers])
+    answers = standing_answers(panel)
+    stance = _joint_stance([item.disposition for item in answers])
     outcome = str((decided or {}).get("outcome") or "")
     if outcome not in JOINT_OUTCOMES and stance in {"confirmed", "supported"}:
         stance = outcome.replace("_", " ") or None      # all confirm, but not together
     elif outcome == UNCHECKED:
         stance = UNCHECKED_WORDS
+    changed = {str(item["verifier"]): str(item["reason"]) for item in (decided or {}).get("verifiers", ())
+               if item.get("changed")}
     return stance, "; ".join(
-        f"{item.model}: {item.rationale or item.reason or 'no reason given'}" for item in panel.answers) or None
+        f"{item.model}: {item.rationale or item.reason or 'no reason given'}"
+        + (f" ({changed[item.slot]})" if item.slot in changed else "") for item in answers) or None
 
 
 def _preverified_item_to_info(
