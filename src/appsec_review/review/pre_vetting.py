@@ -10,7 +10,7 @@ An issue without a valid answer is ``unscored`` with the cause and never reads a
 holds it, except for the kinds that ``issue_gate.ScoredIssue`` names. What one model refuses, the other one is asked.
 When no configured model can be reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate
 limit is waited for. The job also stops when too large a share of the attempt's issues, or of the last ones, has no
-usable answer (``check_claims_usable``).
+usable answer (``check_claims_usable``), and before the run asks more scoring questions than it may (``ScoringTotal``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -49,6 +49,7 @@ from appsec_review.review.references import CweReference, load_cwe_reference
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
 from appsec_review.review.scoring.factors import ImpactClassExtractor
 from appsec_review.review.scoring.factors import MissingFactor
+from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.work_accounting import account
@@ -655,10 +656,11 @@ def scored_with(settings: Any, vetting: VettingSettings, repository_root: Path) 
 
 def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, entries: Sequence[_Entry],
          vetting: VettingSettings, stop: Callable[[], bool] | None, not_first: int | None = None,
-         announce: Callable[[], None] | None = None) -> None:
+         announce: Callable[[dict[str, _Entry]], None] | None = None) -> None:
     """Every entry gets an answer or a cause. ``not_first`` asks for a second opinion on answers of that model.
 
-    ``announce`` is called once the stored answers are read and before the first call.
+    ``announce`` is called once the stored answers are read and before the first call. It gets the entries by what
+    they ask, which is the same whichever model answers.
     """
     if not entries:
         return
@@ -675,7 +677,7 @@ def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, 
             {} if not_first is None else SECOND_COPY, shared)
         questions.recall(entries)
         if announce is not None:
-            announce()
+            announce({questions._identity(entry, 0): entry for entry in entries})
         questions.ask(entries)
         failed = False
     finally:
@@ -710,12 +712,15 @@ def _score(entry: _Entry) -> PreVettingScore:
     return PreVettingScore(entry.observation_id, SCORED, floor, ceiling, entry.model, found["reason"], found["lines"])
 
 
+def _may_be_doubted(entry: _Entry, vetting: VettingSettings) -> bool:
+    return serious_can_be_below(vetting) or needs_second_opinion(entry.issue.reported, entry.usual_impact)
+
+
 def _estimate(settings: Any, issues: int, entries: Sequence[_Entry], vetting: VettingSettings) -> dict[str, int]:
     """What asking about the issues of one scope takes, before any call. Repairs and repeats come on top."""
     size = settings.pre_vetting.batch_size
     waiting = sum(entry.found is None for entry in entries)
-    any_can = serious_can_be_below(vetting)
-    seconds = sum(any_can or needs_second_opinion(entry.issue.reported, entry.usual_impact) for entry in entries)
+    seconds = sum(_may_be_doubted(entry, vetting) for entry in entries)
     calls, more = len(_open_groups(entries, size)), -(-seconds // size)
     return {"issues": issues, "stored_answers": len(entries) - waiting, "second_opinions_at_most": seconds,
             "questions_at_most": waiting + seconds, "calls": calls, "calls_at_most": calls + more}
@@ -744,7 +749,8 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
 
     Raises ``UnusableAnswersError`` when more than ``first_check.max_unusable_share`` of all issues that this process has
     rated for the attempt so far, or of the last ones in a row (``answers_in_a_row``), have no usable answer.
-    ``claim_gate.check_lanes`` does the same for all claims of both lanes together.
+    ``claim_gate.check_lanes`` does the same for all claims of both lanes together. Raises ``ScoringLimitError`` before
+    a call when the run would then ask more questions than ``first_check.max_questions``.
 
     An id that comes twice is rated once, or once per content when the rows differ; the higher rating then counts. The
     log names such an id.
@@ -763,8 +769,20 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         _event(context, DUPLICATE_EVENT, scope_id, lane, issue_id=issue_id, rows=given[issue_id],
                different_contents=len(rows[issue_id]))
     ask = partial(_ask, context, settings, SCORE, scope_id=scope_id, lane=lane, vetting=vetting, stop=stop)
-    ask(entries=entries, announce=lambda: _event(context, ESTIMATED_EVENT, scope_id, lane,
-                                                 **_estimate(settings, len(rows), entries, vetting)))
+    total = ScoringTotal(Path(context.run_root), settings.first_check.max_questions)
+    questions: list[str] = []
+
+    def count(asked: Mapping[str, _Entry], may_follow: Callable[[_Entry], bool] = lambda entry: False) -> int:
+        return total.add(lane, {question: may_follow(entry) for question, entry in asked.items()},
+                         asks=any(entry.found is None for entry in asked.values()))
+
+    def announce(asked: Mapping[str, _Entry]) -> None:
+        questions.extend(asked)
+        estimate = _estimate(settings, len(rows), entries, vetting)
+        _event(context, ESTIMATED_EVENT, scope_id, lane, **estimate,
+               run_questions_at_most=count(asked, lambda entry: _may_be_doubted(entry, vetting)))
+
+    ask(entries=entries, announce=announce)
     scores: dict[str, PreVettingScore] = {}
     doubted: dict[int, list[_Entry]] = {}
     for entry in entries:
@@ -774,8 +792,9 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                 entry.issue.reported, entry.usual_impact, rated=checked.ceiling):
             doubted.setdefault(entry.asked, []).append(
                 _Entry(entry.observation_id, entry.issue, entry.shown, entry.issue.excerpts))
+    total.settle(questions)
     for model, again in sorted(doubted.items()):
-        ask(entries=again, not_first=model)
+        ask(entries=again, not_first=model, announce=count)
         for entry in again:
             second = settled(_score(entry), vetting, known_exploited=entry.issue.known_exploited)
             score = with_second_opinion(scores[entry.observation_id], second, vetting)

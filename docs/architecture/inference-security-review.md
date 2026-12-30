@@ -474,9 +474,12 @@ job stops with `LeadCheckOutageError`, because an outage says nothing about an i
 answer, over all of them or over the last ones in a row. Each lane checks the claims it has rated so far, and
 `merge.claims` checks those of both lanes together
 ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
-rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
+rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`). A job also stops, with
+`ScoringLimitError`, before the run asks more scoring questions than `first_check.max_questions`
+([what counts](../operations/lead-severity-triage.md#a-limit-on-the-questions-of-a-run)). The default is no limit.
 
-The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
+The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls, and as
+`run_questions_at_most` the scoring questions of the whole run so far) and
 `PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones with their causes
 (`unscored_<cause>`, also in the score's `cause`), ranges, second opinions asked for, missing or higher than the
 first, claims that go on because of a usually critical type (`kept_critical_type`), and issues set aside although their
@@ -2953,6 +2956,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_questions` | `"all"` | coverage | positive integer or `"all"`, for the scoring questions of the whole run |
 | `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |

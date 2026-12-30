@@ -136,6 +136,7 @@ from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
+from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.artifacts import completed_instances, unit_step_dir
@@ -903,6 +904,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
                                guidance=guidance, vetting=unit.job.config.vetting,
+                               total=ScoringTotal(unit.job.run_root, settings.first_check.max_questions),
                                on_estimate=lambda estimate: unit.job.events.write(
                                    "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **turn)
 

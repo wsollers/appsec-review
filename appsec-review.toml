@@ -3804,6 +3804,9 @@ max_leads = 60
 # that breaks late stops the job as well.
 # The same share holds for the claims that pre_vetting below rates: in each lane for those rated so far, then for both
 # lanes together.
+# max_questions: the most scoring questions that the whole run may ask, about leads and claims, in all of its jobs together.
+# "all" = no limit. Above a number the job stops before it asks more. It leaves nothing out, and a restart with a higher
+# number asks only the rest.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false
@@ -3811,6 +3814,7 @@ admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
 max_unusable_share = 0.1
+max_questions = "all"
 check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"

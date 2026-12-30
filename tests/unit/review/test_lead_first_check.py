@@ -31,14 +31,15 @@ from appsec_review.review.advisories import context_for
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
 from appsec_review.review.lead_first_check import (
-    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, UnusableAnswersError, check_accounting,
-    first_check_states, run_first_check,
+    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, ScoringLimitError, UnusableAnswersError,
+    check_accounting, first_check_states, run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.packages import PackageSettings, admission_reasons
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
+from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.runtime import capacity
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.stall import StallClock
@@ -114,11 +115,12 @@ class _Model:
 
 
 def _run(leads, model, *, admitted=None, would_admit=None, sources=None, batch_size=4, shared=None, at_once=1,
-         profile=PROFILE, vetting=None, reference=None, on_estimate=None, **switches):
+         profile=PROFILE, vetting=None, reference=None, on_estimate=None, total=None, **switches):
     return run_first_check(
         leads, admitted or {}, would_admit=would_admit, settings=FirstCheckSettings(True, batch_size, **switches),
         profile=profile, infer=model, sources=sources or _Sources(), reference=reference, guidance=GUIDANCE,
-        schemas=SCHEMAS, shared=shared, slots=lambda _live, _waiting: at_once, vetting=vetting, on_estimate=on_estimate)
+        schemas=SCHEMAS, shared=shared, slots=lambda _live, _waiting: at_once, vetting=vetting, on_estimate=on_estimate,
+        total=total)
 
 
 def _states(outcome) -> dict[str, str]:
@@ -1582,6 +1584,43 @@ def test_the_size_of_the_work_is_announced_before_the_first_question() -> None:
     assert seen == [(0, {"leads": 3, "rated_by_cvss": 0, "issues": 3, "stored_answers": 0, "second_opinions_at_most": 2,
                          "questions_at_most": 5, "calls": 2, "calls_at_most": 3})]
     assert outcome.document["estimate"] == seen[0][1] and len(model.asked) == 3
+
+
+def test_the_leads_count_with_the_other_questions_of_the_run_and_a_restart_counts_none_twice(tmp_path) -> None:
+    shared = _shared(tmp_path)
+    leads = [_lead("a", "high"), _lead("b", "high", line=3), _lead("c", line=1)]
+    ScoringTotal(tmp_path, "all").add("club", {"a claim": False}, asks=True)
+
+    def check(limit: int) -> tuple[list[tuple[str, tuple[str, ...]]], dict[str, Any]]:
+        model = _Model(YES, lambda *_args: "low")
+        outcome = _run(leads, model, admitted={"a": ["reported_severity"], "b": ["reported_severity"]}, vetting=VETTED,
+                       shared=shared, max_questions=limit, total=ScoringTotal(tmp_path, limit))
+        return model.asked, outcome.document["estimate"]
+
+    with publication_scope_for_owner(shared):
+        with pytest.raises(ScoringLimitError, match=r"up to 6 .*\(claims of the club: 1; leads of the tools: 5\)"):
+            check(5)
+        asked, estimate = check(6)
+        again, later = check(1)         # nothing is left to ask, so no limit is too low
+
+    assert asked == [("first_look", ("a", "b", "c")), ("first_look", ("a", "b"))]
+    assert (again, estimate["run_questions_at_most"], later["run_questions_at_most"]) == ([], 6, 6)
+    with pytest.raises(ValueError, match="needs the count of the whole run"):
+        _run(leads, _Model(YES), max_questions=6)
+
+
+def test_a_second_look_counts_when_it_is_needed_and_the_second_model_counts_nothing_twice(
+        monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(lead_first_check._Check, "_wait", lambda *_args: None)
+    haiku = _Model(lambda _lead_id, stage: "needs_more_context" if stage == "first_look" else "looks_real")
+    leads = [_lead(f"lead-{number:03d}") for number in range(60)]
+
+    with pytest.raises(ScoringLimitError, match="up to 120 scoring questions"):
+        _run(leads, _two_models(_failing(_unreachable), haiku), profile=HYDROGEN, outage_fallback_model=PROFILE.model,
+             max_questions=119, total=ScoringTotal(tmp_path, 119))
+
+    assert sorted((stage, lead_id) for stage, asked in haiku.asked for lead_id in asked) == [
+        ("first_look", f"lead-{number:03d}") for number in range(60)]
 
 
 def test_leads_that_say_the_same_share_one_rating_and_each_keeps_its_own_admission() -> None:

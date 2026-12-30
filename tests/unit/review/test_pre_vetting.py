@@ -22,7 +22,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.issue_scores import combined, in_scope, score_counts, settled
-from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
+from appsec_review.review.lead_first_check import LeadCheckOutageError, ScoringLimitError, UnusableAnswersError
 from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
 from appsec_review.review.pre_vetting import (
@@ -360,12 +360,80 @@ def test_the_log_has_an_estimate_before_the_calls_and_counts_per_source_afterwar
     assert counted["details"].pop("duplicate_ids") == 0
     assert (estimate["event_type"], counted["event_type"]) == ("PRE_VETTING_ESTIMATED", "PRE_VETTING_SCORED")
     assert estimate["details"] == {"package_id": "package-1", "lane": "hunt", "issues": 4, "stored_answers": 0,
-                                   "second_opinions_at_most": 1, "questions_at_most": 5, "calls": 1, "calls_at_most": 2}
+                                   "second_opinions_at_most": 1, "questions_at_most": 5, "calls": 1, "calls_at_most": 2,
+                                   "run_questions_at_most": 5}
     counts = {key: value for key, value in counted["details"].items() if value}
     assert counts == {"package_id": "package-1", "lane": "hunt", "issues": 4, "critical": 1, "high": 1, "low": 1,
                       "unscored": 1, "unscored_invalid_output": 1, "ranges": 1, "second_opinions": 1}
     totals = score_counts([("hunt", score) for score in scores.values()] + [("lead", _given("high", basis="cvss"))])
     assert (totals["hunt"]["issues"], totals["lead"]["high"], totals["lead"]["from_cvss"]) == (4, 1, 1)
+
+
+def _limited(settings: Any, questions: int) -> Any:
+    return replace(settings, first_check=replace(settings.first_check, max_questions=questions))
+
+
+def test_all_packages_and_jobs_of_a_run_count_together_and_nothing_counts_twice(tmp_path, settings) -> None:
+    def rate(attempt: str, changed: str = "statement 4") -> list[int]:
+        context = _context(tmp_path, settings, _Model(lambda number: "high" if number == 3 else "medium"), attempt)
+        for scope, lane, issues in (("package-1", "hunt", [_issue(1, reported="high"), _issue(2)]),
+                                    ("area-1", "club", [_issue(3, reported="high")]),
+                                    ("package-2", "lead", [_issue(4, statement=changed)])):
+            score_issues(context, settings, scope_id=scope, lane=lane, issues=issues)
+        return [row["run_questions_at_most"] for row in _events(tmp_path, "PRE_VETTING_ESTIMATED")][-3:]
+
+    # Claims 1 and 3 may each need a second opinion. After its rating claim 1 has got one, and claim 3 needs none.
+    assert rate("attempt_0001") == [3, 5, 5]
+    assert rate("attempt_0002") == [5, 5, 5]
+    assert rate("attempt_0003", "another statement 4") == [5, 5, 6]
+
+
+def test_a_run_stops_before_it_asks_more_than_the_limit_and_a_higher_one_asks_only_the_rest(tmp_path, settings) -> None:
+    def rate(limit: int, lane: str, numbers: Any) -> tuple[list[int], Exception | None]:
+        model, limited = _Model(), _limited(settings, limit)
+        stopped = None
+        try:
+            score_issues(_context(tmp_path, limited, model), limited, scope_id=lane, lane=lane,
+                         issues=[_issue(number) for number in numbers])
+        except ScoringLimitError as error:
+            stopped = error
+        return sorted(number for request in model.requests for number in _numbers(request)), stopped
+
+    assert rate(4, "hunt", range(3)) == ([0, 1, 2], None)
+    asked, stopped = rate(4, "club", range(10, 13))
+    assert asked == [] and is_fail_closed_exception(stopped)
+    assert ("up to 6 scoring questions (claims of the club: 3; claims of the hunt: 3), and first_check.max_questions "
+            "allows 4.") in str(stopped)
+    assert rate(1, "hunt", range(3)) == ([], None)              # every answer is stored, so nothing is over the limit
+    assert rate(5, "hunt", range(4)) == ([3], None)             # the stopped claims of the club didn't count
+    assert rate(7, "club", range(10, 13)) == ([10, 11, 12], None)
+
+
+def test_packages_that_are_rated_at_the_same_time_share_one_limit(tmp_path, settings) -> None:
+    def rate(run: str, limit: int) -> list[Exception | None]:
+        limited, model = _limited(settings, limit), _Model()
+        context = _context(tmp_path / run, limited, model)
+        with ThreadPoolExecutor(8) as pool:
+            done = [pool.submit(_score, context, limited, (n, n + 100), f"package-{n}") for n in range(8)]
+        assert len(model.requests) == sum(future.exception() is None for future in done)
+        return [future.exception() for future in done if future.exception() is not None]
+
+    assert rate("enough", 16) == []
+    stopped, = rate("too-few", 15)
+    assert isinstance(stopped, ScoringLimitError)
+
+
+def test_the_limit_counts_the_second_opinions_that_narrow_severities_can_need(tmp_path, settings) -> None:
+    vetting = VettingSettings(("critical",))        # then a rating of high alone sets nothing aside
+    with pytest.raises(ScoringLimitError, match="up to 4 scoring questions"):
+        _score(_context(tmp_path, settings, _Model()), _limited(settings, 3), (1, 2), vetting=vetting)
+
+    model = _Model(lambda number: "high" if number == 1 else "low")
+    context = _context(tmp_path, settings, model)
+    _score(context, _limited(settings, 4), (1, 2), vetting=vetting)
+    _score(context, _limited(settings, 5), (3,), "package-2", vetting=vetting)
+
+    assert [_numbers(request) for request in model.requests] == [[1, 2], [1], [3]]
 
 
 @pytest.mark.parametrize(("others", "asked", "status", "ceiling"), [

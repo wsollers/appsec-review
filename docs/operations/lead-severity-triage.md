@@ -307,12 +307,36 @@ it means the same for a small and a large target. Stopping costs little, because
 the same model only about the open leads. To go on without them, raise the share. Another model in `models.first_check`
 is asked about all leads.
 
+### A limit on the questions of a run
+
+`max_questions` limits how many scoring questions a whole run asks: about the leads, the claims of the hunt, the claims
+about leads and the claims of the club, in all jobs together. The default is `"all"`, no limit. With a number, a job stops
+with `ScoringLimitError` before it asks a question that would go over it. No lead or claim is left out or passed on without a
+rating because of it. The message gives the number per part. The answers so far are stored, so a restart with a higher
+number asks only the rest.
+
+The number is what the run asks at most for the leads and claims it knows at that moment:
+
+- A lead or claim counts once. A restart, a second attempt and the switch to the second model don't count it again. A
+  changed lead or claim, and another model in `models.first_check`, are new questions.
+- A second opinion counts from the start wherever it is possible, and is taken off again when the first rating needs none.
+  When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
+- A second look at a lead counts once the first one asked for more source.
+- Questions that are repeated after an unusable answer, reachability questions and the severity triage don't count.
+
+The claims of a package are known only after its hunt. So a limit that is too low can stop a run whose hunt is already
+paid for. To choose one, read `run_questions_at_most` in the run log of an earlier review of the same target. It is in
+`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED` for the leads and in `PRE_VETTING_ESTIMATED` for each package of claims, and the
+highest one is the number of the run. One request holds several questions, so this isn't the number of calls. The call
+budgets of the jobs stay as they are, one for each job.
+
 ### What the job records
 
 `lead-triage.json` carries the block `first_check` with one row per in-scope lead, the batches and the counts.
 The counts of all states in the table must add up to `in_scope_leads`; otherwise the task fails. Leads without a
 decision, admitted or not, leave the job `COMPLETED_WITH_GAPS`. The block's `estimate` is written before the first
-call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`); `counts` holds the leads per severity
+call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`). Its `run_questions_at_most` is the number of
+[the whole run](#a-limit-on-the-questions-of-a-run) at that moment. `counts` holds the leads per severity
 (`score_*`), the leads without a rating per cause (`score_unscored_<cause>`), the second opinions asked for and the
 outcomes of `not_real` (`not_real_confirmed`, `not_real_disputed`, `not_real_missing`). `sources` has the same per
 scanner: leads, rated, unscored and why, second opinions, how many of them changed what happens, and how many only the
@@ -359,6 +383,8 @@ the check admits:
   stay without a usable answer, over all of them and over the last ones in a row, see
   [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a configuration without it, as a
   run frozen before it existed has.
+- `max_questions` (default `"all"`): the most scoring questions of the whole run, see
+  [above](#a-limit-on-the-questions-of-a-run).
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.

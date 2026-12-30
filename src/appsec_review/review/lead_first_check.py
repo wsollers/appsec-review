@@ -55,9 +55,11 @@ Leads that make the same statement about the same line, as two scanners with one
 Each of them has its own row, which names the lead that was asked (``same_as``) and the model that answered
 (``answered_by``).
 
-There is no count limit. The queue is ordered KEV-listed first, then by severity, and is worked off in batches until
-it is empty. Every answer is stored by fingerprint as soon as its batch is done, so an interrupted step does not pay
-twice. ``check_accounting`` compares the rows with the in-scope leads and raises when one is missing or counted twice.
+There is no limit on the leads. The queue is ordered KEV-listed first, then by severity, and is worked off in batches
+until it is empty. Every answer is stored by fingerprint as soon as its batch is done, so an interrupted step does not pay
+twice. ``first_check.max_questions`` can limit how many scoring questions the whole run asks (``ScoringTotal``). Above it
+the step stops before the next question, and leaves no lead out. ``check_accounting`` compares the rows with the in-scope
+leads and raises when one is missing or counted twice.
 """
 from __future__ import annotations
 
@@ -68,8 +70,9 @@ import json
 import math
 import threading
 import time
-from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
+from appsec_review.config.limits import ALL
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
 from appsec_review.inference.cyber_filter import CYBER_FILTER_CODES
 from appsec_review.review import advisories as advisory_reference
@@ -99,6 +102,9 @@ from appsec_review.review.scoring.cwe_impact import ImpactCatalog, derive
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts
+
+if TYPE_CHECKING:
+    from appsec_review.review.scoring_total import ScoringTotal
 
 RULE = "appsec-review/lead-first-check/1"
 RESULT_SCHEMA = "appsec-review/lead-first-check-result/1"
@@ -153,6 +159,10 @@ class LeadCheckOutageError(VettingStoppedError):
 
 class UnusableAnswersError(VettingStoppedError):
     """The model answers, but too many of its answers can't be used, so too many issues would stay without a rating."""
+
+
+class ScoringLimitError(VettingStoppedError):
+    """The run would ask more scoring questions than ``first_check.max_questions`` allows."""
 
 
 class ReachabilityMissingError(VettingStoppedError):
@@ -488,7 +498,7 @@ class _Check:
     turn: dict[str, Any]
     vetting: VettingSettings = EVERY_LEVEL
     unused_ratings: Mapping[str, frozenset[str]] = field(default_factory=dict)      # by lead id, see ``_Entry``
-    announce: Callable[[int, int], None] | None = None      # told once how many answers are stored and calls planned
+    announce: Callable[[Sequence[_Entry], int], None] | None = None     # gets each round's leads and number of calls
     opinion: int = 0                                        # number of the group that is asked for a second opinion
     accounting: Any = None
     stop: Callable[[], bool] | None = None                  # once it says so, no new request begins
@@ -614,7 +624,7 @@ class _Check:
             profiles = ([self.profile] if self.switch is not None
                         else sorted(self.profiles, key=lambda profile: profile is self.profiles[first]))
             other = replace(self, profiles=profiles, opinion=number, current=0, switch=None, stopped=None, calls=0,
-                            limits=RateLimitWatch(), announce=None, _outage=0, _lock=threading.Lock())
+                            limits=RateLimitWatch(), _outage=0, _lock=threading.Lock())
             again = []
             for entry in group:
                 evidence = sha256_hex({"first": entry.evidence_sha256, **SECOND_COPY})
@@ -656,8 +666,7 @@ class _Check:
         planned = [(f"{prefix}-{number:05d}", waiting) for number, group in enumerate(groups, start=1)
                    if (waiting := [entry for entry in group if entry.answer is None])]
         if self.announce is not None:
-            self.announce(sum(1 for entry in entries if entry.answer is not None), len(planned))
-            self.announce = None
+            self.announce(entries, len(planned))
         for records, calls in run_queue(lambda pair: self._batch(pair[0], pair[1], stage), planned,
                                         slots=self.slots, name="lead-first-check"):
             self.batches.extend(records)
@@ -858,14 +867,18 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                     max_attempts: int = 2, retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
                     backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
                     vetting: VettingSettings | None = None,
-                    on_estimate: Callable[[Mapping[str, int]], None] | None = None) -> FirstCheckOutcome:
+                    on_estimate: Callable[[Mapping[str, int]], None] | None = None,
+                    total: ScoringTotal | None = None) -> FirstCheckOutcome:
     """Check ``leads``; ``admitted`` names those that admission takes, with its reasons.
 
     ``would_admit`` holds the reasons of the leads that admission takes too, but whose answer decides as it does for a
     left-out lead. ``vetting`` is the job's setting. Without one, or when it holds every severity, no rating can set a
     lead aside and the admitted leads are not sent. ``slots`` bounds the evidence reads and the requests that run at
-    once (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call.
+    once (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call. ``total`` counts
+    the questions of the whole run and is needed for the limit on them.
     """
+    if total is None and settings.max_questions != ALL:
+        raise ValueError("first_check.max_questions needs the count of the whole run")
     in_scope = sorted({lead.observation_id for lead in leads})
     would_admit = would_admit or {}
     if len(in_scope) != len(leads) or not {*admitted, *would_admit} <= set(in_scope):
@@ -923,15 +936,27 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     second: dict[str, _Entry] = {}
     estimate: dict[str, int] = {}
 
-    def announce(stored: int, calls: int) -> None:
-        opinions = 0
-        for lead_id, entry in first.items():
-            is_used = len(entry.unused_ratings) < len(ANSWERS)
-            opinions += (is_used and serious_can_be_below(vetting) or (is_used or lead_id in rejecting)
-                         and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
+    def question(entry: _Entry) -> str:                     # the same one whichever model answers it
+        return check._fingerprint(entry.evidence_sha256, profile)
+
+    def may_be_doubted(lead_id: str, entry: _Entry) -> bool:
+        is_used = len(entry.unused_ratings) < len(ANSWERS)
+        return (is_used and serious_can_be_below(vetting) or (is_used or lead_id in rejecting)
+                and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
+
+    def announce(entries: Sequence[_Entry], calls: int) -> None:
+        begins = not estimate                               # else a later look, or a second opinion
+        opinions = {lead_id for lead_id, entry in first.items() if begins and may_be_doubted(lead_id, entry)}
+        run = {} if total is None else {"run_questions_at_most": total.add(
+            SCORE_LANE, {question(entry): entry.lead.observation_id in opinions for entry in entries
+                         if entry.cause is None}, asks=calls > 0)}
+        if not begins:
+            return
+        stored = sum(entry.answer is not None for entry in entries)
         estimate.update(leads=len(leads), rated_by_cvss=len(library), issues=len(first), stored_answers=stored,
-                        second_opinions_at_most=opinions, questions_at_most=len(first) - stored + opinions, calls=calls,
-                        calls_at_most=calls + -(-opinions // settings.batch_size))
+                        second_opinions_at_most=len(opinions),
+                        questions_at_most=len(first) - stored + len(opinions), calls=calls,
+                        calls_at_most=calls + -(-len(opinions) // settings.batch_size), **run)
         if on_estimate is not None:
             on_estimate(estimate)
 
@@ -988,6 +1013,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                       and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
                 continue
             doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
+        if total is not None:
+            total.settle(map(question, first.values()))
         opinions = {entry.lead.observation_id: entry for entry in (check.ask_again(doubted) if doubted else ())}
         failed = False
     finally:
@@ -1080,7 +1107,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                      "admit_true_but_harmless": settings.admit_true_but_harmless,
                      "admit_not_real": settings.admit_not_real,
                      "outage_fallback_model": settings.outage_fallback_model,
-                     "max_unusable_share": settings.max_unusable_share,
+                     "max_unusable_share": settings.max_unusable_share, "max_questions": settings.max_questions,
                      "vetted_severities": list(vetting.severities)},
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
         "model_switch": check.switch, "estimate": estimate, "counts": counts,
