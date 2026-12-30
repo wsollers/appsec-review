@@ -6,7 +6,7 @@ counts opinions, so repeating a relation or adding indirect relations cannot cha
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Sequence
 
@@ -24,6 +24,9 @@ from appsec_review.review.team_contracts import (
     BLUE_ADJUDICATION_SUMMARY_SCHEMA,
     BlueClaimClassification,
     BlueClaimSummary,
+)
+from appsec_review.review.verifier_pair import (
+    DECISION_RULE_VERSION, PanelDecision, PanelOutcome, VerifierPanel, decide,
 )
 from appsec_review.review.warrants import (
     WARRANT_RULE_VERSION, PredicateWarrant, warrant_satisfies_contradiction, warrant_satisfies_support,
@@ -75,8 +78,13 @@ WARRANT_POLICY_SHA256 = sha256_hex({
 })
 
 
-def policy_sha256(*, warrant_policy_enabled: bool = False, r3_tiebreak_enabled: bool = False) -> str:
-    """Return the active R5 policy hash for the configured warrant and R3 tie-break regime."""
+def policy_sha256(*, warrant_policy_enabled: bool = False, r3_tiebreak_enabled: bool = False,
+                  verifier_panel: bool = False) -> str:
+    """Return the active R5 policy hash for the configured warrant, R3 tie-break and verifier regime."""
+    if verifier_panel:
+        return sha256_hex({**_BASE_POLICY_DOCUMENT, "verifier_rule": DECISION_RULE_VERSION,
+                           **({"warrant_rule": WARRANT_RULE_VERSION} if warrant_policy_enabled else {}),
+                           **({"r3_tiebreak_rule": R3_TIEBREAK_RULE_VERSION} if r3_tiebreak_enabled else {})})
     if not r3_tiebreak_enabled:
         return WARRANT_POLICY_SHA256 if warrant_policy_enabled else POLICY_SHA256
     document = dict(_BASE_POLICY_DOCUMENT)
@@ -114,6 +122,9 @@ class Adjudication:
     # inside the review's accepted scope. Empty / None for a claim adjudicated in its own package.
     rehomed_from: tuple[str, ...] = field(default_factory=tuple)
     rehomed_to: str | None = None
+    # ``independent-verifiers/1``: what each configured verifier answered and how they were joined. ``None`` for a
+    # review with one verifier, whose record is unchanged.
+    verifier_panel: Mapping[str, Any] | None = None
 
     @property
     def gap_ids(self) -> tuple[str, ...]:
@@ -228,6 +239,30 @@ def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
     return tuple(statuses), tuple(counted)
 
 
+def _counted_by_warrant(relations: Iterable[EvidenceRelation],
+                        warrants: Mapping[str, PredicateWarrant] | None) -> list[EvidenceRelation]:
+    if warrants is None:
+        return list(relations)
+    return [item for item in relations if (warrant := warrants.get(item.relation_id)) is not None
+            and (warrant_satisfies_support(warrant) if item.kind is RelationKind.SUPPORTS
+                 else warrant_satisfies_contradiction(warrant) if item.kind is RelationKind.CONTRADICTS else False)]
+
+
+def _joined_statuses(statuses: tuple[PredicateStatus, ...],
+                     panel: PanelDecision) -> tuple[tuple[PredicateStatus, ...], list[str]]:
+    """The predicate table after the verifiers' joint decision, and the relations it overruled."""
+    joined, overruled = [], []
+    for status in statuses:
+        if panel.outcome is PanelOutcome.CONFIRMED and status.required and status.contradicting:
+            overruled.extend(status.contradicting)
+            status = replace(status, outcome=PredicateOutcome.SATISFIED, contradicting=())
+        elif panel.outcome is PanelOutcome.REFUTED and status.predicate in panel.rejected_predicates:
+            overruled.extend(status.supporting)
+            status = replace(status, outcome=PredicateOutcome.CONTRADICTED, supporting=())
+        joined.append(status)
+    return tuple(joined), sorted(overruled)
+
+
 def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_independent: bool = False,
                scope_entities: Collection[str] = (), existing_claim_ids: Collection[str] = (),
                prior_state: ClaimState = ClaimState.PROPOSED, *, verifier_gap: Gap | None = None,
@@ -236,7 +271,8 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
                rehomed_to: str | None = None, verifier_cell_ids: Collection[str] = (),
                judge_verdicts: Sequence[JudgeVerdict] = (),
                r3_tiebreak_enabled: bool = False,
-               blindness_receipt: object = _UNSET_BLINDNESS) -> Adjudication:
+               blindness_receipt: object = _UNSET_BLINDNESS,
+               verifier_panel: VerifierPanel | None = None) -> Adjudication:
     """Apply the R5 table to ``claim``; the first matching row wins.
 
     ``existing_claim_ids`` are canonical claims adjudicated earlier in canonical order.
@@ -247,6 +283,10 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     is the failed verifier cell's ``worker_gap``; it is linked whenever given. When ``warrant_policy_enabled``
     is ``True`` or ``warrants`` is supplied, only relations carrying a matching established
     ``PredicateWarrant`` count, and ``WARRANT_POLICY_SHA256`` versions the adjudication identity.
+
+    ``verifier_panel`` is given when the review has several independent verifiers. Their joint decision then
+    replaces rows 3 to 7: every verifier confirms the same fault -> row 5, every one rejects -> row 4, anything
+    else -> row 7 with a named gap. A judge verdict cannot change it.
     """
     rehomed_from = tuple(sorted(set(rehomed_from)))
     if (rehomed_to is None) != (not rehomed_from):
@@ -263,8 +303,16 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         else verifier_cell_ids
     )
     warrant_map = _warrant_index(claim, warrants or ()) if use_warrants else None
-    active_policy = policy_sha256(warrant_policy_enabled=use_warrants, r3_tiebreak_enabled=use_tiebreak)
+    active_policy = policy_sha256(warrant_policy_enabled=use_warrants, r3_tiebreak_enabled=use_tiebreak,
+                                  verifier_panel=verifier_panel is not None)
     required = obligations.required_predicates_for(claim)
+    panel: PanelDecision | None = None
+    if verifier_panel is not None:
+        relations = list(relations)
+        panel = decide(claim, verifier_panel.slots, verifier_panel.answers, _counted_by_warrant(relations, warrant_map),
+                       required, finder_models=verifier_panel.finder_models)
+        effective_independent = effective_independent and panel.outcome is PanelOutcome.CONFIRMED
+        use_tiebreak = False
     statuses, counted = _predicate_statuses(
         claim, relations, required, warrants=warrant_map,
         verifier_independent=effective_independent,
@@ -272,6 +320,9 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         judge_verdicts=judge_verdicts,
         r3_tiebreak_enabled=use_tiebreak,
     )
+    overruled: list[str] = []
+    if panel is not None:
+        statuses, overruled = _joined_statuses(statuses, panel)
     by_predicate = {status.predicate: status for status in statuses}
     gaps: list[Gap] = []
     duplicate_of: str | None = None
@@ -289,6 +340,9 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         duplicate_of = claim.duplicate_of if claim.duplicate_of in existing else claim.claim_id
     elif all(entity not in scope for entity in claim.affected_entities):
         row, state = DecidingRow.OUT_OF_SCOPE, ClaimState.OUT_OF_SCOPE
+    elif panel is not None and panel.gap_reason is not None:
+        row, state = DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE
+        gaps.append(gap(panel.gap_reason))
     elif conflicted := required_with(PredicateOutcome.CONFLICTED):
         row, state = DecidingRow.UNRESOLVED_CONTRADICTION, ClaimState.INSUFFICIENT_EVIDENCE
         gaps.extend(gap("unresolved_contradiction", predicate) for predicate in conflicted)
@@ -320,12 +374,16 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     }
     if rehomed_to is not None:          # absent for a claim adjudicated in place: its identity is unchanged
         body["rehoming"] = {"from": list(rehomed_from), "to": rehomed_to}
+    panel_record = None
+    if panel is not None:
+        panel_record = {**panel.to_json(), "overruled_relation_ids": overruled}
+        body["verifier_panel"] = panel_record
     return Adjudication(
         adjudication_id=make_id("adjudication", 1, body), claim_id=claim.claim_id,
         prior_state=ClaimState(prior_state), state=state, deciding_row=row, predicates=statuses,
         verifier_independent=effective_independent, duplicate_of=duplicate_of, gaps=tuple(gaps),
         counted_relation_ids=counted, policy_sha256=active_policy, linked_gap_ids=linked,
-        rehomed_from=rehomed_from, rehomed_to=rehomed_to,
+        rehomed_from=rehomed_from, rehomed_to=rehomed_to, verifier_panel=panel_record,
     )
 
 

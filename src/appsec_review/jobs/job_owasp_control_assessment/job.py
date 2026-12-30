@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import threading
 import time
 from typing import Any
@@ -82,6 +82,7 @@ from appsec_review.jobs.artifacts import (
     OWASP_WORKBENCH,
     PRIORITY_ITEMS,
     PROFILE_DATA,
+    PROGRAM_REACHABILITY_SUMMARY,
     SOURCE_FILES,
     STATIC_TOOL_OBSERVATIONS,
     SVF_ALIAS_SCOPE_COVERAGE,
@@ -129,6 +130,10 @@ from appsec_review.owasp_workbench.compiled_branches import load as load_branche
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
+from appsec_review.reachability.callers import ProgramCallers
+from appsec_review.reachability.published import published_stores
+from appsec_review.review.issue_gate import stores_of_target
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.scope import accept_manifest
 
 
@@ -184,6 +189,7 @@ CONSUMES = (
     TREE_SITTER_COVERAGE,
     GENERATED_SOURCE_BACKING,
     BINARY_PSEUDO_C,
+    PROGRAM_REACHABILITY_SUMMARY,
 )
 SCHEDULE_AFTER = (
     "job_post_build_security_assessment",
@@ -608,7 +614,8 @@ def _validate_config(context, _result) -> None:
         from appsec_review.inference import PROVIDERS
         if any(catalog.fixture for catalog in catalogs.values()):
             raise ValueError("assessment requires complete acquired catalogs, not qualification fixtures")
-        for model in (settings["model"], settings["models"][typed.reviewer_profile]):
+        for model in (settings["model"], *(settings["models"][name] for name in (
+                typed.reviewer_profile, typed.failure_verifier_profile) if name)):
             if model["provider"] not in PROVIDERS:
                 raise ValueError(f"unsupported OWASP inference transport: {model['provider']}")
 
@@ -673,6 +680,15 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
                                 max_source_lines=typed.max_source_lines)
     resolver.definitions = (unit.outputs.get("batching.build_packages") or {}).get("definitions")
     return resolver
+
+
+def _program_callers(unit: UnitContext, evidence: Iterable[Mapping[str, Any]]) -> ProgramCallers:
+    """The callers that the program stores know. What is missing is a gap; the questions are asked all the same."""
+    paths = {str(item["reference"]["locator"].get("path") or "") for item in evidence}
+    if not any(PurePosixPath(path).suffix.casefold() in C_FAMILY for path in paths):
+        return ProgramCallers(())
+    stores = stores_of_target(published_stores(unit.job.run_root, unit.job.metadata_root), paths)
+    return ProgramCallers(stores.paths, stores.gaps)
 
 
 def _characterization_gaps(unit: UnitContext) -> list[str]:
@@ -984,6 +1000,7 @@ def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages
         repository_root=unit.job.repository_root, run_root=unit.job.run_root, batch=batch, packages=packages,
         settings=typed, worker_profile=settings["model"], reviewer_profile=reviewer, fallback_profile=reviewer,
         resolver=resolver, infer=infer, worker_result=validated["worker"],
+        failure_profile=settings["models"].get(typed.failure_verifier_profile),
         validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
         attempt_id=unit.job.attempt_id, unit_id=unit_id)
 
@@ -1567,7 +1584,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         # Callers from the code graph have a bound of their own, per question.
         callers = (CallContext(lambda: _resolver(unit), loaded["evidence"],
                                not_in_builds=loaded.get("not_in_builds", ()), macros=loaded.get("macros"),
-                               left_out=loaded.get("left_out_lines"))
+                               left_out=loaded.get("left_out_lines"), stores=_program_callers(unit, loaded["evidence"]))
                    if loaded["assessment_mode"] == "assessment" else None)
         built = {}
         try:
@@ -2557,7 +2574,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     unit.output("batching.build_packages")["packages"], review["batch_results"], results,
                     resolver=resolver, repository_root=unit.job.repository_root, run_root=unit.job.run_root,
                     settings=typed, worker_profile=settings["model"],
-                    reviewer_profile=settings["models"][typed.reviewer_profile])
+                    reviewer_profile=settings["models"][typed.reviewer_profile],
+                    failure_profile=settings["models"].get(typed.failure_verifier_profile))
             finally:
                 _close_resolver_core(resolver)
         joined = deterministic_join(
@@ -2589,7 +2607,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         invocation_guidance = {}
         for batch in unit.output("verification.independent_review")["batch_results"]:
             roles = {}
-            for key, role in (("worker", "control_assessor"), ("independent_review", "independent_reviewer")):
+            for key, role in (("worker", "control_assessor"), ("independent_review", "independent_reviewer"),
+                              ("failure_check", "failure_verifier")):
                 result = batch.get(key, {})
                 if result.get("status") == "reused" or any(
                         part["status"] == "reused" for part in result.get("parts", ())) or any(

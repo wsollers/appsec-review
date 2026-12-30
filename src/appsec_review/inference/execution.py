@@ -6,7 +6,7 @@ Infer implementations must honor their timeout and finish cancellation before re
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
@@ -307,6 +307,7 @@ class Execution:
                  guidance_sha256: str | None = None,
                  accounting: CallAccounting | None = None,
                  refused_reply: Callable[[Any], bool] | None = None,
+                 refusal_models: Sequence[str] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
                  check_cancelled: Callable[[], None] = safety.check_running) -> None:
@@ -329,7 +330,7 @@ class Execution:
         self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
         self._last_error: BaseException | None = None
         self._retry_origin: tuple[str, str, str] | None = None
-        self.refusals = RefusalFallback(context=self.context, refused_reply=refused_reply)
+        self.refusals = RefusalFallback(refusal_models, context=self.context, refused_reply=refused_reply)
         self._call_start = 0
         self.fallback_calls = 0  # part of `calls` and `max_calls`; the asked calls are the rest
         self._call_fallback: dict[str, Any] | None = None

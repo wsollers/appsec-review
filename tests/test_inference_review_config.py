@@ -733,6 +733,39 @@ def test_a_distinct_verifier_profile_clears_the_warning_and_changes_the_fingerpr
     assert len({semantic_settings_sha256(item) for item in (base, distinct, off, critical)}) == 4
 
 
+_PAIR = ("require_distinct_model_for_ship_blocking = true",
+         'require_distinct_model_for_ship_blocking = true\nindependent_verifiers = ["verifier", "{}"]')
+
+
+def test_two_verifiers_are_listed_and_one_verifier_keeps_its_identity(tmp_path: Path) -> None:
+    single = _settings(load_config(ROOT / "appsec-review.toml"))
+    assert [item.name for item in single.verifier_slots()] == ["verifier"]
+    assert "independent_verifiers" not in single.as_document()["verification"]
+    assert "verifiers" not in single.verifier_distinctness()
+    finder = 'thinking counts against output).\nprovider = "claude-cli"\nmodel = "{}"'
+    pair = _settings(_variant(tmp_path / "pair", (_PAIR[0], _PAIR[1].format("default")),
+                              (finder.format("claude-haiku-5-5"), finder.format("gemini-4-neon"))))
+    assert [(item.name, item.model) for item in pair.verifier_slots()] == [
+        ("verifier", "claude-sonnet-5-5"), ("default", "gemini-4-neon")]
+    # One of the two is no finder's model, so the pair stays distinct although the other one is.
+    assert pair.verifier_distinctness()["distinct"] is True
+    assert [item["profile"] for item in pair.verifier_distinctness()["verifiers"]] == ["verifier", "default"]
+    assert semantic_settings_sha256(pair) != semantic_settings_sha256(single)
+
+
+@pytest.mark.parametrize("value, message", [
+    ('["verifier", "planner"]', "are the same model"),
+    ('["verifier", "default"]', "are models of the same family"),
+    ('["verifier", "verifier"]', "must not name a profile twice"),
+    ('["verifier", "absent"]', "names an unconfigured model profile: absent"),
+    ('["default"]', "must contain verifier"),
+    ("[]", "must be a non-empty array"),
+], ids=["same-model", "same-family", "same-profile", "unknown", "role-profile-left-out", "empty"])
+def test_unusable_verifier_lists_are_refused_at_load(tmp_path: Path, value: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _settings(_variant(tmp_path, (_PAIR[0], f"{_PAIR[0]}\nindependent_verifiers = {value}")))
+
+
 @pytest.mark.parametrize("old, new, message", [
     ('blocking_technical_severities = ["high", "critical"]', 'blocking_technical_severities = ["urgent"]',
      "ship_block.blocking_technical_severities has unknown bands"),

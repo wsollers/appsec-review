@@ -39,7 +39,7 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
     load_accepted_gate, verify_gate_snapshot as _verify_bindings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs import library_reachability_view
+from appsec_review.jobs import library_reachability_view, verifier_results_view
 from appsec_review.jobs.review_scope_view import certified_scope
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
@@ -153,6 +153,10 @@ def _gate_bound_lean_context(run_root: Path, gate: Mapping[str, Any]) -> LeanVer
 def _source_only_context(unit: UnitContext, gate: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return certified_summary(unit.job.run_root, gate,
                              _resolved_configuration_record(unit.job.run_root, unit.job.resolved_config_sha256))
+
+
+def _verifier_results(run_root: Path, gate: Mapping[str, Any], exceptions: Any) -> Mapping[str, Any] | None:
+    return pruned(exceptions, verifier_results_view.certified(run_root, gate))
 
 
 def _library_context(unit: UnitContext, gate: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -848,7 +852,8 @@ def build_job(*, repository_root: Path | None = None,
         libraries = _library_context(unit, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         scope = pruned(exceptions, certified_scope(root, gate))
-        scoped = with_attached_records(report, review_scope=scope)
+        scoped = with_attached_records(report, review_scope=scope,
+                                       verifier_results=_verifier_results(root, gate, exceptions))
         text = render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx, source_only=source_only, libraries=libraries)
         if text != render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids,
@@ -973,7 +978,8 @@ def build_job(*, repository_root: Path | None = None,
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
         club_doc_pdf = pruned(exceptions, club_doc_pdf)
         scope = pruned(exceptions, certified_scope(run_root, gate))
-        scoped = with_attached_records(report, review_scope=scope)
+        scoped = with_attached_records(report, review_scope=scope,
+                                       verifier_results=_verifier_results(run_root, gate, exceptions))
         report_for_tex: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc_pdf}, scoped)
             if club_doc_pdf is not None and "independent_club_verification" not in report
@@ -1120,7 +1126,8 @@ def build_job(*, repository_root: Path | None = None,
         libraries = _library_context(unit, gate)
         lean_ctx = pruned_lean(exceptions, _gate_bound_lean_context(run_root, gate))
         scope = pruned(exceptions, certified_scope(run_root, gate))
-        scoped = with_attached_records(report, review_scope=scope)
+        scoped = with_attached_records(report, review_scope=scope,
+                                       verifier_results=_verifier_results(run_root, gate, exceptions))
         report_for_tex_pub: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc}, scoped)
             if club_doc is not None and "independent_club_verification" not in report

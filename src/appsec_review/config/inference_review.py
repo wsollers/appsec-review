@@ -31,6 +31,7 @@ from appsec_review.review.scoring.cwe_impact import MAX_REASON_CHARS as MAX_OVER
 from appsec_review.review.scoring.risk_model import DEFAULT_MODEL_DOCUMENT, DimensionModel, RiskModel
 from appsec_review.review.ship_block import ShipBlockSettings
 from appsec_review.review.slicing.registry import validate_names as validate_slice_strategies
+from appsec_review.review.verifier_models import VerifierSlot, model_family, same_model
 from appsec_review.config.attack_chains import AttackChainSettings
 from appsec_review.config.limits import CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
 
@@ -402,17 +403,62 @@ class VerificationSettings:
     ``ship_blocking`` only when its verifier's model profile (provider and model) differs from every
     red cell's on the claim; otherwise ``ship-block-policy/1`` publishes it as
     ``ship_blocking_pending_distinct_verification``. Confirmation itself (R5/R6) never depends on it.
+
+    ``independent_verifiers``: the model profiles that each check every claim on their own; only when all of
+    them confirm the same fault is it confirmed (``independent-verifiers/1``). Empty (the default) means the one
+    profile of the ``independent_verifier`` role.
     """
 
     require_distinct_model_for_ship_blocking: bool = True
+    independent_verifiers: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, value: object, field: str) -> "VerificationSettings":
         if value is None:
             return cls()
-        table = _table(value, field, set(), {"require_distinct_model_for_ship_blocking"})
+        table = _table(value, field, set(), {"require_distinct_model_for_ship_blocking", "independent_verifiers"})
         return cls(_bool(table.get("require_distinct_model_for_ship_blocking", True),
-                         f"{field}.require_distinct_model_for_ship_blocking"))
+                         f"{field}.require_distinct_model_for_ship_blocking"),
+                   independent_verifier_names(table["independent_verifiers"], f"{field}.independent_verifiers")
+                   if "independent_verifiers" in table else ())
+
+    def checked_against(self, field: str, role_profile: str,
+                        models: Mapping[str, ModelProfileSettings]) -> "VerificationSettings":
+        """Refuse verifiers that are not configured or that are not independent of each other."""
+        names = self.independent_verifiers
+        for name in names:
+            if name not in models:
+                raise ValueError(f"{field}.independent_verifiers names an unconfigured model profile: {name}")
+            if not models[name].enabled:
+                raise ValueError(f"{field}.independent_verifiers names a disabled model profile: {name}")
+        if names and role_profile not in names:
+            raise ValueError(f"{field}.independent_verifiers must contain {role_profile}, the profile of the "
+                             "independent_verifier role")
+        for index, name in enumerate(names):
+            for other in names[:index]:
+                if same_model(models[name].model, models[other].model):
+                    raise ValueError(f"{field}.independent_verifiers {other} and {name} are the same model "
+                                     f"({models[name].provider}/{models[name].model}); two answers of one model "
+                                     "confirm nothing")
+                if model_family(models[name].model) == model_family(models[other].model):
+                    raise ValueError(f"{field}.independent_verifiers {other} and {name} are models of the same family "
+                                     f"({models[other].model}, {models[name].model}); they share their mistakes")
+        return self
+
+
+MAX_VERIFIERS = 8
+
+
+def independent_verifier_names(value: object, field: str) -> tuple[str, ...]:
+    """The list of verifier profile names, 1..n and unique."""
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{field} must be a non-empty array of model profile names")
+    names = tuple(_str(item, field, _PROFILE) for item in value)
+    if len(names) > MAX_VERIFIERS:
+        raise ValueError(f"{field} must name at most {MAX_VERIFIERS} model profiles")
+    if len(set(names)) != len(names):
+        raise ValueError(f"{field} must not name a profile twice")
+    return names
 
 
 @dataclass(frozen=True, slots=True)
@@ -584,9 +630,14 @@ class InferenceSecurityReviewSettings:
         candidate is published pending distinct verification; ``warning`` names that state.
         """
         verifier = self.profile_for(Role.INDEPENDENT_VERIFIER)
+        verifiers = self.verifier_slots()
         reds = {role.value: self.profile_for(role) for role in sorted(RED_ROLES, key=lambda item: item.value)}
         same = sorted(role for role, profile in reds.items()
                       if (profile.provider, profile.model) == (verifier.provider, verifier.model))
+        if len(verifiers) > 1:
+            red_models = {(profile.provider, profile.model) for profile in reds.values()}
+            if any((item.provider, item.model) not in red_models for item in verifiers):
+                same = []                    # one confirming verifier that is no finder is enough
         required = self.verification.require_distinct_model_for_ship_blocking
         warning = None
         if required and same:
@@ -597,7 +648,15 @@ class InferenceSecurityReviewSettings:
         return {"require_distinct_model_for_ship_blocking": required,
                 "verifier": {"provider": verifier.provider, "model": verifier.model},
                 "red": {role: {"provider": profile.provider, "model": profile.model} for role, profile in reds.items()},
-                "distinct": not same, "warning": warning}
+                "distinct": not same, "warning": warning,
+                **({"verifiers": [{"profile": item.name, "provider": item.provider, "model": item.model}
+                                  for item in verifiers]} if len(verifiers) > 1 else {})}
+
+    def verifier_slots(self) -> tuple[VerifierSlot, ...]:
+        """The independent verifiers every claim is checked by, in their configured order."""
+        configured = self.roles.get(Role.INDEPENDENT_VERIFIER)
+        names = self.verification.independent_verifiers or (configured.model_profile if configured else "default",)
+        return tuple(VerifierSlot(name, self.models[name].provider, self.models[name].model) for name in names)
 
     def profile_for(self, role: Role) -> ModelProfileSettings:
         """The model profile a role uses; an unconfigured role uses ``default``."""
@@ -607,6 +666,8 @@ class InferenceSecurityReviewSettings:
     def as_document(self) -> dict[str, Any]:
         """Canonical JSON-compatible form of every setting."""
         document = _jsonable(self)
+        if not self.verification.independent_verifiers:
+            del document["verification"]["independent_verifiers"]  # One verifier: identities are unchanged.
         if self.budgets.page_size is None:
             del document["budgets"]["page_size"]
         if not self.budgets.stage_stall_seconds:
@@ -1126,6 +1187,10 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     if hunting.enabled and models[hunting.planner_profile].max_queries != 0:
         raise ValueError(f"{_PREFIX}.models.{hunting.planner_profile}.max_queries must be 0: the hunt planner "
                          "grants no retrieval")
+    verifier_role = roles.get(Role.INDEPENDENT_VERIFIER)
+    verification = VerificationSettings.from_mapping(
+        settings.get("verification"), f"{_PREFIX}.verification").checked_against(
+            f"{_PREFIX}.verification", verifier_role.model_profile if verifier_role else "default", models)
     return InferenceSecurityReviewSettings(
         rounds=rounds, teams=teams, lanes=lanes, packages=packages, budgets=budgets, retry=retry,
         models=MappingProxyType(models), roles=MappingProxyType(roles), routing=routing,
@@ -1134,7 +1199,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         red_output=RedOutputLimits.from_mapping(settings.get("red_output", {}), f"{_PREFIX}.red_output"),
         ship_block=ShipBlockSettings.from_mapping(settings.get("ship_block"), f"{_PREFIX}.ship_block",
                                                   known_families=LEAD_FAMILIES),
-        verification=VerificationSettings.from_mapping(settings.get("verification"), f"{_PREFIX}.verification"),
+        verification=verification,
         triage=triage,
         first_check=first_check,
         pre_vetting=pre_vetting,

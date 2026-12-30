@@ -14,6 +14,7 @@ from appsec_review.review.lead_families import LeadCollection
 from appsec_review.review.models import Admissibility, CellStatus, IntegrityError, Predicate, RelationKind, Role
 from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.review.evidence_obligations import ObligationState, obligation_from_json
+from appsec_review.review.verifier_pair import panel_of
 from appsec_review.review.warrants import WarrantResult, warrant_from_json
 from appsec_review.storage import canonical_json
 
@@ -712,6 +713,9 @@ class _Projector:
             if row.get("rehomed_to"):          # claim-scope-resolution/1: adjudicated in the owning package
                 text += (f" Re-homed from {', '.join(row.get('rehomed_from') or ())} to {row['rehomed_to']}: "
                          "its entities lie in that package's accepted scope, not in its proposers'.")
+            if panel := panel_of(row):
+                text += (f" Independent verifiers: {panel['outcome']}; {panel['verifiers_answered']} of "
+                         f"{panel['verifiers_required']} answered; rule={panel['rule']}.")
             self.decision(subject, c.Stage.ADJUDICATION, row["state"], sources=sources, relations=relations,
                           proposals=self.origins.get(identity, ()), gaps=row["gap_ids"], row=row["deciding_row"],
                           required=required, missing=missing, reason=_ROWS[row["deciding_row"]], text=text)

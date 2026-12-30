@@ -43,6 +43,13 @@ from appsec_review.review.models import (
     make_gap,
 )
 from appsec_review.review.native_continuity import NativeLinkFacts
+from appsec_review.review.verifier_models import (
+    VerifierSlot,
+    models_beside,
+    panel_slots,
+    same_model,
+    stand_in_allowed,
+)
 from appsec_review.runtime.long_queue import LongQueue, PlaceAccounting
 from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.runtime.work_batches import Slots, default_slots, drain_queue
@@ -249,9 +256,12 @@ def _cell(
     identity: str,
     *,
     peers: Sequence[Any] | None = None,
+    verifier: str | None = None,
 ) -> _Cell:
     task, role, schema = TASKS[kind]
-    if kind == "weakest_link_verifier":
+    if verifier is not None:
+        profile, effective_fallback, promoted = ctx.settings.models[verifier], None, False
+    elif kind == "weakest_link_verifier":
         profile, effective_fallback, promoted = resolve_verifier_profile_for_distinct(
             ctx.settings,
             origin_red_actors=peers,
@@ -341,6 +351,7 @@ def _cell(
         promoted_for_distinct=promoted,
         effective_fallback=effective_fallback,
         profile_override=profile,
+        verifier_slot=verifier,
     )
 
 
@@ -445,6 +456,16 @@ def _run_cell(
             step_id=step_id,
             task_id=task_id,
         )
+
+
+def _independent(cell: _Cell, others: Sequence[ActorRecord], kind: str, panel: Sequence[VerifierSlot]) -> bool:
+    """Whether this challenge counts: an own conversation, and a model apart from the earlier or the other checks."""
+    actor = _actor(cell)
+    if cell.verifier_slot is None:
+        return policy.independent(actor, others, distinct_model=kind == "weakest_link_verifier")
+    # One verifier may share the composer's model; the chain policy requires that not all of them do.
+    return policy.independent(actor, others) and (
+        same_model(actor.model, cell.spec.model) or stand_in_allowed(actor.model, models_beside(panel, cell.verifier_slot)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1047,6 +1068,13 @@ def challenge(
                  for part in summary["components"]]
         return (sum(part[0] for part in parts), sum(part[1] for part in parts) / len(parts), summary["chain_id"])
 
+    # Several verifiers each check every chain on their own; ``None`` is the only challenger of its kind.
+    panel = panel_slots(ctx.settings) if kind == "weakest_link_verifier" else ()
+    names: tuple[str | None, ...] = tuple(slot.name for slot in panel) or (None,)
+
+    def unit(chain_id: str, name: str | None) -> str:
+        return chain_id if name is None else f"{chain_id}:{name}"
+
     order: list[tuple[tuple[int, float, str], int]] = []
     uncapped = 0
     for place, entry in enumerate(candidates):
@@ -1056,7 +1084,8 @@ def challenge(
             uncapped += entry["disposition"] != "capped"
     order.sort()
 
-    def prepare(place: int) -> _ChallengePlan:
+    def prepare(item: tuple[int, str | None]) -> _ChallengePlan:
+        place, name = item
         # One proposal at a time: thousands of them don't fit into memory together.
         entry = candidates[place]
         proposal, capped = _proposal(ctx, entry), entry["disposition"] == "capped"
@@ -1087,8 +1116,8 @@ def challenge(
         peers = [proposal.composer]
         if kind == "weakest_link_verifier" and proposal.chain_id in prior:
             peers.append(_challenge(ctx, refutations[prior[proposal.chain_id]]).actor)
-        cell = _cell(ctx, kind, inputs, entities, proposal.chain_id, peers=peers)
-        independent = policy.independent(_actor(cell), peers, distinct_model=(kind == "weakest_link_verifier"))
+        cell = _cell(ctx, kind, inputs, entities, proposal.chain_id, peers=peers, verifier=name)
+        independent = _independent(cell, peers, kind, panel)
         reason: str | None = None
         if capped:
             reason = "max_attack_chains"
@@ -1122,13 +1151,13 @@ def challenge(
     failed: dict[str, str] = {}
     waiting: dict[str, str] = {}
 
-    def finish(_place: int, plan: _ChallengePlan) -> None:
+    def finish(item_of: tuple[int, str | None], plan: _ChallengePlan) -> None:
+        identity = unit(plan.proposal.chain_id, item_of[1])
         proposal = plan.proposal
         inputs = plan.inputs
         cell = plan.cell
         # Checked again on the model that answered: a refusal can have moved the challenge to another one.
-        independent = plan.independent and policy.independent(
-            _actor(cell), plan.peers, distinct_model=(kind == "weakest_link_verifier"))
+        independent = plan.independent and _independent(cell, plan.peers, kind, panel)
         reason = plan.reason
         if reason is not None:
             cell.record, gap = _not_launched(cell, reason, GapClass.CHAIN_GAP)
@@ -1200,11 +1229,11 @@ def challenge(
             **{key: value for key, value in document.items() if key not in {"edges", "gaps"}},
             "gap_count": len(item.gaps), "artifact": policy.document(reference)})
         if cell.outcome and cell.outcome.result is not None:
-            done.append(proposal.chain_id)
+            done.append(identity)
         elif reason == "max_attack_chains" or (reason is None and cell.record.status is CellStatus.NOT_LAUNCHED):
-            waiting[proposal.chain_id] = reason or f"{kind} {cell.record.status.value}"
+            waiting[identity] = reason or f"{kind} {cell.record.status.value}"
         else:
-            failed[proposal.chain_id] = reason or f"{kind} {cell.record.status.value}"
+            failed[identity] = reason or f"{kind} {cell.record.status.value}"
 
     step_id, task_id = _telemetry_ids(kind, stream)
 
@@ -1212,14 +1241,14 @@ def challenge(
         if plan.reason is None:
             _run_cell(ctx, plan.cell, plan.validate, acquire_semaphore=False, step_id=step_id, task_id=task_id)
 
-    if uncapped <= 1:
+    if uncapped * len(names) <= 1:
         slots = None
     semaphore = getattr(ctx, "semaphore", None)
     with semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext():
-        drain_queue(deque(place for _risk, place in order), prepare, run, finish, slots=slots, name=f"chain-{kind}",
+        drain_queue(deque((place, name) for _risk, place in order for name in names), prepare, run, finish, slots=slots, name=f"chain-{kind}",
                     failed=lambda: _mark_aborted(ctx))
 
-    work = account(f"attack_chain_{kind}s", (risk[-1] for risk, _place in order), done=done,
+    work = account(f"attack_chain_{kind}s", (unit(risk[-1], name) for risk, _place in order for name in names), done=done,
                    failed=failed, waiting=waiting)
     result = {"challenges": results.rows(), "expected_cells": expected, "work_accounting": _recorded(work)}
     if gap := unfinished_gap(work):
@@ -1278,6 +1307,9 @@ def _publish(
                     for stage, place in by_chain.get(proposal.chain_id, ())),
                    key=lambda item: item.challenge_id)
         )
+        verified = sum(item.kind == "weakest_link_verifier" for item in challenges)
+        if verified not in {0, max(1, len(panel_slots(ctx.settings)))}:
+            raise IntegrityError("an attack chain was not given to every configured verifier")
         status, limitations = policy.decide(proposal, challenges)
         boundary_counted = all(
             item.outcome is ContinuityOutcome.SATISFIED

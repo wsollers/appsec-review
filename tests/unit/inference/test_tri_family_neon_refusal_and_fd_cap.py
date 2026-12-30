@@ -167,12 +167,14 @@ def test_copilot_prod_neon_and_hybrid_tri_family_routing_and_operator_parity() -
     profile_enum = v4_schema["properties"]["provenance"]["properties"]["configuration_profile"]["properties"]["name"]["enum"]
     assert "copilot-prod-neon" in profile_enum
 
-    for prof_name in ("copilot-prod-neon", "copilot-prod-hybrid"):
+    for prof_name, verifier_model, verifiers in (
+            ("copilot-prod-neon", "claude-opus-5.6", ("claude-opus-5.6", "gemini-4-neon")),
+            ("copilot-prod-hybrid", "claude-sonnet-5.5", ("claude-sonnet-5.5",))):
         cfg = load_config(REPO_ROOT / "appsec-review.toml", profile=prof_name, overlay="")
         resolved = json.loads(cfg.resolved_json)
         models = configured_models(resolved)
         assert {m["provider"] for m in models} == {"copilot-sdk"}
-        assert {m["model"] for m in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra",
+        assert {m["model"] for m in models} == {"gemini-4-neon", verifier_model, "gpt-6.3-astra",
                                                 "claude-haiku-5.5"}      # haiku: only the first check
 
         isr = cfg.job("job_inference_security_review").typed_settings
@@ -185,11 +187,12 @@ def test_copilot_prod_neon_and_hybrid_tri_family_routing_and_operator_parity() -
 
         assert (verifier.provider, verifier.model, verifier.reasoning, verifier.max_input_tokens, verifier.max_output_tokens) == (
             "copilot-sdk",
-            "claude-sonnet-5.5",
+            verifier_model,
             "high",
             200_000,
             64_000,
         )
+        assert tuple(slot.model for slot in isr.verifier_slots()) == verifiers
         assert (planner.provider, planner.model, planner.reasoning, planner.max_input_tokens, planner.max_output_tokens) == (
             "copilot-sdk",
             "gemini-4-neon",

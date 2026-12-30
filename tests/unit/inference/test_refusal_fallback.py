@@ -292,6 +292,15 @@ def test_a_conversation_stays_with_the_model_that_took_over_until_that_one_refus
     assert execution.calls - execution.fallback_calls == 3
 
 
+def test_a_caller_can_shorten_the_list_or_switch_it_off() -> None:
+    """A verifier's stand-in must not be of the other verifier's family (``verifier_models.allowed_stand_ins``)."""
+    for listed, asked in (((OPUS_55,), [OPUS, OPUS_55]), ((), [OPUS])):
+        models = _Models(**_refusing(4))
+        with pytest.raises(ProviderError):
+            _execution(refusal_models=listed).call(models, _request(), timeout_seconds=30)
+        assert models.models == asked
+
+
 def test_a_call_without_execution_uses_the_same_list() -> None:
     models = _Models(**_refusing(1))
     fallback = RefusalFallback(ORDER)
