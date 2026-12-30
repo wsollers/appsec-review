@@ -45,7 +45,7 @@ from typing import Any
 from appsec_review.graph.contract import Dispatch, Family
 from appsec_review.reachability import callers as program
 from appsec_review.retrieval._query_work import read_packed
-from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, indirect_call, outgoing_calls
+from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, indirect_call, outgoing_calls, says_indirect
 from appsec_review.retrieval.cpg_index import alternate_cpg_shards
 from appsec_review.retrieval.graph import _short_name
 from appsec_review.storage import canonical_json
@@ -1207,10 +1207,26 @@ def exact_link(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
 def indirect_caller(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
                     resolved: Mapping[str, Any]) -> str | None:
     """Why a cited caller is only possible although its source can hold a plain call of that name; None for others."""
-    return next((link["reason"] for link in (context or {}).get("links", ())
-                 if link["relation"] == "caller" and link["match"] == "possible" and {"call", "toward"} & link.keys()
-                 and link["evidence_id"] == resolved.get("evidence_id")
-                 and link["primary_evidence_id"] == primary.get("evidence_id")), None)
+    return next((link["reason"] for link in _possible_callers(context, primary, resolved) if is_indirect(link)), None)
+
+
+def possible_caller(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
+                    resolved: Mapping[str, Any]) -> str | None:
+    """Why a cited record is linked to the asked function only as a possible caller; None if it isn't such a caller."""
+    return next((link["reason"] for link in _possible_callers(context, primary, resolved)), None)
+
+
+def is_indirect(link: Mapping[str, Any]) -> bool:
+    """If the call goes through a base class, a pointer or library code. Only the stores mark it with a key of its own."""
+    return bool({"call", "toward"} & link.keys()) or says_indirect(link.get("reason"))
+
+
+def _possible_callers(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
+                      resolved: Mapping[str, Any]) -> Iterable[Mapping[str, Any]]:
+    return (link for link in (context or {}).get("links", ())
+            if link["relation"] == "caller" and link["match"] == "possible"
+            and link["evidence_id"] == resolved.get("evidence_id")
+            and link["primary_evidence_id"] == primary.get("evidence_id"))
 
 
 def keep_links(value: Mapping[str, Any], *, primaries: Iterable[str], records: Iterable[str]) -> dict[str, Any]:

@@ -1,6 +1,8 @@
 """Callers that only the program stores know: what a question gets of them, and what is never claimed."""
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 
 from appsec_review.owasp_workbench import call_context, relied_on, side_context
@@ -78,21 +80,24 @@ def test_an_established_way_stays_established_all_along(world, stores):  # noqa:
 
 
 def _answer(world, stores, rationale, *edges, outcome="satisfied", sources=SOURCES, functions=FUNCTIONS,  # noqa: F811
-            cite=None):
-    """What is accepted of an answer that cites only the asked function, or also the linked one called ``cite``."""
+            cite=None, graph=None, own=True):
+    """What is accepted of an answer that cites only the asked function, or also the linked one called ``cite``, which
+    without ``own`` is the only one. With ``graph`` the calls that it adds are the only known ones."""
     item = world(sources)
-    package, _ = item.package(stores=stores(*edges, functions=functions))
+    if graph:
+        graph(item)
+    package, _ = item.package(stores=None if graph else stores(*edges, functions=functions))
     question = next(value for name, value in _questions(package).items() if name.endswith(functions[0].name.partition("(")[0]))
-    own = next(record["reference"] for record in package["evidence_references"]
-               if record["evidence_id"] == question["evidence_ids"][0])
-    own = [own, *(record["reference"] for record in package["evidence_references"]
-                  if cite and record.get("source_subject", {}).get("name") == cite)]
-    assert len(own) == 1 + bool(cite)
+    cited = [record["reference"] for record in package["evidence_references"]
+             if own and record["evidence_id"] == question["evidence_ids"][0]]
+    cited += [record["reference"] for record in package["evidence_references"]
+              if cite and record.get("source_subject", {}).get("name") == cite]
+    assert len(cited) == own + bool(cite)
     adverse = outcome == "not_satisfied"
     proposals = [{"obligation_id": value["obligation_id"], "subject_id": value["subject_id"],
                   "outcome": outcome if value is question else "cannot_verify",
-                  "supporting": own if value is question and not adverse else [],
-                  "contradictory": own if value is question and adverse else [], "hypotheses": [], "assumptions": [],
+                  "supporting": cited if value is question and not adverse else [],
+                  "contradictory": cited if value is question and adverse else [], "hypotheses": [], "assumptions": [],
                   "evidence_requests": [], "limitations": [], "rationale": rationale if value is question else "r"}
                  for value in package["proof_obligations"] if value["supported"]]
     return next(result for result in accept_obligations(package, {"obligations": proposals}, item.resolver)
@@ -195,14 +200,70 @@ def test_words_about_callers_block_only_a_pass_on_possible_ones(world, stores, r
 
 @pytest.mark.parametrize("outcome, taken", [("satisfied", "cannot_verify"), ("not_satisfied", "not_satisfied")])
 def test_a_cited_caller_is_not_established_by_a_call_that_only_looks_plain(world, stores, outcome, taken):  # noqa: F811
-    sources = {"src/loader.cpp": ASKED.replace("Loader::", ""),
-               "src/serve.cpp": "bool forward(const char *text) {\n  if (!may_load(text)) return false;\n  return parse(text);\n}\n"}
-    functions = (Function("parse", "parse(const char *)", "src/loader.cpp", 1, 7),
-                 Function("forward", "forward(const char *)", "src/serve.cpp", 1, 4))
     result = _answer(world, stores, "The own code decides it.", Edge("forward", "parse", "pointer_call", "src/serve.cpp", 3),
-                     outcome=outcome, cite="forward", sources=sources, functions=functions)
+                     outcome=outcome, cite="forward", sources=PLAIN, functions=PLAIN_FUNCTIONS)
     assert result["outcome"] == taken
     assert any("the cited caller is only possible" in said for said in result["gaps" if taken != outcome else "limitations"])
+
+
+PLAIN = {"src/loader.cpp": ASKED.replace("Loader::", ""),
+         "src/serve.cpp": "bool forward(const char *text) {\n  if (!may_load(text)) return false;\n  return parse(text);\n}\n"}
+PLAIN_FUNCTIONS = (Function("parse", "parse(const char *)", "src/loader.cpp", 1, 7),
+                   Function("forward", "forward(const char *)", "src/serve.cpp", 1, 4))
+
+
+def _indirect_in_graph(item, *, scope=("Loader::", "Server::"), at=(6, 8), dispatch="virtual_resolved", candidates=1):
+    asked, caller = f"{scope[0]}parse(const char *)", f"{scope[1]}forward(const char *)"
+    item.graph.symbol(asked, "src/loader.cpp", 1)
+    item.graph.symbol(caller, "src/serve.cpp", at[0])
+    item.graph.call(caller, asked, "src/serve.cpp", at[1], dispatch=dispatch, candidates=candidates)
+
+
+@pytest.mark.parametrize("graph", [None, _indirect_in_graph], ids=["store", "graph"])
+def test_a_defect_that_also_cites_a_possible_caller_of_a_class_stands(world, stores, graph):  # noqa: F811
+    result = _answer(world, stores, "The copy has no bound.", *WAY, outcome="not_satisfied", cite="Server::forward",
+                     graph=graph)
+    assert (result["outcome"], result["gaps"]) == ("not_satisfied", [])
+    assert len([said for said in result["limitations"] if "the cited caller is only possible" in said]) == 1
+    assert [check["prerequisite_binding"]["kind"] for check in result["citation_checks"]
+            if "prerequisite_binding" in check] == ["possible_caller"]
+
+
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable"])
+def test_a_possible_caller_of_a_class_is_no_evidence_for_a_pass(world, stores, outcome):  # noqa: F811
+    result = _answer(world, stores, "The own code decides it.", *WAY, outcome=outcome, cite="Server::forward")
+    assert result["outcome"] == "cannot_verify" and result["gaps"]
+
+
+def test_a_defect_needs_a_citation_of_the_asked_function_itself(world, stores):  # noqa: F811
+    result = _answer(world, stores, "The copy has no bound.", *WAY, outcome="not_satisfied", cite="Server::forward", own=False)
+    assert result["outcome"] == "cannot_verify"
+    assert any("requires primary subject evidence" in reason for reason in result["gaps"])
+
+
+@pytest.mark.parametrize("dispatch, candidates", [("virtual_resolved", 1), ("function_pointer_resolved", 3)])
+@pytest.mark.parametrize("outcome, taken", [("satisfied", "cannot_verify"), ("not_applicable", "cannot_verify"),
+                                            ("not_satisfied", "not_satisfied")])
+def test_an_indirect_call_that_only_the_graph_has_establishes_no_caller(  # noqa: F811
+        world, stores, outcome, taken, dispatch, candidates):
+    result = _answer(world, stores, "The caller forward checks may_load.", outcome=outcome, cite="forward", sources=PLAIN,
+                     functions=PLAIN_FUNCTIONS, graph=partial(_indirect_in_graph, scope=("", ""), at=(1, 3),
+                                                             dispatch=dispatch, candidates=candidates))
+    assert result["outcome"] == taken
+    said = result["gaps" if taken != outcome else "limitations"]
+    assert any("the cited caller is only possible" in reason for reason in said)
+    assert any("forward" in reason and "is only possible" in reason for reason in said)
+
+
+def test_a_plain_call_read_from_the_source_text_still_counts(world, stores):  # noqa: F811
+    def graph(item):
+        item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+        item.merged.symbol("forward", "src/serve.cpp", 1, 4)
+        item.merged.call("forward", "parse", "src/serve.cpp", 3, "free_function")
+
+    result = _answer(world, stores, "The caller forward checks may_load.", cite="forward", sources=PLAIN,
+                     functions=PLAIN_FUNCTIONS, graph=graph)
+    assert (result["outcome"], result["gaps"]) == ("satisfied", [])
 
 
 def test_a_request_without_a_possible_caller_keeps_the_words_it_had():

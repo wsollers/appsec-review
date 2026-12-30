@@ -68,7 +68,7 @@ from .batching import (
     trim,
 )
 from . import relied_on
-from .call_context import exact_link, indirect_caller
+from .call_context import exact_link, indirect_caller, possible_caller
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
@@ -2550,7 +2550,17 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                                     value["limitations"].append(reason)
                             bindings.append(binding)
                         except ValueError as exc:
-                            reasons.append(str(exc))
+                            # A defect stands on the asked function's own citation, so this caller only limits it.
+                            if item["outcome"] == "not_satisfied" and (
+                                    reason := possible_caller(package.get("call_context"), subject, resolved)):
+                                reason = f"the cited caller is only possible: {reason}"
+                                if reason not in value["limitations"]:
+                                    value["limitations"].append(reason)
+                                bindings.append({"kind": "possible_caller", "basis": "possible call; not established",
+                                                 "primary": dict(subject["reference"]),
+                                                 "context": dict(resolved["reference"])})
+                            else:
+                                reasons.append(str(exc))
                     if not bindings:
                         raise ValueError("authentic evidence does not concern the obligation's named subject "
                                          "or a source-bound caller/callee prerequisite"
