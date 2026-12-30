@@ -650,7 +650,8 @@ def _assert_capabilities_isolated(fixture, attempt: Path) -> None:
         granted = package_entities(
             fixture.run_root, _json(attempt / "out" / "review_packages" / f"{lane}-packages.json"))
         for row in (with_entities(record, document["entity_sets"]) for record in document["capabilities"]):
-            assert set(row["tools"]) <= (set(roles[row["role"]]["tools"]) | {"expand"}) & IN_PROCESS_TOOLS
+            navigation = {"expand", "read_source"} if row["role"] == "independent_verifier" else {"expand"}
+            assert set(row["tools"]) <= (set(roles[row["role"]]["tools"]) | navigation) & IN_PROCESS_TOOLS
             assert set(row["entities"]) <= set(granted[row["package_id"]])
             assert not row["entity_prefixes"] and guide not in json.dumps(row)
             assert all(set(TOOL_SCHEMAS[tool]["properties"]) & FORBIDDEN_PARAMETERS <= {"path"} for tool in row["tools"])

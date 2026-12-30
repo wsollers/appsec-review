@@ -583,6 +583,8 @@ def test_a_run_with_one_verifier_adopts_two_and_repeats_only_the_two_jobs_that_a
     assert changes == {
         (REVIEW, "models", "verifier", "model"): ("claude-sonnet-5.5", "claude-opus-5.6"),
         (REVIEW, "verification", "independent_verifiers"): ([], ["verifier", "verifier_second"]),
+        (REVIEW, "models", "verifier_second", "max_queries"): (24, 96),
+        (REVIEW, "models", "verifier_second", "max_turns"): (4, 12),
         (CONTROLS, "failure_verifier_profile"): ("", "failure_verifier"),
         (CONTROLS, "models", "failure_verifier", "enabled"): (False, True)}
     assert {job_id for job_id in new["jobs"] if job_config_sha256(before, job_id) != job_config_sha256(now, job_id)} == {

@@ -86,7 +86,7 @@ def worker_turn_schema(
     max_requests_per_turn: int | None = None,
 ) -> dict:
     from appsec_review.review.capability import (
-        EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, TOOL_SCHEMAS,
+        EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, READ_SOURCE_TOOL, TOOL_SCHEMAS,
     )
     from appsec_review.review.cells import MAX_REQUESTS_PER_TURN, MIN_REQUESTS_PER_TURN, TURN_SCHEMA
 
@@ -131,6 +131,11 @@ def worker_turn_schema(
                 "type": "object", "additionalProperties": False, "required": ["path", "line"],
                 "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 1024},
                                "line": {"type": "integer", "minimum": 1, "maximum": 10_000_000}}}
+        if tool == READ_SOURCE_TOOL:
+            locator = params["properties"]["locator"]
+            locator["required"] = ["path"]
+            locator["properties"]["end_line"] = dict(locator["properties"]["line"])
+            params["anyOf"] = [{"required": [name]} for name in ("locator", "name")]
         if tool == EXPAND_TOOL:
             params["oneOf"] = [{"required": [name]} for name in ("label", "ref", "files")]
         bounded(params)
