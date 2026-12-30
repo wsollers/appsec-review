@@ -10,7 +10,7 @@ import pytest
 from appsec_review.config.inference_review import BudgetSettings, ModelProfileSettings
 from appsec_review.guidance.compose import load_pinned_prompt
 from appsec_review.inference import ModelOutputError, ModelResult
-from appsec_review.inference.errors import ExecutionLimit, ProviderError
+from appsec_review.inference.errors import ExecutionLimit, ProviderError, process_limit_error
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.request import review_prompt
 from appsec_review.jobs.job_inference_security_review.bounded_comparison import SCHEMA, asked_together, compare_question
@@ -200,13 +200,13 @@ def test_capacity_does_not_manufacture_an_answer(cell, cause):
     assert cell.ctx.budget.snapshot().active_owners == ()
 
 
-@pytest.mark.parametrize("error_type", [ProviderError, RuntimeError])
-def test_provider_or_unexpected_error_propagates_and_settles(cell, error_type):
+@pytest.mark.parametrize("error", [process_limit_error(), RuntimeError("unavailable")], ids=["machine", "unexpected"])
+def test_a_system_fault_propagates_and_settles(cell, error):
     def fail(request, **kwargs):
         cell.calls.append(request)
-        raise error_type("unavailable")
+        raise error
     cell.ctx.infer = fail
-    with pytest.raises(error_type):
+    with pytest.raises(type(error)):
         cell.compare()
     assert len(cell.calls) == 1
     budget = cell.ctx.budget.snapshot()

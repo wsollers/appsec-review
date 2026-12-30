@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import replace
+import errno
 import json
 from pathlib import Path
 import threading
@@ -13,7 +14,9 @@ import pytest
 
 from appsec_review.config.inference_review import BudgetSettings, ModelProfileSettings
 from appsec_review.inference import ModelResult, recording
-from appsec_review.inference.errors import ModelTokenCapExceeded, PromptLimitExceeded
+from appsec_review.inference.errors import (
+    ModelTokenCapExceeded, PromptLimitExceeded, ProviderError, process_limit_error,
+)
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import lead_triage
 from appsec_review.review.budget import JobBudget
@@ -586,3 +589,37 @@ def test_a_restarted_attempt_sends_the_open_batches_unchanged(tmp_path, monkeypa
     second, paid = attempt(2)
     assert [name for name in second if second[name] == first.get(name)] == repeated
     assert paid == asked
+
+
+def _caused_by_machine(error: Exception) -> Exception:
+    error.__cause__ = OSError(errno.EMFILE, "Too many open files")
+    return error
+
+
+@pytest.mark.parametrize("place, error, contained", [
+    ("excerpt", FileNotFoundError(errno.ENOENT, "no such file"), True),
+    ("excerpt", OSError(errno.EMFILE, "Too many open files"), False),
+    ("model", TimeoutError("slow"), True), ("model", ProviderError("upstream", code="upstream_error"), True),
+    ("model", _caused_by_machine(TimeoutError("no worker")), False), ("model", process_limit_error(), False),
+], ids=["no-file", "files", "timeout", "provider", "timeout-of-the-machine", "process-limit"])
+def test_a_lead_is_left_unrated_only_for_its_own_reason(place: str, error: Exception, contained: bool) -> None:
+    def reader(lead: Lead):
+        if place == "excerpt":
+            raise error
+        return _reader(lead)
+
+    def infer(_request, timeout_seconds):
+        if place == "model":
+            raise error
+        return ModelResult({"schema": RESULT_SCHEMA, "items": [_item_for_lead("lead-00")]}, input_tokens=80,
+                           output_tokens=30)
+
+    def triage():
+        return run_triage([_lead("lead-00")], settings=_settings(), profile=PROFILE, infer=infer, read_excerpt=reader,
+                          reference=None, guidance=GUIDANCE, schemas=SCHEMAS)
+
+    if contained:
+        assert triage() is not None
+    else:
+        with pytest.raises(type(error)):
+            triage()

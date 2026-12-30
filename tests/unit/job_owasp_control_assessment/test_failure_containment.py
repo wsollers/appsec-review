@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.job_owasp_control_assessment import build_job, job as owasp_job
+from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench import assessment, evidence
 from appsec_review.owasp_workbench.containment import (
     FailureTally, OwaspAssessmentError, containable_failure, require_mostly_assessed,
@@ -84,6 +85,39 @@ def test_changed_evidence_is_never_asked_again(case, monkeypatch):  # noqa: F811
     with pytest.raises(RetrievalIntegrityError):
         LOOKUP(resolver, "x")
     assert not pauses and len(pending) == 1
+
+
+@pytest.mark.parametrize("place", ["materialize", "resolve"])
+@pytest.mark.parametrize("machine", [False, True], ids=["one-request", "machine"])
+def test_a_lookup_that_this_machine_could_not_do_is_no_gap(case, tmp_path, monkeypatch, place, machine):  # noqa: F811
+    """``materialize`` reads what the model asks for, ``resolve`` what its answer cites."""
+    works, failed = getattr(case[0].resolver, place), []
+
+    def fail(*args, **options):
+        if place == "materialize" and failed:
+            return works(*args, **options)  # The citations of the answer are read too.
+        failed.append(args)
+        error = evidence.EvidenceRecordError("unreadable record")
+        error.__cause__ = OSError(errno.EMFILE, "Too many open files") if machine else None
+        raise error
+
+    def infer(request, **_):
+        if place == "materialize" and not request.transcript:
+            reference = next(iter(request.task_input["evidence"].values()))["reference"]
+            return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
+                {key: reference[key] for key in ("source_identity", "locator")}]})
+        return answer(request, served=request.model)
+
+    monkeypatch.setattr(case[0].resolver, place, fail)
+    case = (*case[:2], replace(case[2], max_turns=4))
+    if machine:
+        with pytest.raises(evidence.EvidenceRecordError):
+            run(case, tmp_path, infer)
+    else:
+        row, = run(case, tmp_path, infer)["results"]
+        assert failed
+        assert ({item["final_outcome"] for item in row["obligations"] if item["obligation"]["supported"]}
+                == ({"cannot_verify"} if place == "resolve" else {"not_satisfied"}))
 
 
 def one_question_per_part(case):  # noqa: F811

@@ -331,6 +331,33 @@ def test_tool_errors_record_the_request_and_the_failure_site(tmp_path: Path) -> 
     assert "private detail" not in json.dumps(call)
 
 
+@pytest.mark.parametrize("tool", ["find", "expand"])
+@pytest.mark.parametrize("error, contained", [
+    (ValueError("odd request"), True), (LookupError("not there"), True), (KeyError("row_id"), False),
+    (IndexError("list index out of range"), False), (OSError(24, "Too many open files"), False),
+    ("machine", False)], ids=["value", "lookup", "key", "index", "files", "caused-by-machine"])
+def test_only_a_lookup_that_failed_over_its_request_is_a_gap(tmp_path: Path, tool, error, contained) -> None:
+    class Core(SinkCore):
+        def find(self, **_parameters):
+            if error == "machine":
+                raise ValueError("the index could not be read") from OSError(24, "Too many open files")
+            raise error
+
+    asked = {"find": {"kind": "sink_site"}, "expand": {"label": "K1"}}[tool]
+    infer = ScriptedInfer(retrieve({"tool": tool, "parameters": asked}), final(LEAD))
+    view = view_for(labels={"L1": LEAD, "K1": SINK_SITE}, packaged_refs=frozenset({LEAD, SINK_SITE, SYMBOL}))
+
+    def cell():
+        return run(tmp_path, infer, cell_spec=spec(view=view), core=Core(),
+                   cap=capability(tools=("find", "expand"), entities=(SINK_SITE, SYMBOL, LEAD)))
+
+    if contained:
+        assert cell().record.status is CellStatus.SUCCEEDED and len(infer.requests) == 2
+    else:
+        with pytest.raises(ValueError if error == "machine" else type(error)):
+            cell()
+
+
 def test_an_unknown_kind_is_denied_before_the_index_is_asked(tmp_path: Path) -> None:
     infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "not_a_kind"}}), final())
     outcome = run(tmp_path, infer, core=BrokenFindCore())

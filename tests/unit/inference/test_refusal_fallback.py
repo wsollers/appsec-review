@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+import errno
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import pytest
 from appsec_review.config.inference_settings import DEFAULT_REFUSAL_FALLBACK_MODELS, parse_inference_settings
 from appsec_review.inference import RefusalFallback, copilot_sdk, recording
 from appsec_review.inference.errors import (
-    ExecutionLimit, FailureCategory, ModelOutputError, ModelTimeout, ProviderError,
+    ExecutionLimit, FailureCategory, ModelOutputError, ModelTimeout, ProviderError, process_limit_error,
 )
 from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
 from appsec_review.inference.refusal_fallback import (
@@ -347,3 +348,12 @@ def test_recordings_keep_each_answer_under_the_model_that_gave_it(tmp_path: Path
         again = _execution().call(recording.recorded(replayed), _request(), timeout_seconds=30)
     assert replayed.seen == []
     assert again.refusal_fallback == live.refusal_fallback and again.served_model == HELIUM
+
+
+@pytest.mark.parametrize("error", [process_limit_error(), OSError(errno.EMFILE, "Too many open files")],
+                         ids=["process-limit", "files"])
+def test_a_machine_fault_during_the_fallback_asks_no_further_model(error: Exception, tmp_path: Path) -> None:
+    models = _Models(claude_opus_56=_refusal(), gemini_4_neon=error)
+    with pytest.raises(type(error)):
+        _execution(tmp_path).call(models, _request(), timeout_seconds=30)
+    assert models.models == [OPUS, NEON]

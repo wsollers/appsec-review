@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import errno
 import json
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from appsec_review.config.loader import load_config
 from appsec_review.config.operational import operational_changes
 from appsec_review.config.owasp import parse_settings
 from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import CopilotRoutingError, ProviderError, process_limit_error
 from appsec_review.owasp_workbench import first_pass
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
 from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
@@ -95,6 +97,27 @@ def test_everything_that_is_not_clearly_answered_is_asked(case, tmp_path, quick)
     result, calls = assess(case, tmp_path, quick)
     assert asked(calls) == set(supported(case)) and result["metrics"]["set_aside_by_first_pass"] == 0
     assert result["worker"]["first_pass"]["failed_calls"] == (len(calls["first"]) == 2)
+
+
+def _caused_by_machine(error):
+    error.__cause__ = OSError(errno.EMFILE, "Too many open files")
+    return error
+
+
+@pytest.mark.parametrize("error, contained", [
+    (ProviderError("upstream", code="upstream_error"), True), (CopilotRoutingError("served_model_mismatch"), True),
+    (process_limit_error(), False), (_caused_by_machine(TimeoutError("no worker")), False),
+    (_caused_by_machine(CopilotRoutingError("invalid_model_identity")), False),
+], ids=["provider", "routing", "process-limit", "timeout-of-the-machine", "routing-with-a-cause"])
+def test_only_a_failure_of_its_own_call_leaves_the_questions_to_the_assessor(case, tmp_path, error, contained):  # noqa: F811
+    def quick(_request):
+        raise error
+
+    if contained:
+        assert asked(assess(case, tmp_path, quick)[1]) == set(supported(case))
+    else:
+        with pytest.raises(type(error)):
+            assess(case, tmp_path, quick)
 
 
 def test_a_function_without_its_complete_source_goes_straight_to_the_assessor(case, tmp_path):  # noqa: F811

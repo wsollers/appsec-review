@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,8 @@ import reexecute_run  # noqa: E402
 from appsec_review.config import load_config
 from appsec_review.orchestration import restart_graph
 from appsec_review.orchestration.topology import graph_edges, project_dependencies
+from appsec_review.runtime import execution_safety
+from appsec_review.runtime.resources import process_identity
 
 EDGES = {"job_scan": (), "job_store": ("job_scan",), "job_check": ("job_scan", "job_store"), "job_report": ("job_check",),
          "job_extra": ("job_scan",), "job_end": ("job_report", "job_extra")}
@@ -216,3 +219,28 @@ def test_the_steps_worked_out_without_dagster_are_the_steps_dagster_plans() -> N
             variable_values={"snapshotId": run.job_snapshot_id}))
     assert answer.errors is None
     assert ops_restart.stored_steps(answer.data["pipelineSnapshotOrError"]) == ours
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_restart_is_refused_while_a_process_of_the_stopped_run_works(tmp_path: Path, monkeypatch, alive: bool) -> None:
+    pytest.importorskip("dagster")
+    root, metadata = tmp_path / "2026-10-21-0007", tmp_path / "metadata"
+    policy = execution_safety.policy("6f1c1f0e-6a0b-4c57-9d0a-3f1f0a2b7c11", {
+        "source_commit": "a" * 40, "target_commit": "b" * 40, "configuration": {}})
+    execution_safety.policy_path(root).parent.mkdir(parents=True)
+    execution_safety.policy_path(root).write_text(json.dumps(policy), encoding="utf-8")
+    worker = {"pid": os.getpid(), "process_identity": process_identity(os.getpid()) if alive else "an earlier boot:1"}
+    (metadata / "dagster-safety").mkdir(parents=True)
+    (metadata / "dagster-safety" / f"{policy['dagster_run_id']}.json").write_text(
+        json.dumps({"active": {"step": {"processes": [worker]}}}), encoding="utf-8")
+    config = SimpleNamespace(collection_only=False, runtime=SimpleNamespace(runs_dir=tmp_path, metadata_dir=metadata))
+    monkeypatch.setattr("appsec_review.config.load_config", lambda _path: config)
+    monkeypatch.setattr("appsec_review.config.run_selection.RunConfigurations",
+                        lambda _base: SimpleNamespace(for_tags=lambda _tags: config))
+
+    def next_check(*_args):
+        raise LookupError("went on to the configuration")
+
+    monkeypatch.setattr("appsec_review.runtime.configuration.candidate_configuration_changes", next_check)
+    with pytest.raises(ValueError if alive else LookupError, match="still work" if alive else "went on"):
+        reexecute_run.execute_request({"action": "launch", "tags": {}, "application_run_id": root.name})
