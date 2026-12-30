@@ -28,6 +28,7 @@ SHARED = "; the linker may have joined several functions here"
 WEAK = "; a function was recognised by its place and a part of its name"
 LAMBDAS = "; lambdas of one line can't be told apart"
 LAMBDA = "<lambda>"
+ONLY_HERE = "calls through a pointer that the export doesn't have as open calls at their place"
 
 # Why a caller has no certain function in the store, as its row says it. If several fit, the first one counts.
 _UNNAMED = {
@@ -123,12 +124,13 @@ class _Row(NamedTuple):
 class _Place:
     """The calls of one function at one line."""
 
-    __slots__ = ("complete", "direct", "indirect")
+    __slots__ = ("complete", "direct", "indirect", "pointers")
 
     def __init__(self) -> None:
         self.direct: set[int] = set()
         self.indirect: dict[tuple[str, bool], set[frozenset[int]]] = {}
         self.complete = True
+        self.pointers = 0       # how many calls through a pointer
 
 
 def convert(folder: Path | str, store: Path | str, output: Path | str, *, export: Path | str | None = None,
@@ -180,6 +182,7 @@ class _Converter:
         self.not_found: dict[str, int] = {}
         self._elsewhere: set[tuple[int, int]] = set()   # lines with a pointer call that wasn't given to a caller
         self._somewhere: set[int] = set()               # callers with such a call at an unknown line
+        self._only_here: Counter[int] = Counter()       # by caller, the pointer calls that the store lacks as open calls
         self._unsettled: set[int] = set()
         self._sets: dict[int, int] = {}                 # address of joined functions with a target set, and _KINDS of its callers
         self._run: tuple[tuple[int, ...], set[tuple[tuple[int, str], int]]] = (), set()
@@ -193,6 +196,7 @@ class _Converter:
         self.one = lru_cache(10_000)(lambda address: self._resolve(frozenset((address,))))
         self.unnamed = lru_cache(1000)(self._unnamed)
         self.resolve = lru_cache(None)(self._resolve)
+        self.may_be = lru_cache(10_000)(self._may_be)
         self._load(details)
         self._match_symbols()
         self._kinds = bytearray(max(self.functions, default=0) + 1)     # by store function, _KINDS of its callers without a name
@@ -420,15 +424,40 @@ class _Converter:
                     self._elsewhere.update((file, line) for path, line in site.lines if (file := self.file(path)) is not None)
                     self._somewhere.update(function for number in site.owners if not site.lines and (match := self.matches[number])
                                            for function in match.functions)
+            if site.kind == "indirect":
+                self._count_without_place(site, {caller[:2] for caller in callers})
             for caller in callers:
                 place = places[caller]
                 if site.kind == "direct":
                     place.direct.update(*(result.targets for result in site.results))
                     continue
+                place.pointers += 1
                 place.complete &= site.complete
                 for result in site.results:
                     place.indirect.setdefault((result.basis, result.proven), set()).add(result.targets)
         return places
+
+    def _count_without_place(self, site: Site, placed: set[tuple[int, str]]) -> None:
+        """Count a pointer call for each function that may make it and gets no row with a place for it."""
+        callers = [number for number in site.owners if self.matches[number] is None or self._owner(number) not in placed]
+        if site.around and any(self._why[number] for number in site.owners):
+            callers += site.around
+        functions = {function for number in callers for function in self.may_be(number)}
+        self._only_here.update(functions)
+        if not placed and not functions:
+            self.calls["open_calls_without_caller"] += 1
+
+    def _may_be(self, number: int) -> set[int]:
+        """The functions of the store that this one of the binary can be, also if nothing says which of them it is."""
+        if match := self.matches[number]:
+            return set(match.functions)
+        symbol = self.index.symbols[number]
+        found = set(self._linkage.get(symbol.linkage, ())) if symbol.linkage else set()
+        if symbol.path and symbol.line and (file := self.file(symbol.path)) is not None:
+            last = _last(_normal(symbol.name))
+            there = self._lambdas.get(file, ()) if last == LAMBDA else self._named.get((file, last), ())
+            found.update(function.id for function in there if function.start <= symbol.line <= function.end)
+        return found
 
     def _callers(self, site: Site) -> tuple[list[_Caller], str]:
         """Which function calls, and at which line. The code of joined functions can have a line for each of them."""
@@ -604,7 +633,9 @@ class _Converter:
             if owner < 0:
                 groups[-1 - owner, file, line][name] = place
                 continue
-            for row in self._rows(place, exact[owner], (owner, file, line) in self._open, alone(owner, file, line)):
+            rows = self._rows(place, exact[owner], (owner, file, line) in self._open, alone(owner, file, line))
+            self._count_open((owner, file, line), rows, place.pointers)
+            for row in rows:
                 yield owner, file, line, row
         for (number, file, line), members in groups.items():
             group = self.groups[number]
@@ -618,8 +649,14 @@ class _Converter:
                 rows = sorted({row._replace(basis=row.basis if LAMBDAS in row.basis else row.basis + LAMBDAS, proven=False,
                                             complete=False) for some in found for row in some})
             for function in group.functions:
+                self._count_open((function, file, line), rows, sum(place.pointers for place in members.values()))
                 for row in rows:
                     yield function, file, line, row
+
+    def _count_open(self, at: _At, rows: Iterable[_Row], pointers: int) -> None:
+        """The store must know of every pointer call that can have more targets, also if the source analysis doesn't have it."""
+        if pointers and at not in self._open and not any(row.complete for row in rows):
+            self._only_here[at[0]] += pointers
 
     # -- functions whose callers are known, and functions that aren't there -----------------------------
     def _known(self) -> list[tuple[int, Absent, bool]]:
@@ -745,6 +782,8 @@ class _Converter:
                     with_targets.add(place)
         for found in self._caller_rows(known):
             put(found)
+        for caller, calls in sorted(self._only_here.items()):
+            put({"kind": "open_call", "caller": self.functions[caller].key, "calls": calls, "basis": ONLY_HERE})
         put({"kind": "end", "rows": self.rows.total()})
         del self.rows["end"]
         self.open_calls = {"places": len(self._open_calls), "with_row": len(with_row), "with_targets": len(with_targets)}

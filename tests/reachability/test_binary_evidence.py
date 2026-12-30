@@ -133,9 +133,51 @@ def no_other_callers(function, references=(), inlined_at=(), **changes):
             "basis": "every reference in the image", **changes}
 
 
+def open_call(function, calls=1):
+    return {"kind": "open_call", "caller": key(function), "calls": calls, "basis": "calls in the machine code"}
+
+
 def not_in_binary(function, inlined_at=None):
     return {"kind": "not_in_binary", "function": key(function), "basis": "no symbol",
             "inlined_at": None if inlined_at is None else [key(name) for name in inlined_at]}
+
+
+# ---- calls through a pointer that the export doesn't have
+
+def test_an_open_call_of_a_binary_keeps_every_pair_of_its_caller_open(program):
+    program.load((ONE, []))
+    assert program.pair("helper", "second")["result"] == program.pair("idle", "second")["result"] == "not_reachable"
+    found = program.load((ONE, [open_call("helper", 3)]))
+    assert (found["rows_used"], found["open_calls_added"]) == ({"open_call": 1}, 3)
+    assert program.pair("helper", "second")["reasons"] == program.pair("helper", "idle")["reasons"] == ["unresolved_calls"]
+    assert program.pair("idle", "second")["result"] == "not_reachable"
+
+
+def test_nothing_closes_an_open_call_that_only_a_binary_has(program):
+    """It has no place, so a complete list can't be that of this call."""
+    rows = [open_call("helper"), call_targets("helper", ["first"], line=0), call_targets("helper", ["first"])]
+    assert program.load((ONE, rows))["open_calls_closed"] == 0
+    assert program.pair("helper", "second")["result"] == "unknown"
+
+
+def test_an_open_call_leaves_the_calls_of_the_export_as_they_are(program):
+    closing = call_targets("parse", ["first"])
+    assert program.load((ONE, [closing, open_call("helper")]))["open_calls_closed"] == 1
+    assert program.pair("parse", "second")["result"] == "not_reachable"
+    assert program.load((ONE, [closing, open_call("parse")]))["open_calls_closed"] == 1
+    assert program.pair("parse", "second")["result"] == "unknown"
+
+
+def test_an_open_call_of_an_unknown_function_is_counted(program):
+    found = program.load((ONE, [open_call("nobody")]))
+    assert (found["rows_ignored"], found["open_calls_added"]) == ({"unknown_caller": 1}, 0)
+
+
+@pytest.mark.parametrize("changes", [
+    {"calls": 0}, {"calls": -1}, {"calls": True}, {"calls": 1.0}, {"calls": None}, {"caller": None}, {"basis": ""}, {"basis": 3}, {"line": 4}])
+def test_a_malformed_open_call_is_refused(program, changes):
+    with pytest.raises(ValueError, match="line 2"):
+        program.load((ONE, [{**open_call("helper"), **changes}]))
 
 
 # ---- a gap about the callers of a function
@@ -645,14 +687,14 @@ def test_the_example_in_the_page_loads(program):
     export = program.export(names=(), base=(), gaps=())
     (export / "functions.jsonl").write_text("".join(json.dumps([name, "f", FILE, 1, 1, True]) + "\n" for name in sorted(keys)))
     (export / "calls.jsonl").write_text("".join(json.dumps(
-        [item["caller"], "", "unresolved_pointer", item["path"], item["line"], "p"]) + "\n" for item in rows if "caller" in item))
+        [item["caller"], "", "unresolved_pointer", item["path"], item["line"], "p"]) + "\n" for item in rows if "path" in item))
     (export / "gaps.jsonl").write_text("".join(json.dumps(
         ["callers_not_recorded", FILE, "why", "", item["function"]]) + "\n" for item in rows if "references" in item))
     (program.folder / "page.jsonl").write_text(text)
     found = load_export(export, program.folder / "page", build="server", evidence=[program.folder / "page.jsonl"],
                         binaries=[ONE])["evidence"]
     assert (found["open_calls_closed"], found["open_calls_left_open"], found["gaps_lifted"]) == (1, {"candidate": 1, "not_complete": 1}, 1)
-    assert (found["edges_added"], found["calls_with_target_set"], found["warnings"]) == (3, 1, [])
+    assert (found["edges_added"], found["calls_with_target_set"], found["open_calls_added"], found["warnings"]) == (3, 1, 2, [])
 
 
 def test_the_command_loads_and_reports_the_evidence(program, capsys):

@@ -221,8 +221,8 @@ What it can call depends on its `kind`:
   `unresolved_calls`.
 
 **Numbers of arguments.** A call through a pointer with n arguments fits a function with n parameters, and a variadic one
-with at most n named parameters. If either number isn't known (-1), it fits. The filter is used for pairs and for what a
-question shows. It isn't needed to decide whether something is `not_reachable`.
+with at most n named parameters. If either number isn't known (-1), it fits. The filter is used for what a question shows and for
+the path that a pair shows. It never makes anything `not_reachable`, except for a pair in the one case under [Pairs](#pairs).
 
 **Code outside the database** can call exported functions, addresses in global data, the targets of `callback` edges, and
 overrides of its own virtual functions. The store can't say whether an override belongs to a class of a prebuilt library,
@@ -664,7 +664,7 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 possible (`binary_call`). So a function can become `reachable` by it. A certain call says that it happens, not that input comes back
 from it, and a binary doesn't show that. So the caller gets the input back only by assumption (`input_returned_assumed`), as with a call in the source. It closes an open call or lifts a function's
 `callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
-the function gets a gap. Evidence never removes a call of the export. If two sources
+the function gets a gap. If a binary has a call through a pointer that the export lacks, the caller gets an open call. Evidence never removes a call of the export. If two sources
 disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
 The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
 
@@ -681,7 +681,8 @@ One file per binary, `appsec-review/program-evidence/1`, one JSON object per lin
 {"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 14, "targets": ["k2|src/timer.cpp:30:6:log()"], "complete": false, "certainty": "candidate", "basis": "values found in one caller"}
 {"kind": "no_other_callers", "function": "k2|src/admin.cpp:5:6:reset(int)", "references": ["k2|src/admin.cpp:30:6:admin_menu()"], "inlined_at": [], "without_key": 0, "image_gaps": 0, "basis": "all references to the function's address"}
 {"kind": "not_in_binary", "function": "k2|src/old.cpp:3:6:unused()", "inlined_at": null, "basis": "no symbol"}
-{"kind": "end", "rows": 6}
+{"kind": "open_call", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "calls": 2, "basis": "calls through a pointer that the export doesn't have"}
+{"kind": "end", "rows": 7}
 ```
 
 Every field is required, and no other field is allowed.
@@ -693,6 +694,7 @@ Every field is required, and no other field is allowed.
 | `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
 | `not_in_binary` | the binary has no code of its own for this function. The functions in `inlined_at` hold a copy of it, so they become possible callers. The row closes and lifts nothing. |
+| `open_call` | the caller has this many calls (`calls`, at least 1) through a pointer that the export doesn't have as open calls. They have no place, so nothing closes them |
 | `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
@@ -700,6 +702,10 @@ in the whole process. If a target has no key, the row must say `complete: false`
 **each** of the targets is run from there: by a direct call, or because the pointer has this value on some path. It is
 `candidate` if they only fit, or if only one of several is right and the tool can't say which. **Candidates never close a call**, whatever `complete` says: a
 list by type leaves out a function of another type that a cast put into the pointer.
+
+**A tool must write `open_call` for every call through a pointer that it sees and the export doesn't record**, whether it knows a
+target or not. `load` can't notice that such a row is missing: a `call_targets` row at a place without an open call only adds
+its targets. Without the row, a pair could be `not_reachable` although nobody knows all that the caller calls.
 
 `basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
 
@@ -737,6 +743,7 @@ It counts the rest and goes on with less:
 | the caller of a call isn't in the export | no call is added; each target gets the gap `caller_not_named_in_binary` | `rows_ignored` and `functions_with_unnamed_callers` |
 | a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
 | the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
+| the caller of an `open_call` isn't in the export | the row is ignored | `rows_ignored` |
 | the function has no such gap | the calls are added | `functions_without_that_gap` |
 | the binaries may have callers of the function without a name | the function gets that gap | `functions_with_unnamed_callers`, by what says so |
 | the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
@@ -809,8 +816,8 @@ gap of the function itself. `not_reachable` can also rest on calls and gaps of o
 that cites it should add the store's `evidence` summary.
 
 `summary` prints that as `evidence`: the binaries with their hashes and tool, `binaries_of_build`, `rows_used`, `edges_added`
-(calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `gaps_lifted`, `disagreements`, the counts
-above, `by_source` (what each `via` changed) and `warnings`.
+(calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `open_calls_added` (calls in
+`open_call` rows; the store keeps one per caller), `gaps_lifted`, `disagreements`, the counts above, `by_source` (what each `via` changed) and `warnings`.
 
 #### What a binary can't prove
 
@@ -1125,9 +1132,15 @@ same fields, except that:
   certain calls lead from the first function to the second. It says nothing about untrusted input.
 - `from` and `to` in each build hold the function that was found, or `null`. `root` has the kind `pair_source`.
 - only calls are followed. Input that is handed back isn't a call, so two findings can share data without a call path.
-- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach. There,
-  a call through an unknown pointer may reach every function whose address is taken and whose number of parameters
-  fits. If the first function reaches code without a body, that code may call back: virtual functions and the targets of
+- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach.
+- **a pair is never `not_reachable` if known or possible calls lead from the first function to one with an unresolved call**, or if it has
+  one itself. That holds for every kind of call and every second function: nobody knows all that is called there. The
+  reason is `unresolved_calls`. If the function fits the call, because its address is taken and its number of parameters
+  fits, `root` and the path also show it.
+- one case is narrower: an unresolved call in code that the first function reaches only through a gap, such as a function whose
+  callers aren't recorded. It opens the functions that fit it, not all others. Otherwise one such function anywhere in the program
+  would make every pair `unknown`.
+- if the first function reaches code without a body, that code may call back: virtual functions and the targets of
   `callback` edges stay `unknown`.
 
 Pairs are grouped by their first function, and each group is swept once. The search stops when every second function of

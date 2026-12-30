@@ -68,6 +68,7 @@ class Graph:
         self.indirect = bytearray(count)                  # its address is taken, so a call through a pointer may run it
         self.callbacks: set[int] = set()                  # handed to code that isn't in the program
         self.pointers: dict[int, set[int]] = {}           # argument counts of the calls through unknown pointers; -1: not known
+        self.open = bytearray(count)                      # has a call of any kind whose targets aren't all known
         self._load_calls(meter)
         store = program.store
         for number, in store.execute("SELECT function FROM roots WHERE kind='address_in_global_data'"):
@@ -106,6 +107,7 @@ class Graph:
         callers: dict[tuple[str, str], array[int]] = {}
         for number, kind, short, arguments in store.execute(
                 "SELECT DISTINCT function,kind,short,arguments FROM unresolved ORDER BY function"):
+            self.open[number] = 1
             if kind not in BY_NAME:
                 self.pointers.setdefault(number, set()).add(arguments if kind == "pointer" else -1)
             if short and (kind is None or kind in BY_NAME):

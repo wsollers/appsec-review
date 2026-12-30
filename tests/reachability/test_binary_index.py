@@ -6,9 +6,9 @@ import sqlite3
 
 import pytest
 
-from appsec_review.reachability import Program, query
+from appsec_review.reachability import Program, query, query_pairs
 from appsec_review.reachability.__main__ import main
-from appsec_review.reachability.binary_index import LAMBDAS, SHARED, WEAK, write_evidence
+from appsec_review.reachability.binary_index import LAMBDAS, ONLY_HERE, SHARED, WEAK, write_evidence
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.peelf_index import (
     ADDRESS, DIRECT, FOLLOWED, NO_TARGET, SIGNATURE, SINGLE, STORED, UNKNOWN_KIND, VIRTUAL, VIRTUAL_LACKING, WRITER, Absent, Callers,
@@ -76,6 +76,13 @@ class Case:
         found = {answer["item"]: answer["result"] for answer in map(json.loads, output.read_text(encoding="utf-8").splitlines())}
         return [found[name] for name in names]
 
+    def pair(self, source, target):
+        """Whether one function can call the other, with the evidence that was read last."""
+        output = self.folder / "pairs"
+        query_pairs([self.folder / "loaded.sqlite"], [
+            {"item": 1, "from": {"function": self.keys[source]}, "to": {"function": self.keys[target]}}], output)
+        return json.loads(output.read_text(encoding="utf-8"))["result"]
+
     def read(self, output):
         self.loaded = self.load([output], [json.loads(output.read_text(encoding="utf-8").splitlines()[0])["binary_sha256"]])
         self.header, *rows, self.end = map(json.loads, output.read_text(encoding="utf-8").splitlines())
@@ -86,6 +93,8 @@ class Case:
                   row["certainty"], row["complete"], row["basis"]) for row in rows if row["kind"] == "call_targets"]
         self.calls = [call for call in calls if call[0] in self.keys]
         self.unnamed = [(caller, *more) for caller, _, *more in calls if caller not in self.keys]
+        self.open = {names[row["caller"]]: row["calls"] for row in rows if row["kind"] == "open_call"}
+        assert self.loaded["open_calls_added"] == sum(self.open.values())
         self.others = [{**row, "function": names[row["function"]]} for row in rows if "function" in row]
         return self.calls
 
@@ -389,12 +398,114 @@ def test_a_direct_call_to_code_without_a_function_is_counted(tmp_path):
     assert case.counts["calls"] == {"direct": 3, "direct_without_target": 1, "target_with_linkage_name_only": 1, "target_without_function": 1}
 
 
-def test_pointer_calls_without_a_caller_are_only_counted(tmp_path):
+# -- pointer calls that the source analysis doesn't have ----------------------------------------------------
+def through_pointer(symbol, line, targets=(), **more):
+    """A program where the binary has one call through a pointer. ``more``: what else the site has."""
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[LEAF]], 4: [[IDLE]], 5: [[HIDDEN]], 6: [[IN_LIBRARY]]})
+    found = Result(frozenset(targets), SIGNATURE if targets else NO_TARGET)
+    site = Site("indirect", ((BUILT, line),) if line else (), (index.symbols.index(symbol),) if symbol else (), (found,))
+    index._sites = [site._replace(**{name: tuple(map(index.symbols.index, value)) for name, value in more.items()})]
+    return index
+
+
+@pytest.mark.parametrize("targets", [(), (2,), (9,)], ids=("no-target", "target", "unknown-target"))
+@pytest.mark.parametrize("line", [1, 0, 7], ids=("line", "no-line", "line-elsewhere"))
+def test_every_pointer_call_of_the_binary_leaves_an_open_call(tmp_path, line, targets):
+    """The source analysis doesn't have the call, so only the binary shows that the list of calls isn't whole."""
+    case = with_leaf(tmp_path)
+    case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, sha256=TWO))
+    assert case.open == {} and case.pair("run", "step") == case.pair("run", "idle") == "not_reachable"
+    case.convert(through_pointer(RUN, line, targets))
+    assert case.open == {"run": 1} and case.loaded["open_calls_closed"] == 0
+    assert case.pair("run", "step") == case.pair("run", "idle") == "unknown"
+    assert case.pair("idle", "run") == "not_reachable"          # it calls nothing
+    assert case.states("idle") == ["not_reachable"]             # and nobody takes its address
+
+
+def test_an_open_call_of_the_store_gets_no_second_one(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
+    index = Fake({1: [[RUN]], 2: [[STEP]]})
+    index._sites = [index.pointer(RUN, 1, (2,), SIGNATURE)]
+    case.convert(index)
+    assert case.open == {} and case.pair("run", "step") == "unknown"
+    index.binary_sha256, index._sites = OTHER, [index.pointer(RUN, 1, (2,), "constant pointer", True)]
+    case.convert(index)
+    assert case.open == {} and case.loaded["open_calls_closed"] == 1
+
+
+def test_a_call_with_all_its_targets_leaves_no_open_call(tmp_path):
+    """No index can say this today."""
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("rest", 3)])
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]]})
+    index._sites = [index.pointer(RUN, 1, (2,), "constant pointer", True)]
+    assert case.convert(index) == [("run", 1, ["step"], "proven", True, "constant pointer")]
+    assert case.open == {} and case.pair("run", "rest") == "not_reachable"
+
+
+def test_the_open_calls_of_a_caller_share_one_row(tmp_path):
+    case = with_leaf(tmp_path)
+    index = through_pointer(RUN, 1)
+    index._sites = [*index._sites * 2, index._sites[0]._replace(lines=())]
+    case.convert(index)
+    assert case.open == {"run": 3} and case.counts["rows"] == {"open_call": 1}
+
+
+@pytest.mark.parametrize(("inner", "around", "expected"), [
+    (HIDDEN, (IDLE,), {"idle": 1}), (IDLE, (HIDDEN,), {"idle": 1}), (IDLE, (RUN,), {"idle": 1}), (HIDDEN, (IDLE, RUN), {"idle": 1, "run": 1}),
+], ids=("library-in-ours", "ours-in-library", "ours-in-ours", "library-in-two"))
+def test_a_pointer_call_in_inlined_code_is_one_of_the_code_around_it(tmp_path, inner, around, expected):
+    """Without a function for the inlined code, the store has no step from the function around it to the call."""
+    case = with_leaf(tmp_path)
+    case.convert(through_pointer(inner, 4, around=around))
+    assert case.open == expected and "open_calls_without_caller" not in case.counts["calls"]
+    assert {case.pair(name, "step") for name in expected} == {"unknown"}
+
+
+@pytest.mark.parametrize("known", [(), (("left", 9, "unresolved_pointer"),)], ids=("in-none", "in-one"))
+def test_a_pointer_call_of_a_lambda_is_open_for_each_that_it_may_be(tmp_path, known):
+    case = Case(tmp_path, PAIR, known)
+    index = Fake({1: [[RUN]], 10: [[FIRST]], 11: [[SECOND]]})
+    index._sites = [Site("indirect", ((BUILT, 9),), (index.symbols.index(FIRST),), (Result(frozenset(), NO_TARGET),))]
+    case.convert(index)
+    assert case.open == {name: 1 for name in ("left", "right")[len(known):]}
+    assert case.pair("left", "step") == case.pair("right", "step") == "unknown"
+
+
+def test_a_function_that_may_be_the_caller_gets_the_open_call(tmp_path):
+    """It was recognised by its place and a part of its name only."""
+    case = Case(tmp_path, [("run", 1), ("shop::Cart::step", 2)])
+    index = Fake({1: [[RUN]], 2: [[at("Cart::step", 2)]]})
+    index._sites = [Site("indirect", (), (index.symbols.index(at("Cart::step", 2)),), (Result(frozenset(), NO_TARGET),))]
+    case.convert(index)
+    assert case.open == {"shop::Cart::step": 1} and case.counts["functions_of_binary"]["matched_by_part_of_the_name"] == 1
+
+
+@pytest.mark.parametrize("name", ["same", "Box::same"])
+def test_a_pointer_call_is_open_for_each_function_that_the_caller_can_be(tmp_path, name):
+    """Such as the instances of a template. Which one makes the call isn't known, so none of them is ruled out."""
+    case = Case(tmp_path, [("run", 1), ("step", 2), *TWO_NAMES, ("other", 6), ("same", 8, {"label": "below"})])
+    index = Fake({1: [[RUN]], 2: [[STEP]], 6: [[at(name, 6)]]})
+    index._sites = [Site("indirect", ((BUILT, 6),), (index.symbols.index(at(name, 6)),), (Result(frozenset(), NO_TARGET),))]
+    case.convert(index)
+    assert case.open == {"left": 1, "right": 1} and "open_calls_without_caller" not in case.counts["calls"]
+    assert [case.pair(caller, "step") for caller in ("left", "right", "other", "below")] == ["unknown"] * 2 + ["not_reachable"] * 2
+
+
+def test_a_pointer_call_is_open_for_the_function_with_the_linkage_name_of_the_caller(tmp_path):
+    """The place differs, so it's no match. The caller can still be that function."""
+    case = Case(tmp_path, [("run", 1), ("step", 2, {"linkage_name": "?step@@YAXXZ"})])
+    caller = at("step", 50, "?step@@YAXXZ")
+    index = Fake({1: [[RUN]], 2: [[caller]]})
+    index._sites = [Site("indirect", ((BUILT, 50),), (index.symbols.index(caller),), (Result(frozenset(), NO_TARGET),))]
+    assert case.convert(index) == [] and case.open == {"step": 1} and case.pair("step", "run") == "unknown"
+
+
+def test_a_pointer_call_without_a_caller_is_only_counted(tmp_path):
     case = with_leaf(tmp_path)
     index = Fake({1: [[RUN]], 2: [[STEP]], 5: [[HIDDEN]]})
     index._sites = [index.pointer(HIDDEN, 50, (2,), SIGNATURE)]
     assert case.convert(index) == case.unnamed == [] and case.states("step") == ["not_reachable"]
-    assert case.counts["calls"] == {"indirect": 1, "left_out_caller_not_in_store": 1}
+    assert case.counts["calls"] == {"indirect": 1, "left_out_caller_not_in_store": 1, "open_calls_without_caller": 1} and case.open == {}
 
 
 # -- lambdas of one line ------------------------------------------------------------------------------------
@@ -494,7 +605,7 @@ def test_calls_with_the_same_targets_share_one_set(tmp_path):
     index._sites.append(index.pointer(at("rest", 3), 3, (1, 2), SIGNATURE))
     assert [(caller, targets) for caller, _, targets, *_ in case.convert(index)] == [
         ("run", ["step", "rest"]), ("step", ["step", "rest"]), ("rest", ["run", "step"])]
-    assert case.counts["rows"] == {"call_targets": 3, "target_set": 1}
+    assert case.counts["rows"] == {"call_targets": 3, "open_call": 3, "target_set": 1}
 
 
 def test_known_callers_count_those_without_a_key(tmp_path):

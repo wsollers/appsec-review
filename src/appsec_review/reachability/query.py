@@ -399,6 +399,8 @@ def _sweep_pairs(graph: Graph, places: list[tuple[Located, Located]], builds: li
             for number in group:
                 if program.store.execute("SELECT 1 FROM functions WHERE id=? AND has_body=0", (number,)).fetchone():
                     found.anywhere.add("function_without_body")
+            if any(graph.open[number] for number in reached):
+                found.anywhere.add("unresolved_calls")          # nobody knows all that these functions call
             found.cover(reached)
         view = View(program, found.order, found.parent, found.anywhere, found.open_calls, pair=True)
         for index, targets in members:

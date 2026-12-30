@@ -341,7 +341,7 @@ def test_only_a_place_where_the_program_starts_shows_that_other_code_never_runs(
     [unused] = ask(store, "unused")
     assert result(unused) == (("not_reachable", None, []) if known else ("unknown", None, ["no_program_roots"]))
     [linked] = ask_pairs(store, ("reader", "handler"))
-    assert linked["result"] == ("not_reachable" if known else "unknown")
+    assert linked["result"] == "unknown" and bool(linked["builds"][0]["root"]) != known     # its pointer isn't known
 
 
 @pytest.mark.parametrize(("is_virtual", "answer"), [(True, "unknown"), (None, "unknown"), (False, "not_reachable")])
@@ -434,8 +434,9 @@ def test_unresolved_pointer_call_reaches_only_functions_whose_address_is_taken_i
     def linked(arguments, name):
         store = build(tmp_path / name, edges, functions=functions, unresolved=[Unresolved("parse", "(*p)", "p.cpp", 4, "pointer", arguments)])
         assert [answer["result"] for answer in ask(store, *keys)] == ["unknown"] * 7 + ["not_reachable"] * 2
-        return {key for key, answer in zip(keys, ask_pairs(store, *(("reader", key) for key in keys)), strict=True)
-                if answer["result"] != "not_reachable"}
+        answers = ask_pairs(store, *(("reader", key) for key in keys))
+        assert all(answer["result"] == "unknown" and "unresolved_calls" in answer["reasons"] for answer in answers)   # an unknown pointer
+        return {key for key, answer in zip(keys, answers, strict=True) if answer["builds"][0]["root"]}
 
     assert linked(2, "two") == {"takes2", "open", "unclear", "below"}
     assert linked(-1, "unknown") == set(keys) - {"untaken", "hidden"}
@@ -446,7 +447,33 @@ def test_address_in_a_function_that_only_an_unknown_pointer_call_runs_is_taken_a
     store = build(tmp_path / "s", [("main", "first", "address_taken"), ("first", "second", "address_taken"), ("dead", "third", "address_taken")],
                   functions=functions, unresolved=[Unresolved("reader", "(*p)", "r.cpp", 4, "pointer", 0)])
     second, third = ask_pairs(store, ("reader", "second"), ("reader", "third"))
-    assert second["result"] == "unknown" and third["result"] == "not_reachable"
+    assert second["result"] == third["result"] == "unknown"
+    assert second["builds"][0]["root"] and not third["builds"][0]["root"]
+
+
+@pytest.mark.parametrize("call", [
+    Unresolved("parse", "(*p)", "p.cpp", 4, "pointer", 2), Unresolved("parse", kind="pointer"),
+    Unresolved("parse", "shape->draw", "p.cpp", 4, "virtual"), Unresolved("parse", "make", "p.cpp", 4, "template"),
+    Unresolved("parse", "", "p.cpp", 4, "thread"), Unresolved("parse", "x")],
+    ids=("pointer", "pointer-without-place", "virtual", "template", "thread", "unknown-kind"))
+def test_a_function_with_an_open_call_never_rules_out_a_pair(tmp_path, call):
+    """Not even if nothing takes the target's address and its name doesn't fit: that can be missing for the same reason as the call."""
+    functions = [Function("plain", "plain", "plain.cpp", 1, 9, True, False, 0)]
+    edges = [("reader", "parse"), ("parse", "leaf")]
+    store = build(tmp_path / "s", edges, functions=functions, unresolved=[call])
+    deep, own, below = ask_pairs(store, ("reader", "plain"), ("parse", "plain"), ("leaf", "plain"))
+    assert result(deep) == result(own) == ("unknown", None, ["unresolved_calls"])
+    assert below["result"] == "not_reachable"
+    assert [answer["result"] for answer in ask_pairs(build(tmp_path / "closed", edges, functions=functions), ("reader", "plain"))] == ["not_reachable"]
+
+
+def test_an_open_call_in_code_that_no_call_leads_to_hides_only_what_a_pointer_can_reach(tmp_path):
+    """Nobody knows who calls ``lost``, so ``leaf`` can. Its pointer leads to functions whose address is taken, as in every other answer."""
+    functions = [Function(key, key, f"{key}.cpp", 1, 9, True, False, 0) for key in ("plain", "taken")]
+    store = build(tmp_path / "s", [("reader", "leaf"), ("main", "taken", "address_taken")], functions=functions,
+                  unresolved=[Unresolved("lost", "(*p)", "l.cpp", 4)], gaps=[Gap("callers_not_recorded", "lost")])
+    plain, taken = ask_pairs(store, ("leaf", "plain"), ("leaf", "taken"))
+    assert (plain["result"], taken["result"]) == ("not_reachable", "unknown")
 
 
 def test_override_that_only_a_library_calls_is_never_ruled_out(tmp_path):
