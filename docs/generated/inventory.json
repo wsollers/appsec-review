@@ -50867,7 +50867,7 @@
     "src/appsec_review/reporting/__main__.py": "185cd98ee2f9eb3807ce992e4abd7527ffb8eef9211ceee5a287c479e517b2cf",
     "src/appsec_review/reporting/_critical_sast_tracker.py": "150e9a8a0ee97aa091b431c50540819f21b31d1076875cb2c8156361eb5940dd",
     "src/appsec_review/reporting/_hunt_blind_tracker.py": "ce20a6107dc9f8d3e20e5606b20f8033c4d1140840f394e1875b938663c6a56f",
-    "src/appsec_review/reporting/_tracker_common.py": "549f622ea4f730b278bacd392908f8a547fd7b85ebf0faca643bc16ad3793e2d",
+    "src/appsec_review/reporting/_tracker_common.py": "c176338fa19636223f7de83515595119fc18c68d5a817009920f9195b6e74df1",
     "src/appsec_review/reporting/_verifier_leads_tracker.py": "4b669df7cf37e4b3f7769ffcff2b292601217f3a90912738f68e052ec6a901af",
     "src/appsec_review/reporting/benchmark_charts.py": "71b6ab793afdcba069757cada04eb010650bba0b6e84b1cf4cda52bbfc8ca9da",
     "src/appsec_review/reporting/benchmark_evidence.py": "8f95fa68fcc19b254e90692870506c993cab3151fb3b22a46d6ec1f8d7ae8fc6",

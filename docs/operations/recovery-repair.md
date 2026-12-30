@@ -247,7 +247,7 @@ by the database, the query and the CodeQL release, so a change of these settings
 The issue trackers have no active attempt. They take the number of independent verifiers from the configuration that the
 `claim.json` of the attempt they show names (`resolved_config_sha256`). A run without `data/configuration/revisions/` uses
 its original configuration unless its claim names another one. If the claim or the configuration it names can't be
-verified, the number is unknown: the trackers show every answer, leave a claim that is still open undetermined and say
+verified, the number is unknown: the trackers show every answer, leave a claim that isn't decided undetermined and say
 why.
 
 ## Targeted parent re-execution

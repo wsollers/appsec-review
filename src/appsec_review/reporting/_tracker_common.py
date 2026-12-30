@@ -2195,7 +2195,8 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         adj_doc = safe_read_json(isr_att.out_dir / "review_decisions" / "adjudications.json")
         if isinstance(adj_doc, Mapping):
             adjudicated = {str(row.get("claim_id")) for row in adj_doc.get("adjudications") or adj_doc.get("items") or ()
-                           if isinstance(row, Mapping)}
+                           if isinstance(row, Mapping)
+                           and _status_from_claim_state(str(row.get("state") or "")) != STATUS_UNDETERMINED}
 
     all_cell_claims = set(verifier_by_claim) | set(blue_by_claim) | set(judge_by_claim)
     for cid in sorted(all_cell_claims):
@@ -2210,8 +2211,7 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         b_rat = b_list[-1][1] if b_list else None
         j_verd = j_list[-1][0] if j_list else None
         j_rat = j_list[-1][1] if j_list else None
-        is_open = cid not in adjudicated and (
-            existing is None or (existing.status == STATUS_UNDETERMINED and existing.stage != "isr_adjudicated"))
+        is_open = cid not in adjudicated and (existing is None or existing.status == STATUS_UNDETERMINED)
         if verifiers_required is None and is_open and (v_list or j_list):
             v_stance = "; ".join(part for part in (v_stance, _VERIFIER_COUNT_UNKNOWN) if part)
 

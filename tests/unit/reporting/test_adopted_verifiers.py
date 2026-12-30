@@ -147,6 +147,8 @@ def test_a_claim_that_the_review_has_decided_is_not_called_unknown(tmp_path: Pat
     decided.parent.mkdir(parents=True)
     decided.write_text(json.dumps({"adjudications": [{"claim_id": "claim-1", "state": "confirmed"}]}))
     assert run.decision() == ONE
+    decided.write_text(json.dumps({"adjudications": [{"claim_id": "claim-1", "state": "insufficient_evidence"}]}))
+    assert run.decision() == (STATUS_UNDETERMINED, f"confirmed; {UNKNOWN}")
 
 
 def test_a_run_without_revisions_uses_its_original_configuration(tmp_path: Path) -> None:
