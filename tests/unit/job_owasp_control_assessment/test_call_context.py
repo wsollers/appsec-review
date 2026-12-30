@@ -110,10 +110,11 @@ def world(accepted, settings, tmp_path):
         core._database = connect
         evidence, _ = component_evidence(fixture.resolver, "api", fixture.files, settings)
 
-        def package(control_id="V16.5.1", *, callers=True, macros=None, **bounds):
+        def package(control_id="V16.5.1", *, callers=True, macros=None, stores=None, **bounds):
             parts.database.commit()
             merged.database.commit()
-            provider = CallContext(lambda: fixture.resolver, evidence, macros=macros and macros(evidence)) if callers else None
+            provider = CallContext(lambda: fixture.resolver, evidence, macros=macros and macros(evidence),
+                                   stores=stores) if callers else None
             rule = next(item for item in PROCEDURES if item.control == control_id)
             identity = f"ASVS:5.0.0:{control_id}"
             row = {"row_id": "r", "target_id": fixture.scope.target_snapshot, "project_id": "project",
@@ -576,7 +577,7 @@ def test_the_request_labels_callers_and_keeps_them_apart_from_the_subject(world)
     other = {**{key: value for key, value in package.items() if key != "call_context"}, "row_id": "r2"}
     task = _wire(package, other)
     row, plain = task["packages"]
-    assert row["call_context"]["rule"] == call_context.RULE and "call_context" not in plain
+    assert row["call_context"]["rule"] == call_context.RULE + call_context.POSSIBLE_CALLER and "call_context" not in plain
     for link in row["call_context"]["links"]:
         question = next(item for item in row["proof_obligations"] if link["primary_evidence_id"] in item["evidence_ids"])
         assert link["evidence_id"] in task["evidence"]
@@ -710,7 +711,7 @@ def test_overloads_in_an_unnamed_namespace_keep_their_own_callers(world):
 
 
 @pytest.mark.parametrize("dispatch, candidates, match", [
-    ("template_instantiation", 1, "exact"), ("virtual_resolved", 1, "exact"), ("virtual_resolved", 3, "possible")])
+    ("template_instantiation", 1, "exact"), ("virtual_resolved", 1, "possible"), ("virtual_resolved", 3, "possible")])
 def test_template_and_virtual_calls_of_the_merged_graph(world, dispatch, candidates, match):
     item = world()
     item.merged.symbol("parse<char>", "src/loader.cpp", 1, 7, key="parse")
@@ -718,7 +719,9 @@ def test_template_and_virtual_calls_of_the_merged_graph(world, dispatch, candida
     item.merged.call("poll", "parse", "src/app.cpp", 9, dispatch=dispatch, candidates=candidates)
     link, = _links(item.package()[0]).values()
     assert link["match"] == match
-    assert link.get("reason") == (None if match == "exact" else "an indirect call with 3 possible targets")
+    assert link.get("reason") == (
+        None if match == "exact" else "an indirect call with 3 possible targets" if candidates == 3 else
+        "an indirect call; one function is known that it can run, and there can be others")
 
 
 def test_a_function_the_graph_does_not_name_is_matched_by_place_but_a_lambda_in_it_is_not(world):

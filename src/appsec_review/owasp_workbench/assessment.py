@@ -67,7 +67,8 @@ from .batching import (
     reading_order,
     trim,
 )
-from .call_context import exact_link
+from . import relied_on
+from .call_context import exact_link, indirect_caller
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from . import failure_check
@@ -2541,7 +2542,15 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                             bindings.append(linked)
                             continue
                         try:
-                            bindings.append(prerequisite_binding(subject, resolved))
+                            binding = prerequisite_binding(subject, resolved)
+                            if binding["kind"] == "caller" and (
+                                    reason := indirect_caller(package.get("call_context"), subject, resolved)):
+                                reason = f"the cited caller is only possible: {reason}"
+                                if item["outcome"] in {"satisfied", NOT_APPLICABLE}:
+                                    raise ValueError(reason)
+                                if item["outcome"] == "not_satisfied" and reason not in value["limitations"]:
+                                    value["limitations"].append(reason)
+                            bindings.append(binding)
                         except ValueError as exc:
                             reasons.append(str(exc))
                     if not bindings:
@@ -2586,6 +2595,19 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("adverse proposal lacks resolving subject-bound contradiction evidence")
         if outcome != "cannot_verify" and not has_accepted_primary:
             value["gaps"].append("decisive proposal requires primary subject evidence, not prerequisite context alone")
+        if outcome != "cannot_verify" and (context := package.get("call_context")):
+            callers = relied_on.callers(
+                context, {record.get("evidence_id"): record for record in package["evidence_references"]},
+                obligation["evidence_ids"], bound=[
+                    str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
+                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"])
+            named = relied_on.only_possible(callers, str(item["rationale"]))
+            if named and outcome == "not_satisfied":
+                value["limitations"].append(relied_on.limitation(named))
+            elif named:
+                value["gaps"].append(relied_on.gap(named))
+            elif outcome != "not_satisfied" and (word := relied_on.of_callers(callers, str(item["rationale"]))):
+                value["gaps"].append(relied_on.unnamed_gap(word))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"

@@ -132,8 +132,10 @@ def outgoing_calls(database: sqlite3.Connection, identities: Collection[str], li
 
 
 def indirect_call(targets: int) -> tuple[int, str]:
-    """``(rank, reason)`` of a call the compiler resolved to several possible targets."""
-    return 1 if targets <= _FEW_TARGETS else 3, f"an indirect call with {targets} possible targets"
+    """``(rank, reason)`` of a call through a base class or a pointer: other functions than the known ones can run."""
+    return 1 if targets <= _FEW_TARGETS else 3, (
+        f"an indirect call with {targets} possible targets" if targets > 1 else
+        "an indirect call; one function is known that it can run, and there can be others")
 
 
 def _strength(edge: dict, exact: bool) -> tuple[int, str | None]:
@@ -144,7 +146,7 @@ def _strength(edge: dict, exact: bool) -> tuple[int, str | None]:
         return rank, _TEXT + text
     callees = [(item.get("result") or {}).get("callee") or {} for item in evidence]
     several = [item.get("candidate_count") or 0 for item in callees if item.get("dispatch") in _INDIRECT]
-    if several and max(several) > 1:
+    if several and (max(several) > 1 or all(item.get("dispatch") != Dispatch.DIRECT.value for item in callees)):
         return indirect_call(max(several))
     if not (exact and edge.get("exact")):
         return 1, "the code graph does not establish this call"
