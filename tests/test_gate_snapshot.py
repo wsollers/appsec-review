@@ -138,9 +138,12 @@ def test_report_load_delegates_to_shared_snapshot_authority_and_remains_gate_onl
 
     monkeypatch.setattr(job, "load_accepted_gate", load)
     report = job.build_job()
+    attempt = snapshot.root / "jobs" / job.JOB_ID / "default" / "attempt_0001"
+    pins = {"job_final_publication_gate": snapshot.handoff.sha256}
+    atomic_json(attempt / "claim.json", {"upstream_handoffs": pins})
     unit = SimpleNamespace(job=SimpleNamespace(
-        run_root=snapshot.root, repository_root=Path(__file__).parents[1],
-        upstream_handoffs={"job_final_publication_gate": snapshot.handoff.sha256},
+        run_root=snapshot.root, attempt_root=attempt, repository_root=Path(__file__).parents[1],
+        upstream_handoffs=pins,
     ))
     result = report.units[0].handler(unit)
     assert calls == [(snapshot.root, snapshot.handoff.sha256)]

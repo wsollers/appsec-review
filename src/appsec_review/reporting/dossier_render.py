@@ -14,7 +14,7 @@ from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, platform_file_sha256
 from .dossiers import dossier_document
 from .dossier_receipts import RECEIPT_SCHEMA, verify_additional_formats
@@ -254,7 +254,7 @@ def render_dossier(run_root: Path, output_dir: Path, dossier: Mapping[str, Any],
         except (OSError, RuntimeError) as exc:
             status = "render_failed"
             gaps.append("dossier_renderer_unavailable: " + type(exc).__name__ + ": "
-                        + (redact_message(str(exc), bound=240) or "No diagnostic supplied."))
+                        + (redact_message_for_people(str(exc), bound=240) or "No diagnostic supplied."))
         finally:
             # Only these two freshly created, run-owned staging directories are disposable.
             shutil.rmtree(inputs)

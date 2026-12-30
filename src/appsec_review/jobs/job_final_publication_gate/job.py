@@ -73,6 +73,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime.job import claimed_upstream_handoffs
 from appsec_review.storage import atomic_json
 
 from . import classify as classifier
@@ -179,7 +180,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         # Chain work is an unconditional bounded stage of the accepted review.
         enabled["attack_chains"] = True
         # A manual producer is admitted only by an exact upstream identity, never mere discovery.
-        upstream = unit.job.upstream_handoffs
+        upstream = claimed_upstream_handoffs(unit.job)
         claimed_review = upstream.get("job_inference_security_review")
         require(
             claimed_review is None

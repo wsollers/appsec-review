@@ -160,6 +160,8 @@ class ResumePlanner:
                 claim = json.loads(claim_path.read_text(encoding="utf-8"))
             except Exception as exc:  # noqa: BLE001
                 return (f"attempt claim.json is unreadable: {type(exc).__name__}",), attempt_id
+            if not isinstance(claim, Mapping):
+                return ("attempt claim.json is unreadable: not a mapping",), attempt_id
 
         expected_job_cfg = job_config_sha256(self.config, job.job_id)
         recorded_job_cfg = claim.get("job_config_sha256")

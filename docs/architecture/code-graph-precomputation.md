@@ -785,6 +785,9 @@ The three declared CodeQL units are `plan.inventory`, `execution.scopes` and
 query profiles become ready immediately; its export waits for **all of that scope's
 normalizations**, so it can include that scope's own normalized CodeQL observations as seeds.
 Other scopes progress independently; there is no whole-plan normalization barrier.
+The run-wide resource budget limits these actions as well. An export reserves 9,728 MB for its container, so under
+the shipped `[review_policy.resources]` memory budget of 16,384 MB one graph export runs at a time, whatever
+`settings.concurrency` says; a budget of 19,456 MB or more admits two.
 An operational export failure, including resource-admission timeout, is a scoped gap and retains
 usable database/SARIF work when global execution safety is inactive. Active fail-stop,
 cancellation and integrity failures still stop publication; optional export never overrides them.

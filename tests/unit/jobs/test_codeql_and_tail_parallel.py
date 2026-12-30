@@ -402,27 +402,28 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
     tpl_dir = REPO_ROOT / "containers" / "report" / "latex" / "template"
     tpl_ident = template_identity(tpl_dir)
 
-    def _run_mode(sub_name: str, *, max_workers: int, latency_base: float) -> tuple[bytes, dict[str, Any], int, float]:
+    def _run_mode(sub_name: str, *, max_workers: int, overlap: int) -> tuple[bytes, dict[str, Any], int]:
         run_root = tmp_path / sub_name / "run-1"
         fx = _build_six_dossier_fixture(run_root, monkeypatch)
         lock = threading.Lock()
         active = 0
         peak = 0
-        first_start: float | None = None
-        last_end: float = 0.0
+        # No render of the first group ends before all of the group have started; the last of them ends first.
+        started = threading.Barrier(overlap)
+        done = [threading.Event() for _ in range(overlap + 1)]
+        done[overlap].set()
 
         def _renderer(r_root: Path, out_dir: Path, model: Any, *, settings: Any, repository_root: Path) -> dict[str, Any]:
-            nonlocal active, peak, first_start, last_end
+            nonlocal active, peak
             pkg_id = str(model["finding"]["finding_package_id"])
             idx = int(pkg_id.rsplit("-", 1)[-1])
             with lock:
-                if first_start is None:
-                    first_start = time.monotonic()
                 active += 1
                 peak = max(peak, active)
             try:
-                if latency_base > 0:
-                    time.sleep(latency_base - idx * 0.005)
+                if idx < overlap:
+                    started.wait(timeout=10)
+                    assert done[idx + 1].wait(timeout=10)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 doc = dossier_document(model)
                 json_p = out_dir / "dossier.json"
@@ -480,7 +481,8 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
             finally:
                 with lock:
                     active -= 1
-                    last_end = time.monotonic()
+                if idx < overlap:
+                    done[idx].set()
 
         cfg = SimpleNamespace(
             job_id=DOSSIER_JOB_ID,
@@ -512,9 +514,7 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
             max_workers=max_workers,
         )
         load_out = job.units[0].handler(SimpleNamespace(job=ctx, unit_id="load.verify_inputs", unit_root=attempt / "load", output=lambda _k: {}))
-        t0 = time.monotonic()
         create_out = job.units[1].handler(SimpleNamespace(job=ctx, unit_id="dossiers.create", unit_root=attempt / "create", output={"load.verify_inputs": load_out}.__getitem__))
-        elapsed = (last_end - first_start) if first_start is not None else (time.monotonic() - t0)
         pub_out = job.units[2].handler(SimpleNamespace(job=ctx, unit_id="acceptance.publish_handoff", unit_root=attempt / "publish", output={"load.verify_inputs": load_out, "dossiers.create": create_out}.__getitem__))
         result = {"failed_units": [], "outputs": {"acceptance.publish_handoff": pub_out}}
         assert not result["failed_units"], result
@@ -522,13 +522,12 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
         manifest_bytes = (run_root / pub_ref["path"]).read_bytes()
         summary = read_bound_json(run_root, pub_ref)
         verify_publication(run_root, summary)
-        return manifest_bytes, summary, peak, elapsed
+        return manifest_bytes, summary, peak
 
-    par_bytes, par_summary, par_peak, par_elapsed = _run_mode("parallel", max_workers=4, latency_base=0.12)
-    ser_bytes, ser_summary, ser_peak, _ser_elapsed = _run_mode("serial", max_workers=1, latency_base=0.0)
+    par_bytes, par_summary, par_peak = _run_mode("parallel", max_workers=4, overlap=4)
+    ser_bytes, ser_summary, ser_peak = _run_mode("serial", max_workers=1, overlap=1)
 
-    assert par_peak >= 3
-    assert par_elapsed < 0.40, f"expected concurrent 2-wave dossier render <0.40s, got {par_elapsed:.3f}s"
+    assert par_peak == 4
     assert ser_peak == 1
     assert par_bytes == ser_bytes
     assert [item["finding"]["finding_package_id"] for item in par_summary["items"]] == [

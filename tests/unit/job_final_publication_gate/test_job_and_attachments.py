@@ -104,6 +104,31 @@ def test_verify_unit_enforces_review_and_optional_producer_upstream_pins(
         gate_job.build_job(repository_root=ROOT).units[0].handler(unit_bad_optional)
 
 
+@pytest.mark.parametrize(("claim", "refusal"), [
+    ("intact", "accepted review differs from the gate attempt's upstream identity"),
+    ('{"upstream_handoffs": {"job_inf', "attempt claim is unreadable"),
+    ("[]", "attempt claim is not a mapping"),
+    (None, "has no attempt claim"),
+], ids=["intact", "torn", "not-a-mapping", "missing"])
+def test_a_wrong_review_pin_never_passes_whatever_happened_to_the_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim: str | None, refusal: str,
+) -> None:
+    fx = gate_fixture(tmp_path)
+    monkeypatch.setattr(
+        gate_job, "load_accepted_review",
+        lambda *_args, **_kw: VerifiedReview(deepcopy(fx.document), fx.audit),
+    )
+    write_claimed_handoffs(fx.job.attempt_root, {"job_inference_security_review": "f" * 64})
+    claim_file = Path(fx.job.attempt_root) / "claim.json"
+    if claim is None:
+        claim_file.unlink()
+    elif claim != "intact":
+        claim_file.write_text(claim, encoding="utf-8")
+
+    with pytest.raises(IntegrityError, match=refusal):
+        gate_job.build_job(repository_root=ROOT).units[0].handler(fx.unit("load.verify_review"))
+
+
 def test_publish_unit_rejects_schema_errors_and_inexact_package_accounting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

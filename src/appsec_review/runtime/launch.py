@@ -185,9 +185,10 @@ def launch(
 
 
 def _write_run_metrics(run_root: Path) -> None:
-    from appsec_review.observability import write_run_metrics
+    from appsec_review.observability import discard_run_metrics, write_run_metrics
 
     try:
         write_run_metrics(run_root)
     except Exception as exc:  # noqa: BLE001
-        LOGGER.warning("run metrics for %s were not written: %s", run_root.name, type(exc).__name__)
+        LOGGER.warning("run metrics for %s were not written: %s%s",
+                       run_root.name, type(exc).__name__, discard_run_metrics(run_root))

@@ -23,8 +23,8 @@ from appsec_review.review.decision_audit.contracts import (
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.review.secret_redaction import (
     assignments_safe_prose_token,
-    redact_code_secrets,
-    redact_prose_secrets,
+    redact_prose_for_people,
+    redact_source_for_people,
 )
 from appsec_review.storage import canonical_json
 from .digest import bullets, code, field, table
@@ -110,7 +110,7 @@ def _redact_code_untruncated(text: str, *, secret_context: bool = False, exact_n
     trail_nl = "\n" * (len(norm) - len(norm.rstrip("\n"))) if exact_newlines and norm.strip("\n") else ""
     cleaned = clean(text, keep_newlines=True, code=True)
     redacted = "\n".join(
-        _REDACTED_MARKER_RE.sub("[redacted]", redact_code_secrets(line, secret_context=secret_context))
+        _REDACTED_MARKER_RE.sub("[redacted]", redact_source_for_people(line, secret_context=secret_context))
         for line in cleaned.split("\n")
     )
     if exact_newlines:
@@ -126,7 +126,7 @@ class _Projection:
 
     def text(self, value: Any, name: str, *, identity: bool = False) -> str:
         raw = clean(value, keep_newlines=True)
-        redacted = raw if identity else redact_prose_secrets(raw, secret_context=self.secret_context)
+        redacted = raw if identity else redact_prose_for_people(raw, secret_context=self.secret_context)
         normalized = _REDACTED_MARKER_RE.sub("[redacted]", redacted)
         text, cut = bound(normalized, self.limits.text_chars)
         if cut:
@@ -149,7 +149,7 @@ class _Projection:
         lead_nl = "\n" * (len(norm) - len(norm.lstrip("\n"))) if exact_newlines and norm else ""
         trail_nl = "\n" * (len(norm) - len(norm.rstrip("\n"))) if exact_newlines and norm.strip("\n") else ""
         redacted = "\n".join(
-            _REDACTED_MARKER_RE.sub("[redacted]", redact_code_secrets(line, secret_context=self.secret_context))
+            _REDACTED_MARKER_RE.sub("[redacted]", redact_source_for_people(line, secret_context=self.secret_context))
             for line in clean(text, keep_newlines=True, code=True).split("\n")
         )
         out, cut = bound_lines(redacted, self.limits.code_lines, self.limits.code_chars)
@@ -170,7 +170,7 @@ class _Projection:
 def _safe_str(value: Any, max_chars: int = 600, *, identity: bool = False, secret_context: bool = False) -> str:
     raw = clean(value, keep_newlines=True)
     if not identity:
-        raw = redact_prose_secrets(raw, secret_context=secret_context)
+        raw = redact_prose_for_people(raw, secret_context=secret_context)
     raw = _REDACTED_MARKER_RE.sub("[redacted]", raw)
     kept, _ = bound(raw, max_chars)
     return kept
@@ -886,7 +886,7 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
             raw_cmd = clean(raw_slim.get("one_line_command"), keep_newlines=False)
             redacted_cmd = _REDACTED_MARKER_RE.sub(
                 "[redacted]",
-                redact_code_secrets(raw_cmd, secret_context=project.secret_context),
+                redact_source_for_people(raw_cmd, secret_context=project.secret_context),
             )
             bounded_cmd, cmd_cut = bound(redacted_cmd, project.limits.text_chars)
             if cmd_cut:

@@ -1,12 +1,11 @@
 """Direct unit-handler tests for src/appsec_review/jobs/job_poc_generation/job.py (zero JobRunner/Docker)."""
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 import hashlib
 from pathlib import Path
 import shutil
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -29,15 +28,6 @@ from appsec_review.jobs.job_poc_generation.writer import WriterOutcome
 from appsec_review.observability import EventLog
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.job import JobContext
-
-
-@dataclass(frozen=True)
-class _PinnedJobContext(JobContext):
-    _pinned_upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
-
-    @property
-    def upstream_handoffs(self) -> Mapping[str, str]:
-        return self._pinned_upstream_handoffs
 from appsec_review.storage import atomic_json, canonical_json
 from tests.fixtures.poc_generation import relay
 from tests.poc_support import FIXTURES, ROOT, FakeExecutor, ast_document, builds, manifest_of, relay_unit
@@ -61,7 +51,13 @@ def _job_context(tmp_path: Path, *, config=None, upstream: dict[str, str] | None
     metadata_root = run_root / "metadata"
     attempt_root.mkdir(parents=True, exist_ok=True)
     metadata_root.mkdir(parents=True, exist_ok=True)
-    return _PinnedJobContext(
+    atomic_json(attempt_root / "claim.json", {
+        "upstream_handoffs": upstream if upstream is not None else {
+            "job_inference_security_review": "a" * 64,
+            "job_language_build": "b" * 64,
+        }
+    })
+    return JobContext(
         run_id="run-1",
         attempt_id="att-1",
         trigger="unit-test",
@@ -77,14 +73,6 @@ def _job_context(tmp_path: Path, *, config=None, upstream: dict[str, str] | None
         evidence_target_snapshot="snap-1",
         source_fingerprint="fp-1",
         input_manifest_sha256="scope-1",
-        _pinned_upstream_handoffs=MappingProxyType(
-            upstream
-            if upstream is not None
-            else {
-                "job_inference_security_review": "a" * 64,
-                "job_language_build": "b" * 64,
-            }
-        ),
     )
 
 

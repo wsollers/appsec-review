@@ -480,12 +480,15 @@ def test_bounded_worker_cap_and_earliest_topological_failure_selection(tmp_path:
         unseal_tree(tmp_path)
 
 
+@pytest.mark.parametrize("entry", ["graph", "launch"])
 @pytest.mark.parametrize("removable", [True, False], ids=["removed", "still-there"])
 def test_failed_metrics_write_drops_the_summary_of_an_earlier_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removable: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removable: bool,
+    entry: str,
 ) -> None:
     from appsec_review.reporting.telemetry.inputs import SUMMARY_PATH, load_inputs
-    from appsec_review.runtime import graph
+    from appsec_review import observability
+    from appsec_review.runtime import graph, launch
 
     cfg = load_config(_write_test_config(tmp_path, ("job_a",)))
     runner = GraphRunner(cfg, (Job("job_a", "a", lambda _ctx: {"ok_count": 1}, target_access=TargetAccess.NONE),))
@@ -502,10 +505,13 @@ def test_failed_metrics_write_drops_the_summary_of_an_earlier_execution(
             raise PermissionError(13, "The file is in use by another process")
         return unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(graph, "write_run_metrics", full_disk)
+    monkeypatch.setattr(graph if entry == "graph" else observability, "write_run_metrics", full_disk)
     if not removable:
         monkeypatch.setattr(Path, "unlink", held_open)
-    runner._finish(run_root)
+    if entry == "graph":
+        runner._finish(run_root)
+    else:
+        launch._write_run_metrics(run_root)
     inputs = load_inputs(run_root)
     warning, = [record.getMessage() for record in caplog.records if "were not written" in record.getMessage()]
     assert ("is still there" in warning) is not removable

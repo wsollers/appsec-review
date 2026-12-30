@@ -46,7 +46,8 @@ from appsec_review.jobs.job_review_prioritization.languages import SPECS, resolv
 from appsec_review.jobs.job_review_prioritization.scoring import FILE_FEATURES, FUNCTION_FEATURES, rank as rank_items
 from appsec_review.review.secret_redaction import (
     redact_code_secrets,
-    redact_prose_secrets,
+    redact_prose_for_people,
+    redact_prose_for_request,
     redact_source_line,
     redact_source_text,
 )
@@ -165,7 +166,7 @@ def test_secret_redaction_preserves_exact_line_counts_and_trailing_newlines(endi
     clean_text = sep.join(["def f(x):", "    return x + 1"]) + ending
     secret_text = sep.join([f'API_KEY = "{stripe_key}"', "def f(x):", "    return x + 1"]) + ending
 
-    for fn in (redact_code_secrets, redact_source_line, redact_prose_secrets):
+    for fn in (redact_code_secrets, redact_source_line, redact_prose_for_request, redact_prose_for_people):
         out_clean = fn(clean_text)
         assert out_clean == clean_text
         assert len(out_clean.splitlines()) == len(clean_text.splitlines())
