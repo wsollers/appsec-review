@@ -9,6 +9,8 @@ _FAMILY_PREFIXES = (("gemini", "google"), ("claude", "anthropic"), ("gpt", "open
                     ("grok", "xai"))
 
 ONE_VERIFIER = "one verifier checked this claim"
+UNCHECKED = "confirmed_without_machine_check"      # the joint result, and the label of the finding package
+UNCHECKED_WORDS = "confirmed by all verifiers, machine check missing"
 RESULT_WORDS = {"confirm": "confirms", "reject": "rejects", "undecided": "cannot tell", "missing": "no answer"}
 
 
@@ -78,6 +80,25 @@ def stand_ins_for(slots: Iterable[VerifierSlot], name: str, candidates: Collecti
             return own
         taken += own
     raise ValueError(f"not a configured verifier: {name}")
+
+
+def machine_check_missing(panel: Mapping[str, Any] | None) -> bool:
+    """Whether every verifier confirmed the claim and no machine check could judge its missing bound."""
+    return panel is not None and panel["outcome"] == UNCHECKED
+
+
+def unchecked_count(backlog: Collection[Mapping[str, Any]]) -> str | None:
+    """How many backlog findings every verifier confirmed without a machine check; ``None`` without any."""
+    count = sum(item.get("label") == UNCHECKED for item in backlog)
+    return (f"{count} of {len(backlog)} backlog findings: {UNCHECKED_WORDS}. They need a human decision before "
+            "shipping." if count else None)
+
+
+def package_label(state: str, panel: Mapping[str, Any] | None) -> str:
+    """The label of a finding package; ``panel`` is the verifier record of its adjudication, if it has one."""
+    if state == "confirmed":
+        return "confirmed"
+    return UNCHECKED if machine_check_missing(panel) else "not_independently_confirmed"
 
 
 def finding_words(independence: Mapping[str, Any]) -> str:

@@ -1049,11 +1049,16 @@ def test_cross_team_assignment_stealing_preserves_role_turn_order_and_never_dupl
 
         claimed_leases: list[Any] = []
         claim_lock = threading.Lock()
+        first_claims = threading.Barrier(8, timeout=20)     # one team must not finish all batches before the others start
 
         def _steal_loop(worker_idx: int) -> None:
             cand_team = teams[worker_idx % len(teams)]
+            waited = False
             while True:
                 lease_b = store.claim_next_runnable_assignment(cand_team, allow_cross_team=True)
+                if not waited:
+                    waited = True
+                    first_claims.wait()
                 if lease_b is None:
                     return
                 assert lease_b.role is Role.CLUB_BLUE_CHALLENGER

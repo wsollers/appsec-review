@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import groupby
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, parse_vetting, severity_level
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
@@ -34,6 +34,7 @@ from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import read_document
 
+from .independent_club import ids_beside_lanes, statement_text
 from .issue_scores import BASES, INVALID, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
@@ -294,7 +295,7 @@ class IssueRecord:
     marks: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
-    proposals: tuple[Mapping[str, str], ...] = ()
+    proposals: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def label(self) -> str:
@@ -428,6 +429,40 @@ class IssueGateWriter:
         return record
 
 
+class LaneClaim(NamedTuple):
+    statement: str
+    lanes: tuple[str, ...]
+
+
+def lane_claims(attempt_root: Path, claims: Mapping[str, Any]) -> dict[str, LaneClaim]:
+    """The claims of the review lanes by their id. ``claims`` are the ledger's, which has none that the gate set aside.
+
+    Those come from the gate's rows. If several packages propose one, the first of the lead lane has its words.
+    """
+    first: dict[str, tuple[int, str, str]] = {}
+    lanes: dict[str, set[str]] = {}
+    for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES):
+        if not record.is_lead and record.issue_id not in claims:
+            order = SAST_LANES.index(record.lane), record.package_id, record.statement
+            first[record.issue_id] = min(order, first.get(record.issue_id, order))
+            lanes.setdefault(record.issue_id, set()).add(record.lane)
+    found = {claim_id: LaneClaim(order[-1], tuple(sorted(lanes[claim_id]))) for claim_id, order in first.items()}
+    for claim_id, view in claims.items():
+        found[claim_id] = LaneClaim(view.claim.statement, tuple(sorted(
+            {lane.value for lane in view.origin_lanes or (view.claim.lane,)})))
+    return found
+
+
+def _rows_beside_lanes(attempt_root: Path, claims: Mapping[str, Any] | None) -> Iterator[tuple[IssueRecord, bytes]]:
+    """Every row, the club's with the id that its statement has next to the lanes' claims."""
+    own_id = ids_beside_lanes({claim_id: item.statement for claim_id, item in lane_claims(attempt_root, claims or {}).items()})
+    for record, line in _written_rows(_rows_root(attempt_root)):
+        if record.lane not in SAST_LANES and (issue_id := own_id(record.issue_id, record.statement)) != record.issue_id:
+            record = replace(record, issue_id=issue_id)
+            line = canonical_json(record.view())
+        yield record, line
+
+
 def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
     """The one record of an issue. It goes on if any proposal of it does; a claim goes before a lead it names."""
     def order(record: IssueRecord) -> tuple[Any, ...]:
@@ -438,6 +473,7 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
                 record.package_id)
     named = {lead for item in group for lead in item.leads} | {item.issue_id for item in group if item.is_lead}
     best = min(group, key=order)
+    words = statement_text(best.statement)
     if best.outcome is Outcome.BELOW_SEVERITY:
         # The worst rating is shown, but a usually critical type may be on another one.
         usual = next((item.rating.critical_type for item in (best, *group) if item.rating.critical_type), None)
@@ -445,7 +481,10 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
     return replace(
         best, issue_id=issue_id, tools=tuple(sorted({tool for item in group for tool in item.tools})),
         leads=tuple(sorted(named - {issue_id})), proposals=tuple(
-            {"lane": item.lane, "package_id": item.package_id, "outcome": item.outcome.value} for item in group))
+            {"lane": item.lane, "package_id": item.package_id, "outcome": item.outcome.value,
+             # Lanes give one id to different statements about a place. The issue has the words and rating of only one.
+             **({} if item.is_lead or statement_text(item.statement) == words else
+                {"statement": item.statement, "rating": item.rating.view()})} for item in group))
 
 
 class _Counts:
@@ -536,14 +575,16 @@ def record_reachability_limits(attempt_root: Path, limits: Iterable[str]) -> Non
 
 
 def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings, vetted: Iterable[str] = (),
-                  weakness_titles: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+                  weakness_titles: Mapping[str, str] | None = None,
+                  claims: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """Write ``records.jsonl`` (one row per issue, sorted by its id) and ``summary.json``; returns the summary.
 
     A lead without a package has a row only if it was set aside: the claims of the others have their own. If a
     claim names such a lead, both are one issue with the claim's id. ``lead_scoring`` counts all of these leads.
     ``vetted`` are the findings that vetting supported or confirmed; those without a row are in
     ``vetted_without_record``. None, and no files, if the gate didn't run in this attempt. ``weakness_titles`` are
-    the names of the CWE catalog; the summary keeps those that the issues use.
+    the names of the CWE catalog; the summary keeps those that the issues use. ``claims`` are the ledger's: a club
+    statement that has the id of one and says something else is an issue of its own (:func:`ids_beside_lanes`).
     """
     rows = _rows_root(attempt_root)
     without_record = set(vetted)
@@ -562,7 +603,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
         connection.execute("CREATE TABLE named (lead_id TEXT, claim_id TEXT, PRIMARY KEY (lead_id, claim_id)) "
                            "WITHOUT ROWID")
         connection.execute("BEGIN")
-        for row, (record, line) in enumerate(_written_rows(rows)):
+        for row, (record, line) in enumerate(_rows_beside_lanes(attempt_root, claims)):
             connection.execute("INSERT INTO issue VALUES (?, ?, ?, ?, ?, ?)", (
                 record.issue_id, record.lane, record.package_id, record.issue_id if record.is_lead else "", row, line))
             connection.executemany("INSERT OR IGNORE INTO named VALUES (?, ?)", (
@@ -645,28 +686,28 @@ def _written_rows(rows: Path, lanes: Iterable[str] = LANES) -> Iterator[tuple[Is
                     yield record, line
 
 
-def gate_decisions(attempt_root: Path) -> dict[str, bool]:
+def gate_decisions(attempt_root: Path, claims: Mapping[str, Any] | None = None) -> dict[str, bool]:
     """Whether each issue goes on, read while the records aren't merged yet.
 
     An issue goes on when one of its proposals passed. One that isn't in the result has no record in this attempt.
+    ``claims`` are the ledger's, as in :func:`merge_records`.
     """
-    rows = _rows_root(attempt_root)
-    if not rows.is_dir():
+    if not _rows_root(attempt_root).is_dir():
         raise IntegrityError(f"the issue gate has no records in {Path(attempt_root).name}: nothing says which issues go on")
     decisions: dict[str, bool] = {}
-    for record, _line in _written_rows(rows):
+    for record, _line in _rows_beside_lanes(attempt_root, claims):
         if not record.is_lead:
             decisions[record.issue_id] = decisions.get(record.issue_id, False) or record.goes_on
     return decisions
 
 
-def claim_causes(attempt_root: Path) -> dict[str, str | None]:
-    """Why each claim of both lanes has no rating, None for a rated one, read once the lanes are done.
+def claim_ratings(attempt_root: Path) -> dict[tuple[str, str, str], Rating]:
+    """The rating of each claim of both lanes, or why it has none, by lane, package and id, once the lanes are done.
 
     A claim counts once for each package that proposed it, as when it was rated. The club may still be writing its rows,
     so they aren't read.
     """
-    return {f"{record.lane}:{record.package_id}:{record.issue_id}": record.rating.missing_because
+    return {(record.lane, record.package_id, record.issue_id): record.rating
             for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES) if not record.is_lead}
 
 
@@ -836,7 +877,8 @@ class _Stream:
             yield issue(claim_id, "sast", claim["state"], claim, ratings.get(claim_id), findings.get(claim_id), None)
         if "report.json" not in self.club:
             return
-        claims = {str(item["claim"]["claim_id"]): item["claim"]
+        # The club's own document. The report may have given a statement another claim id, never another proposition id.
+        claims = {str((item.get("proposition") or {}).get("proposition_id") or item["claim"]["claim_id"]): item["claim"]
                   for item in self._club_document("preverified-propositions.json") if item.get("claim")}
         promoted = {str(item["claim_id"]): item for item in self._club_document("promoted/promoted-downstream.json")}
         for proposition in self._propositions():
@@ -844,7 +886,8 @@ class _Stream:
             item = promoted.get(claim_id)
             finding = FindingRef(item["finding_package_id"], item["finding_package"]["path"],
                                  item["finding_package"]["sha256"]) if item else None
-            yield issue(claim_id, "club", proposition["state"], claims.get(claim_id, proposition),
+            claim = claims.get(str(proposition.get("proposition_id"))) or claims.get(claim_id)
+            yield issue(claim_id, "club", proposition["state"], {**claim, "claim_id": claim_id} if claim else proposition,
                         (self._club_rating(finding) if finding else None) or ratings.get(claim_id), finding,
                         item or proposition)
 

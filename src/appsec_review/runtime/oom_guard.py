@@ -73,6 +73,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "GraphLookupBuildError",
     "LeadCheckOutageError",
     "ReachabilityMissingError",
+    "ScoringLimitError",
     "UnusableAnswersError",
     "VettingNotConfiguredError",
     "OwaspAssessmentError",

@@ -97,6 +97,11 @@ _LOG_QUESTIONS = (
     "Does the function write credentials, tokens or payload bytes that the data's protection level "
     "forbids?",
 )
+_SILENT_LOG = (
+    "A log macro that writes nothing in a build logs nothing there. If no log line of the function writes anything in any "
+    "reviewed build, the answer is not_applicable and not satisfied, whatever its arguments are. If a line does write in one "
+    "of the builds, judge the lines that do: the question applies.",
+)
 _LOGGED_DATA_PREREQUISITES = (
     "Resolve every value that each log line writes, including what a logged object or context holds. Its name, type and "
     "source are enough where they show what kind of data it is.",
@@ -121,7 +126,7 @@ _LOGGED_DATA_LIMITS = (
     "The name or identifier of a user's account, an e-mail or network address is personal data. Written in clear without a "
     "shown rule that forbids or allows it, it is no failure of this control and leaves it open: name the value and its line in "
     "the rationale and answer cannot_verify, unless another value makes the control fail.",
-    "In a build where a log macro writes nothing, its line logs nothing.",
+    *_SILENT_LOG,
 )
 _ERROR_PREREQUISITES = (
     "Resolve each error exit of the function: what is returned, what is released, what state is left.",
@@ -518,6 +523,7 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         not_satisfied=("Cited source shows a bare message written with no metadata and a facility that adds "
                        "none.",
                        "Both the write and the facility are cited."),
+        static_limits=_SILENT_LOG,
     ),
     _procedure(
         "V16.2.5",
@@ -604,6 +610,7 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         not_satisfied=("Cited source traces unencoded client text, or client text as the format, into the named "
                        "write.",
                        "The provenance and the write are both cited."),
+        static_limits=_SILENT_LOG,
     ),
     _procedure(
         "V16.5.1",

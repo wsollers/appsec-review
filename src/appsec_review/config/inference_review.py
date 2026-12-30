@@ -405,7 +405,7 @@ class VerificationSettings:
     ``ship_blocking_pending_distinct_verification``. Confirmation itself (R5/R6) never depends on it.
 
     ``independent_verifiers``: the model profiles that each check every claim on their own; only when all of
-    them confirm the same fault is it confirmed (``independent-verifiers/1``). Empty (the default) means the one
+    them confirm the same fault is it confirmed (``independent-verifiers/2``). Empty (the default) means the one
     profile of the ``independent_verifier`` role.
     """
 
@@ -726,7 +726,8 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     if not settings.scoring.assume_real:
         document["scoring"].pop("assume_real", None)
     if "first_check" in document:
-        del document["first_check"]["max_unusable_share"]       # it stops the job, and changes no result
+        for name in ("max_unusable_share", "max_questions"):    # they stop the job, and change no result
+            del document["first_check"][name]
         for name in ("admit_not_real", "outage_fallback_model"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]

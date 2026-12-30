@@ -123,7 +123,7 @@ def configuration(tmp_path, *, engineering=()):
     return config
 
 
-def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0, two_verifiers=False):
+def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0, two_verifiers=False, machine_check=None):
     config = configuration(tmp_path, engineering=engineering)
     registry = builtin_registry()
     runner = JobRunner(config)
@@ -356,7 +356,8 @@ def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0, tw
         publish=publish,
         coverage_gaps=coverage_gaps,
     )
-    result.review = publish_review(result, long_lists=long_lists, two_verifiers=two_verifiers)
+    result.review = publish_review(result, long_lists=long_lists, two_verifiers=two_verifiers,
+                                   machine_check=machine_check)
     return result
 
 
@@ -398,11 +399,12 @@ def _second_verifier(writer, write, claim, first_cell, relations):
     return rows
 
 
-def publish_review(case, *, long_lists=0, two_verifiers=False):
+def publish_review(case, *, long_lists=0, two_verifiers=False, machine_check=None):
     """Bind this pre-audit producer's capabilities, not new outputs added to the real publisher.
 
     ``long_lists`` adds that many direct relations, analyst-assessed relations and gaps to the one claim.
     ``two_verifiers`` has two verifiers confirm that claim and disagree on a second one.
+    ``machine_check`` is why no machine check backs the missing bound they cite.
     """
     root = case.root
     directory = root / "data/inputs/contract-review"
@@ -507,6 +509,8 @@ def publish_review(case, *, long_lists=0, two_verifiers=False):
             cells[Role.INDEPENDENT_VERIFIER],
             excerpt["sha256"],
         )
+        if machine_check is not None and predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD:
+            relation = replace(relation, admissibility=Admissibility.ANALYST_ASSESSED, reason=machine_check)
         writer.add_relation(relation)
         relations.append(relation)
     pair_rows = {} if not two_verifiers else _second_verifier(

@@ -13,7 +13,8 @@ from typing import Any
 
 from . import failure_check
 from .assessment import (
-    CONTROL_UNRESOLVED, NOT_SELECTED_FOR_REVIEW, REVIEW_NOT_DISPATCHED, TURN_SCHEMA, _merge_status, run_batch,
+    CONTROL_UNRESOLVED, NOT_SELECTED_FOR_REVIEW, REVIEW_NOT_DISPATCHED, SOME_NOT_APPLICABLE, SOME_WITHOUT_FAILURE,
+    TURN_SCHEMA, _merge_status, run_batch,
 )
 from .batching import _slice_package_obligations
 from .standards import digest
@@ -130,7 +131,8 @@ def _row_only_gaps(row: Mapping[str, Any]) -> set[str]:
     decided = {gap for item in row.get("obligations", ())
                for gap in (*item.get("gaps", ()), *(item.get("independent_assessment") or {}).get("gaps", ()))}
     return {gap for gap in row.get("gaps", ()) if gap not in decided
-            and gap not in {CONTROL_UNRESOLVED, REVIEW_NOT_DISPATCHED} and NOT_SELECTED_FOR_REVIEW not in gap}
+            and gap not in {CONTROL_UNRESOLVED, REVIEW_NOT_DISPATCHED}
+            and not any(text in gap for text in (NOT_SELECTED_FOR_REVIEW, SOME_NOT_APPLICABLE, SOME_WITHOUT_FAILURE))}
 
 
 def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],

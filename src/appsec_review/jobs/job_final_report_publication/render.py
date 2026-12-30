@@ -101,7 +101,7 @@ def _judge(verdict: Mapping[str, Any] | None, independence: Mapping[str, Any]) -
 
 def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *, unconfirmed: bool = False) -> list[str]:
     block, independence = item["ship_block"], item["independence"]
-    heading = "unconfirmed " if unconfirmed else ""
+    heading = "unconfirmed " if unconfirmed and item["label"] != verifier_models.UNCHECKED else ""
     lines = [f"### {index}. {code(item['title'])}", "",
              f"- {heading}finding package {code(item['finding_package_id'])}, claim {code(item['claim_id'])}, "
              f"lane {code(item['lane'])}, state {code(item['state'])} ({code(item['label'])})",
@@ -141,11 +141,13 @@ def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *
 
 
 def _section(title: str, items: Iterable[Mapping[str, Any]], settings: Mapping[str, int], empty: str,
-             *, unconfirmed: bool = False) -> list[str]:
+             *, unconfirmed: bool = False, note: str | None = None) -> list[str]:
     items = list(items)
     lines = [f"## {title}", ""]
     if not items:
         return lines + [empty, ""]
+    if note:
+        lines += [note, ""]
     for index, item in enumerate(items, 1):
         lines.extend(_finding(index, item, settings, unconfirmed=unconfirmed))
     return lines
@@ -653,6 +655,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     if radar.get("schema") == "appsec-review/security-radar-tracker/1":
         lines += ["> Legacy radar /1 estimates are retained as recorded, not certified exposure or inspection measurements.", ""]
     lines += _effectiveness_funnel_lines(funnel)
+    unchecked = verifier_models.unchecked_count(report["verification_backlog"])
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "
               f"medium {sev['medium']}, low {sev['low']}, unrated {sev['unrated']}; "
@@ -665,7 +668,9 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               f"- claims reviewed: {accounting['claims_total']} "
               f"({_counts({k: v for k, v in accounting['claims_by_state'].items() if v})})",
               f"- finding packages: {counts['total']} = {counts['publishable']} publishable (confirmed) + "
-              f"{counts['verification_backlog']} verification backlog (unconfirmed) + {counts['withheld']} withheld",
+              f"{counts['verification_backlog']} verification backlog ({'not confirmed' if unchecked else 'unconfirmed'}) + "
+              f"{counts['withheld']} withheld",
+              *([f"  - {unchecked}"] if unchecked else []),
               *([f"- before vetting: {plain(before)}"] if (before := summary_line(report)) else []),
               f"- ship-block status counts under {code(block['policy'])}: {_counts(block['by_status'])}",
               f"  - lead lane: {_counts(block['by_lane']['lead'])}",
@@ -742,8 +747,9 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += [f"- {code(name)}: {code(record['disposition'])}; outcomes {record['item_count']}, "
               f"omitted {record['omitted_count']}, gaps {record['gap_count']}"
               for name, record in sorted(report["capabilities"].items())] + [""]
-    lines += _section("Verification backlog (unconfirmed)", report["verification_backlog"], settings,
-                      "The verification backlog is empty.", unconfirmed=True)
+    lines += _section("Verification backlog" if unchecked else "Verification backlog (unconfirmed)",
+                      report["verification_backlog"], settings, "The verification backlog is empty.",
+                      unconfirmed=True, note=unchecked)
     lines += _verifier_lines(report.get("verifier_results"))
     lines += ["## Withheld packages", ""]
     if not report["withheld"]:

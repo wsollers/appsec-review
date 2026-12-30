@@ -92,7 +92,9 @@ password or key that lies open (`SECRET_TYPES`, or a finding of a secret scanner
 score is needed and every issue goes on.
 
 If too many issues of a review have no usable answer,
-[the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
+[the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all. If it
+goes on, the gap `claim_scoring_unrated` (for the club `club_claim_scoring_unrated`) says how many claims of a lane or of the
+club have no rating, and why.
 If the call budget ends before every claim has a score, the review isn't complete: the job ends `COMPLETED_WITH_GAPS`, and
 the gap `claim_scoring_unfinished` (for the club's claims `club_claim_scoring_unfinished`) says how many claims are open.
 The club rates its claims in its own job with a second budget of the same size, so with the club the limit is up to
@@ -140,6 +142,16 @@ store, `job_tree_sitter_ast` for the parser's output. In a configuration without
 `[vetting] allow_missing_reachability = true` lets the review go on. It then vets every C++ issue that is severe enough,
 and says why in `reachability_limits` of its summary, as a named gap, in the metrics, and in the telemetry report above
 the numbers.
+
+A program store can also be usable and still not decide every C++ issue. The review goes on then, and
+`reachability_limits` names the store in the same places:
+
+- **It is incomplete:** calls can be missing in it, for example because a query result had rows that couldn't be joined. An
+  issue that nothing leads to is held as `missing_fact` with `other_recorded_gap`, and not as `no_route_found`. With
+  `not_reachable_is_proof = true`, it goes on as `unknown`.
+- **It knows no function that gets untrusted input:** no issue in this program can be `reachable`. That is right for a program
+  that only reads its command line, for example. Otherwise declare its entry points
+  ([that job](../operations/job_program_reachability.md) says how).
 
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
 will apply, the program stores that will be used, and whether the review will stop. They do so whenever
@@ -256,6 +268,15 @@ evidence and the readers of its own, and one of them never decides about another
 - The leads tracker shows each statement with its own verdict and links the others. Every count of propositions counts
   statements. Next to it is the number of places, so that several statements about one place don't look like more faults
   (`verifier_handoff_places` in the club's accounting, `places_*` in the `counts` of the club verification report).
+- A lane can have a claim about such a place too. It is the same issue only if it says the same, apart from spacing. Then the
+  club's statement has the lane's claim ID, both proposals are in one record, and the lane's verdict is the one that counts.
+  Any other club statement is an issue of its own: with its own rating, verdict, finding and claim ID, whatever became of the
+  lane's claim. The lane's claim keeps its ID. `same_place_lane_claims` of the statement names it, in the report, in the
+  promoted finding and in the leads tracker. `places_shared_with_lanes` counts those places. They aren't further ones.
+- The club doesn't see the lanes, so the review job gives those IDs after the verifiers have answered. No question depends on
+  them. In `verifier_handoffs` and `preverified-propositions.json` a statement keeps the ID that the club gave it, and the
+  `proposition_id` is the same everywhere. A review that finished before this rule is read as it was: there a statement with
+  the claim ID of a lane's claim wasn't promoted. A new attempt of the review job promotes it and uses its paid answers again.
 
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
@@ -323,7 +344,9 @@ When the review is published, `merge_records` joins these rows into the output `
   the review has a named gap.
 
 An issue that several packages or lanes proposed goes on if one of its proposals does. The one row then has the
-best outcome, and `proposals` lists all of them. If a claim names a lead that was set aside, both are one issue
+best outcome, and `proposals` lists all of them. Two lanes can give the same claim id to different statements about one place.
+A proposal that says something else than the row then also has its own `statement` and `rating`, so a version that was held
+stays readable beside the one that went on. If a claim names a lead that was set aside, both are one issue
 with the claim's id.
 
 ## How it is counted

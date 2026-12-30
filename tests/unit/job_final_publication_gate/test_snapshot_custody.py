@@ -19,6 +19,7 @@ from appsec_review.reporting.executive_report import render_executive_html, with
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages, verify_package_manifest
 from appsec_review.review.scope import accept_manifest
+from appsec_review.review.ship_block import CONFIRMED_WITHOUT_MACHINE_CHECK
 from appsec_review.review.verifier_models import ONE_VERIFIER
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import atomic_json
@@ -185,6 +186,39 @@ def test_two_confirmations_pass_the_gate_and_a_split_is_reported_apart(gate_case
     assert "gemini-4-neon: rejects - Synthetic contradicted reason. \\[src/parse.c:1-3\\]" in rest
     html = render_executive_html(shown, ())
     assert verifier_results_view.TITLE in html and "Verifiers disagree" in html
+
+
+@pytest.mark.parametrize("gate_case", [{"two_verifiers": True, "machine_check": "machine_check:not_analysed"}],
+                         indirect=True, ids=["unchecked"])
+def test_a_joint_confirmation_without_a_machine_check_is_reported_as_that(gate_case):
+    f = gate_case
+    gate = _publish(f)
+    row, = gate["packages"]
+    assert (row["state"], row["label"], row["bucket"]) == (
+        "supported", "confirmed_without_machine_check", "verification_backlog")
+    assert row["missing_predicates"] == ["missing_or_ineffective_guard"]
+    assert row["ship_block"]["status"] != "ship_blocking"
+    assert CONFIRMED_WITHOUT_MACHINE_CHECK in row["ship_block"]["reasons"]
+    assert "claim_not_confirmed" not in row["ship_block"]["reasons"]
+
+    published = f.outputs["acceptance.publish_handoff"]["artifact"]
+    report = build_report(gate, gate_handoff=published, gate_document=published)
+    assert f.schemas.errors(report_schema_name(report), report) == []
+    assert report["findings"] == [] and sum("not machine-proven" in notice for notice in report["notices"]) == 1
+    results = verifier_results_view.certified(f.root, gate)
+    assert results["counts"]["review"] == {"confirmed_without_machine_check": 1, "verifiers_disagree": 1}
+    shown = with_attached_records(report, verifier_results=results)
+    markdown, html = render_markdown(shown, evidence_ids=8, gap_ids=8), render_executive_html(shown, ())
+    count = ("1 of 1 backlog findings: confirmed by all verifiers, machine check missing. They need a human decision "
+             "before shipping.")
+    assert "not machine-proven" in markdown and "Confirmed by all verifiers, machine check missing" in html
+    assert count in markdown and count in html
+    # No sentence calls the finding unconfirmed or its verifiers absent.
+    for text in (markdown, html):
+        for wrong in ("(unconfirmed)", "unconfirmed finding package", "Supported but not independently confirmed",
+                      "unconfirmed verification backlog", "Verifier independence: no", "No independent decision recorded",
+                      "for unconfirmed claims"):
+            assert wrong not in text, wrong
 
 
 def test_a_review_with_one_verifier_says_so_and_has_no_split_section(gate_case):

@@ -31,10 +31,14 @@ def answer(request, *, served=None, outcome="not_satisfied"):
 @pytest.fixture
 def case(accepted, settings):
     boundary = accepted({"app.py": SOURCE})
+    return four_questions(boundary, boundary.files, settings)
+
+
+def four_questions(boundary, files, settings):
     from appsec_review.owasp_workbench.evidence import component_evidence
     from tests.unit.job_owasp_control_assessment.test_subject_acceptance import PROCEDURES, instantiate, package_for
 
-    items, _ = component_evidence(boundary.resolver, "api", boundary.files, settings)
+    items, _ = component_evidence(boundary.resolver, "api", files, settings)
     package = assessment_package(items[0])
     rule = PROCEDURES[0]
     row = {"row_id": "row", "control_identity": f"{rule.family}:{rule.version}:{rule.control}", "component_id": "api", "run_id": "unit-run",

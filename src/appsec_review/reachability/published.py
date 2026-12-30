@@ -25,7 +25,7 @@ from typing import Any
 
 from appsec_review.reachability.export import OPTIONAL
 from appsec_review.reachability.identity import difference, manifest_name
-from appsec_review.reachability.store import Program, StoreError, publish
+from appsec_review.reachability.store import Program, StoreError, publish, settled_state
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
 
@@ -38,18 +38,22 @@ NO_CODEQL_RESULT = "reachability: the run has no CodeQL result, so no C++ databa
 #: ``cpp_databases`` can't name this one: only the target's files say that a C++ database is missing.
 NO_CPP_DATABASE = "reachability: the run's CodeQL result has no C++ database for the target's C and C++ files"
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
+#: The files that this process has hashed, with the state that they had and their hash. A review asks for its stores several times.
+_HASHED: dict[Path, tuple[tuple[int, ...], str]] = {}
 
 
 @dataclass(frozen=True, slots=True)
 class PublishedStores:
-    """The stores of a run's C++ databases, in a fixed order, and what is missing."""
+    """The stores of a run's C++ databases, in a fixed order, and what is missing. ``warnings`` name the stores that can be used
+    but can't decide everything."""
 
     paths: tuple[Path, ...] = ()
     rows: tuple[Mapping[str, Any], ...] = ()
     gaps: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
 
     def identity(self) -> dict[str, Any]:
-        """What an answer depends on: the content of every store, and the databases without one."""
+        """What an answer depends on: the content of every store, which also decides the warnings, and the databases without one."""
         return {"stores": [dict(row) for row in self.rows], "gaps": list(self.gaps)}
 
 
@@ -116,6 +120,7 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
     rows: list[dict[str, Any]] = []
     for path in map(Path, stores):
         with Program(path) as program:
+            checked = file_sha256(path)
             program.verify()
             origin, build, content = program.meta["origin"], program.build, program.sha256
         if origin != database_identity:
@@ -128,7 +133,12 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
             partial = folder / f".{name}.partial"
             shutil.copyfile(path, partial)
             publish(partial, folder / name)
-        rows.append({"build": build, "file": name, "sha256": file_sha256(folder / name), "program_sha256": content})
+            # Whoever finds this hash again doesn't verify the content, so it has to be the hash of what was verified.
+            if file_sha256(folder / name) != checked:
+                raise StoreError(f"{path} was changed while it was published")
+        else:
+            checked = file_sha256(folder / name)
+        rows.append({"build": build, "file": name, "sha256": checked, "program_sha256": content})
     if not rows:
         raise StoreError("no store to publish")
     document = {"schema": SCHEMA, "database_identity": database_identity,
@@ -145,7 +155,7 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
     named = named_stores(run_root)
     paths: list[Path] = []
     rows: list[dict[str, Any]] = []
-    gaps = list(missing)
+    gaps, warnings = list(missing), []
     builds: dict[str, str] = {}
     for identity, scope in databases.items():
         folder = Path(metadata_root) / FOLDER / identity
@@ -155,6 +165,7 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
             source = _manifest(folder / MANIFEST, identity) if named is None else named[identity]
             found = _files(folder, identity, source["stores"])
             unusable = _unusable([path for path, _row in found], (source.get("producer") or {}).get("missing") or ())
+            limited = {} if unusable else {path: _shortcomings(path) for path, _row in found}
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             reason = "no program store" if isinstance(exc, FileNotFoundError) else f"no usable program store ({exc})"
             gaps.append(f"reachability: {reason} for the C++ database {identity[:12]} of {scope}")
@@ -169,7 +180,9 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
                 continue
             paths.append(path)
             rows.append({"database_identity": identity, **row})
-    return PublishedStores(tuple(paths), tuple(rows), tuple(gaps))
+            warnings += [f"reachability: the program store {row['build']} of the C++ database {identity[:12]} of {scope} {text}"
+                         for text in limited.get(path, ())]
+    return PublishedStores(tuple(paths), tuple(rows), tuple(gaps), tuple(warnings))
 
 
 def named_stores(run_root: Path) -> dict[str, dict[str, Any]] | None:
@@ -237,6 +250,17 @@ def _unusable(paths: Iterable[Path], missing: Iterable[str]) -> dict[str, str]:
     return found
 
 
+def _shortcomings(path: Path) -> list[str]:
+    """What a store can't decide although each of its queries has a usable result."""
+    found = []
+    with Program(path) as program:
+        if not program.meta["complete"]:
+            found.append("is incomplete: calls can be missing in it, so it can't show that nothing leads to a function")
+        if program.store.execute("SELECT 1 FROM roots WHERE kind='untrusted_input' LIMIT 1").fetchone() is None:
+            found.append("knows no function that gets untrusted input, so it can't show that a finding is reachable")
+    return found
+
+
 def _manifest(path: Path, identity: str) -> dict[str, Any]:
     document = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or (document.get("schema"), document.get("database_identity")) != (SCHEMA, identity):
@@ -248,11 +272,17 @@ def _files(folder: Path, identity: str, rows: Iterable[Mapping[str, Any]]) -> li
     found = []
     for row in rows:
         path = folder / Path(row["file"]).name
-        if file_sha256(path) != row["sha256"]:
-            raise ValueError(f"{path.name} was changed")
+        state = settled_state(path)
+        if state is None or _HASHED.get(path) != (state, row["sha256"]):
+            if file_sha256(path) != row["sha256"]:
+                raise ValueError(f"{path.name} was changed")
+            if state is not None:
+                _HASHED[path] = state, row["sha256"]
         with Program(path) as program:
             if program.sha256 != row["program_sha256"] or program.meta["origin"] != identity:
                 raise ValueError(f"{path.name} belongs to another database")
+            if state is not None and program.file == state:
+                program.verified()      # ``publish_stores`` had verified it before it recorded the hash.
         found.append((path, {key: str(row[key]) for key in ("build", "sha256", "program_sha256")}))
     if not found:
         raise ValueError("no store is listed")

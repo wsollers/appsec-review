@@ -1,11 +1,12 @@
-"""Callers that are only possible, in the reason of an answer.
+"""Callers and called functions that are only possible, in the reason of an answer.
 
 A caller found through a base class or a pointer, or above such a call, may never run the asked function, and another
 one may. A check in it therefore settles nothing. A citation of such a caller is refused where citations are checked,
 but its source also travels as plain lines without an identity, and an answer can simply name it. This finds the callers
-of a question that nothing establishes and that its rationale names, by their name or by their place.
+of a question that nothing establishes and that its rationale names, by their name or by their place. The same holds for a
+function that the asked one only possibly calls: another one may run in its place.
 
-When in doubt a caller counts as named: that leaves a question undecided, the other mistake would pass a control.
+When in doubt a function counts as named: that leaves a question undecided, the other mistake would pass a control.
 """
 from __future__ import annotations
 
@@ -41,23 +42,25 @@ class Callers(NamedTuple):
     established: list[Caller]
     possible: list[Caller]  # without those that an established call also has
     called: list[Caller]  # what the asked function calls: its name can be the same as that of a caller
+    maybe_called: list[Caller]  # called functions that no established call leads to
 
 
 def callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: Iterable[str],
-            *, bound: Iterable[str] = ()) -> Callers:
+            *, bound: Iterable[str] = (), reached: Iterable[Mapping[str, Any]] = ()) -> Callers:
     """The known callers of these questions.
 
-    ``bound`` holds the cited records in whose source a plain call of the asked function by its name was found.
+    ``bound`` holds the cited records in whose source a plain call of the asked function by its name was found, ``reached``
+    what established calls lead to from the asked function.
     """
     primaries = set(primaries)
     found = list(_callers(context, records, primaries, set(bound)))
+    called = list(_called(context, records, primaries, reached))
     sure = [caller for caller in found if caller.established]
     asked = [Caller((record["source_subject"]["name"],), locator["path"], tuple(locator["lines"]), True)
              for identity in sorted(primaries) if (record := records.get(identity)) and "source_subject" in record
              and "lines" in (locator := record["reference"]["locator"])]
-    return Callers(asked, sure, list(dict.fromkeys(
-        caller for caller in found if not caller.established and not any(_same(caller, other, found) for other in sure))),
-        list(_called(context, records, primaries)))
+    return Callers(asked, sure, _not_among(sure, found), called,
+                   _not_among([item for item in called if item.established], called))
 
 
 def only_possible(known: Callers, rationale: str) -> list[str]:
@@ -72,9 +75,30 @@ def only_possible(known: Callers, rationale: str) -> list[str]:
     for caller in known.possible:
         if any(_says(rationale, name, others) or _short(name) in as_callers for name in caller.names) \
                 or _points_at(places, caller, others):
-            where = f"{caller.path}:{caller.lines[0]}" if caller.lines else caller.path
-            said[f"{caller.names[0]}{where and ' at '}{where}"] = None
+            said[_placed(caller)] = None
     return list(said)
+
+
+def only_possibly_called(known: Callers, rationale: str) -> list[str]:
+    """The called functions that the rationale names although no established call to them is known."""
+    if not known.maybe_called or not known.asked:
+        return []
+    others = [*known.asked, *known.established, *known.possible, *(item for item in known.called if item.established)]
+    places = _places(rationale, known.asked[0].path, {item.path for item in (*known.maybe_called, *others) if item.path})
+    return list(dict.fromkeys(_placed(item) for item in known.maybe_called if any(
+        _says(rationale, name, others) if not _constructs(name) else _says_constructor(rationale, name)
+        for name in item.names) or _points_at(places, item, others)))
+
+
+def _constructs(name: str) -> bool:
+    return _short(_owner(name)) == _short(name)
+
+
+def _says_constructor(text: str, name: str) -> bool:
+    """A constructor is called like its class, and a rationale that names the class mostly speaks of the type."""
+    short = re.escape(_short(name))
+    return re.search(rf"(?<![\w~]){short}(?:::{short}(?!\w|::)|[`'\"]*\s+constructor\b)|"
+                     rf"\bconstructor\s+(?:of|for)\s+(?:(?:the|an?)\s+)?[`'\"]*(?:[\w~]+::)*{short}(?!\w|::)", text) is not None
 
 
 def of_callers(known: Callers, rationale: str) -> str | None:
@@ -83,6 +107,25 @@ def of_callers(known: Callers, rationale: str) -> str | None:
         return None
     found = _OF_CALLERS.search(_without_files(rationale))
     return " ".join(found[0].split()) if found else None
+
+
+def _placed(item: Caller) -> str:
+    where = f"{item.path}:{item.lines[0]}" if item.lines else item.path
+    return f"{item.names[0]}{where and ' at '}{where}"
+
+
+def _not_among(sure: list[Caller], found: list[Caller]) -> list[Caller]:
+    return list(dict.fromkeys(
+        item for item in found if not item.established and not any(_same(item, other, found) for other in sure)))
+
+
+def called_gap(named: list[str]) -> str:
+    return ("the rationale rests on a called function that is only possible, and nothing establishes that the asked "
+            f"function runs it: {_some(named)}")
+
+
+def called_limitation(named: list[str]) -> str:
+    return f"a call that is only possible is not established: {_some(named)}"
 
 
 def gap(named: list[str]) -> str:
@@ -141,16 +184,31 @@ def _callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]
                     yield caller
 
 
-def _called(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: set[str]) -> Iterable[Caller]:
-    """What the asked function calls: its name can be the same as that of a caller."""
+def _called(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: set[str],
+            reached: Iterable[Mapping[str, Any]]) -> Iterable[Caller]:
+    for item in reached:
+        yield Caller((item["name"],), item["path"], tuple(item["lines"]), True)
     for link in context.get("links", ()):
         if link["relation"] == "callee" and link["primary_evidence_id"] in primaries and (
                 record := records.get(link["evidence_id"])):
             locator = record["reference"]["locator"]
-            yield Caller((record["source_subject"]["name"],), locator["path"], tuple(locator["lines"]), True)
+            yield Caller((record["source_subject"]["name"],), locator["path"], tuple(locator["lines"]),
+                         link["match"] == "exact")
     for entry in side_context.of_questions(context.get("context", ()), primaries):
         if entry["kind"] == side_context.CALL and entry["relation"] == "callee":
-            yield Caller((entry["name"],), entry["path"], tuple(entry["lines"]), True)
+            yield Caller((entry["name"],), entry["path"], tuple(entry["lines"]), entry["match"] == "exact")
+        elif entry["kind"] == calls.OPEN:
+            for name in _listed_behind(entry["text"]):
+                yield Caller((name,), "", None, False)
+
+
+def _listed_behind(text: str) -> Iterable[str]:
+    """The functions named for calls that can run more functions than are sent, without their parameters."""
+    for line in text.split("\n"):
+        names, before = line.partition(" such as ")[2], None
+        while names != before:
+            before, names = names, re.sub(r"\([^()]*\)|<[^<>]*>", "", names)
+        yield from re.findall(r"~?\w+(?:::~?\w+)*", " ".join(part.split(" ")[0] for part in names.split(", ")))
 
 
 def _listed(line: str, established: bool) -> Caller | None:

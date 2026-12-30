@@ -26,7 +26,7 @@ from appsec_review.review.team_contracts import (
     BlueClaimSummary,
 )
 from appsec_review.review.verifier_pair import (
-    DECISION_RULE_VERSION, PanelDecision, PanelOutcome, VerifierPanel, decide,
+    CONFIRMED_OUTCOMES, DECISION_RULE_VERSION, PanelDecision, PanelOutcome, VerifierPanel, decide,
 )
 from appsec_review.review.warrants import (
     WARRANT_RULE_VERSION, PredicateWarrant, warrant_satisfies_contradiction, warrant_satisfies_support,
@@ -122,7 +122,7 @@ class Adjudication:
     # inside the review's accepted scope. Empty / None for a claim adjudicated in its own package.
     rehomed_from: tuple[str, ...] = field(default_factory=tuple)
     rehomed_to: str | None = None
-    # ``independent-verifiers/1``: what each configured verifier answered and how they were joined. ``None`` for a
+    # ``independent-verifiers/2``: what each configured verifier answered and how they were joined. ``None`` for a
     # review with one verifier, whose record is unchanged.
     verifier_panel: Mapping[str, Any] | None = None
 
@@ -253,9 +253,10 @@ def _joined_statuses(statuses: tuple[PredicateStatus, ...],
     """The predicate table after the verifiers' joint decision, and the relations it overruled."""
     joined, overruled = [], []
     for status in statuses:
-        if panel.outcome is PanelOutcome.CONFIRMED and status.required and status.contradicting:
+        if panel.outcome in CONFIRMED_OUTCOMES and status.required and status.contradicting:
             overruled.extend(status.contradicting)
-            status = replace(status, outcome=PredicateOutcome.SATISFIED, contradicting=())
+            status = replace(status, contradicting=(), outcome=(
+                PredicateOutcome.SATISFIED if status.supporting else PredicateOutcome.UNRESOLVED))
         elif panel.outcome is PanelOutcome.REFUTED and status.predicate in panel.rejected_predicates:
             overruled.extend(status.supporting)
             status = replace(status, outcome=PredicateOutcome.CONTRADICTED, supporting=())
@@ -286,7 +287,8 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
 
     ``verifier_panel`` is given when the review has several independent verifiers. Their joint decision then
     replaces rows 3 to 7: every verifier confirms the same fault -> row 5, every one rejects -> row 4, anything
-    else -> row 7 with a named gap. A judge verdict cannot change it.
+    else -> row 7 with a named gap. When all confirm but no machine check could judge the missing bound they cite,
+    the claim is row 6, supported, and its gap names that check. A judge verdict cannot change it.
     """
     rehomed_from = tuple(sorted(set(rehomed_from)))
     if (rehomed_to is None) != (not rehomed_from):
@@ -311,7 +313,7 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         relations = list(relations)
         panel = decide(claim, verifier_panel.slots, verifier_panel.answers, _counted_by_warrant(relations, warrant_map),
                        required, finder_models=verifier_panel.finder_models)
-        effective_independent = effective_independent and panel.outcome is PanelOutcome.CONFIRMED
+        effective_independent = effective_independent and panel.outcome in CONFIRMED_OUTCOMES
         use_tiebreak = False
     statuses, counted = _predicate_statuses(
         claim, relations, required, warrants=warrant_map,
@@ -343,6 +345,9 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     elif panel is not None and panel.gap_reason is not None:
         row, state = DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE
         gaps.append(gap(panel.gap_reason))
+    elif panel is not None and panel.machine_check_gap is not None:
+        row, state = DecidingRow.SUPPORTED, ClaimState.SUPPORTED
+        gaps.append(gap(panel.machine_check_gap, Predicate.MISSING_OR_INEFFECTIVE_GUARD))
     elif conflicted := required_with(PredicateOutcome.CONFLICTED):
         row, state = DecidingRow.UNRESOLVED_CONTRADICTION, ClaimState.INSUFFICIENT_EVIDENCE
         gaps.extend(gap("unresolved_contradiction", predicate) for predicate in conflicted)
@@ -358,7 +363,8 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         row, state = DecidingRow.SUPPORTED, ClaimState.SUPPORTED
     else:
         row, state = DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE
-    if row in {DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:
+    if row in {DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE} and (
+            panel is None or panel.machine_check_gap is None):
         gaps.extend(gap("missing_direct_evidence", predicate)
                     for predicate in required_with(PredicateOutcome.UNRESOLVED))
     gaps.sort(key=lambda item: item.gap_id)
