@@ -134,7 +134,8 @@ NOT_DECLARED = ("no clear declaration of it as a variable outside of a class: it
                 "isn't here")
 MEMBER = "it is a member: code can also change it with the whole object"
 PASTED = "this macro makes names from others"
-HIDDEN = frozenset((NOT_ALL, TOO_LONG, MAY_CHANGE, NOT_DECLARED, MEMBER, PASTED))      # it is there, but isn't shown
+MADE = "the code makes an object of this type: functions of it can run without their name, and aren't all shown"
+HIDDEN = frozenset((NOT_ALL, TOO_LONG, MAY_CHANGE, NOT_DECLARED, MEMBER, PASTED, MADE))      # it is there, but isn't shown
 NOT_SHOWN_NOTE = "The shown code uses these too, and their source isn't shown. If the answer depends on one, answer cannot_tell and name it."
 OUTSIDE_NOTE = ("lines with this function's name that no analysed build compiled: in other source files, or left out by the preprocessor. The "
                 "analysis doesn't know whether they call it")
@@ -143,7 +144,10 @@ STEP_NOTE = ("nobody could decide whether input gets past a step on the way to t
 
 # What the evidence can't hold, so that a no can still miss it.
 LIMITS = ("Configuration and documentation files aren't searched for the names of functions and variables: a call that only they name is missed.",
-          "A name that a macro joins from parts (##) isn't found where the macro is used.")
+          "A name that a macro joins from parts (##) isn't found where the macro is used.",
+          "What a called function uses itself, such as a global variable, is only looked up if a model asks for it.",
+          "A constructor, destructor, operator or conversion that runs without its name in the source is only listed for a type that is "
+          "called by name.")
 
 # Constants that every program can have without a declaration in its source.
 STANDARD = frozenset(("EOF", "SIZE_MAX", "SSIZE_MAX", "PTRDIFF_MAX", "CHAR_BIT", "PATH_MAX", "RAND_MAX", "BUFSIZ", "FLT_MAX", "FLT_MIN",
@@ -750,7 +754,11 @@ class _Step:
 
     def _behind_lacking(self, at: int) -> bytearray:
         """Marks the functions that input may get to by a step that is open because evidence about it was missing. Two noes to
-        such a function itself can't make up for that."""
+        such a function itself can't make up for that.
+
+        It follows all that the analysis assumes: calls, returns that the store has, input that a function gives back to its
+        callers, calls through an unknown pointer, and a library that calls what was handed to it or an override.
+        """
         build = self.builds[at]
         graph, facts = build.graph, Facts(build.graph, build.judgments)
         found = Pass(graph)
@@ -764,7 +772,22 @@ class _Step:
                 first.update(graph.returned_to(numbers[0]), graph.callers_of(numbers[0]))
             else:
                 first.update(numbers[1:] if kind == CALL else numbers)
-        found.spread(found.start(first, 1), 1)
+        if not first:
+            return found.order
+        fresh = found.start(first, 1)
+        found.hand_back({*first, *found.receivers(found.spread(fresh, 1))}, graph.reverse)
+        arguments: set[int] = set()
+        while True:
+            behind = {number for number, order in enumerate(found.order) if order}
+            passed = set().union({-1} if graph.open_calls else (), *(graph.pointers[number] for number in behind & graph.pointers.keys()))
+            more = set(graph.pointed_at(passed - arguments))
+            arguments |= passed
+            if not behind.isdisjoint(graph.bodyless):
+                more |= graph.virtual | graph.callbacks
+            fresh = found.start(more, 1)
+            if not fresh:
+                break
+            found.spread(fresh, 1)
         return found.order
 
     def _lacks(self, number: int) -> bool:
@@ -1447,6 +1470,11 @@ class _Step:
                 continue
             seen[name] = Use(before.called or use.called, before.value or use.value, before.member or use.member)
             lines_of = self.variable(name)
+            places = self.named.of(name)
+            if use.called and places.complete and places.definition and places.kinds.isdisjoint((MACRO, CONSTANT)) and not self._is_plain(
+                    Type((name,))):
+                assert isinstance(lines_of.found, _Found)
+                yield name, _lacking(lines_of.found, MADE)
             if self._named_functions(name):
                 if left is not None:
                     source = self._functions(name, left, helpers=True)
@@ -1457,7 +1485,6 @@ class _Step:
                 # What has the name of a function can also be a variable or a member that holds one.
                 if not (use.value and (use.member or lines_of.declared) or use.member and lines_of.member):
                     continue
-            places = self.named.of(name)
             if MACRO in places.kinds:
                 yield name, lines_of.found
                 for given in self._macros(name, places.places):

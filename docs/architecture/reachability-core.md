@@ -953,6 +953,10 @@ rounds:
    model says about the item's own function can't make up for that. The question says so (`about_open_steps`) and lists at the
    step what wasn't shown (`undecided_because_not_shown`). A yes counts. After any other answer the item stays `unknown`, with
    `evidence_shortened` as the first reason.
+   "May come through" covers all that the analysis assumes behind such a step: recorded calls and returns; input that a function
+   gives back to its callers, and they to theirs, at any depth; calls through an unknown pointer that fit; and overrides and
+   callbacks that a library function without source may run. Not covered is input that gets to the item through stored data (reason
+   `input_path_not_shown`): that belongs to the question about the item.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. For a question in parts
@@ -1006,11 +1010,19 @@ start and for what is looked up later:
 - An object can give itself away where it is declared, such as one that registers itself in its constructor. So a variable is
   listed with the line of its declaration unless its type is plain: a number, a pointer, an `enum`, a `struct` that has only
   variables of plain types and no base, constructor or method, a `typedef` or `using` of one of these, or a type of `std` that
-  owns its value, such as `std::string` or `std::vector<int>`. `std::string_view`, `std::span`, smart pointers and iterators refer
-  to something else and aren't plain. If the source doesn't show what a type is, it isn't plain. This also holds for `const`
+  owns its value, such as `std::string` or `std::vector<int>`. A `struct` isn't plain if a default value in it has `(`, `this` or
+  `&`. A `std` container is only plain if it holds numbers, enums or other plain types of `std`, because a pointer in it, or in a
+  `struct` that it holds, refers to something else. The same goes for `std::string_view`, `std::span`, smart pointers and
+  iterators. If the source doesn't show what a type is, it isn't plain. This also holds for `const`
   objects and for `static` variables of the function (`reach_judgment_types.py`).
 - The functions that the main source calls are shown if they fit, also those of other files, or listed in `not_shown`. Common
   functions of the C library, such as `strlen`, aren't listed if the source has none with the name.
+- If the code calls a type by its name, as in `CCheck(4)`, the type is listed unless it is plain: its constructor, destructor and
+  conversions can run without their name.
+
+Two limits remain, and the summary of each run names them in `limits`. What a called function uses itself, such as a global
+variable, is only looked up if a model names it. A constructor, destructor, operator or conversion that runs without a name in
+the source is only listed for a type that is called by its name, so not for `CLock lock(mutex);` or `a + b`.
 
 If one of these isn't met, a no about a step ends as `evidence_shortened`. A question about an item or a gap isn't asked at all if
 its own evidence is incomplete; if only a step on the way to the item lacked evidence, it is asked for a possible yes (step 4 above).
@@ -1024,7 +1036,7 @@ gap. It also searches the parts of compiled files that `#if` may have left out. 
 decide anything: a call that only a test makes is for the model to weigh. If the index is incomplete or a file can't be read,
 the question isn't asked. Data and configuration files (`.xml`, `.json`, `.ini`, `.yaml`) aren't searched. Not searched for are `main` and its variants, lambdas and operators that convert to a built-in type,
 because no call has their name. The search doesn't see names that a macro puts together with `##`, macros defined on the command
-line, or a constructor called without its name. The summary of each run names the first two limits in `limits`.
+line, or a constructor called without its name. The summary of each run names the search limits for data files and for `##` in `limits`.
 
 **A question in parts.** There is no limit on the lines of a function: it is shown whole if it fits into the model's
 input. If it doesn't, the question is asked in parts. Each part shows the beginning of the function and a piece of the

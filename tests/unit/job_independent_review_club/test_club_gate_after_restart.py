@@ -30,7 +30,7 @@ CHALLENGE, REANALYSIS = "embedded_blue_challenge", "reconcile_reanalysis_b1"
 FILES = {
     "net": ("net/serve.cpp", "reader", """\
 int reader(char *out) {
-    return recv(0, out, 64, 0);
+    return fread(out, 1, 64, 0);
 }
 int serve(void) {
     char data[64];
@@ -152,7 +152,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, attempt: int, last:
     if not store.exists():
         build(store, CALLS, functions=[
             *(Function(name, name, path, first, last_line, True, False) for path, first, last_line, name in FUNCTIONS),
-            *(Function(name, name, has_body=False) for name in ("recv", "system"))])
+            *(Function(name, name, has_body=False) for name in ("fread", "system"))])
     monkeypatch.setattr(cells.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(club_job, "published_stores", lambda *_: PublishedStores((store,), ({"build": "server"},)))
     monkeypatch.setattr(club_job, "SYNTAX_JOB", "job_code_graph_index")

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from appsec_review.reachability.store import Gap, Program
+from appsec_review.reachability.store import Gap, Program, Unresolved
 from appsec_review.review import reach_judgments
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.reach_judgment_estimate import FolderSources
@@ -298,6 +298,19 @@ def test_what_a_function_of_the_c_library_does_needs_no_source(tmp_path, name, p
     counted, record, _ = counts(tmp_path, files={"src/sink.cpp": source, "src/far.cpp": own}, bodyless=(name,), functions={name: (path, 1, 1)},
                                 edges=[("current_sink", name, "direct_call", 11)])
     assert counted == whole and list(record.get("not_shown", ())) == ([] if whole else [name])
+
+
+@pytest.mark.parametrize(("defined", "whole"), [
+    ("struct CCheck\n{\n\tint m_Limit;\n};\n", True), ("enum CCheck\n{\n\tNONE,\n};\n", True), ("typedef int CCheck;\n", True),
+    ("class CCheck\n{\npublic:\n\tCCheck(int limit);\n\toperator bool() const;\n};\n", False)])
+@pytest.mark.parametrize("known", [False, True])
+def test_functions_of_a_type_can_run_without_their_name_when_the_code_makes_an_object(tmp_path, defined, whole, known):
+    """Also if the program has the constructor, and so shows that one."""
+    source = SINK.replace("own_sink : shared_sink", "own_sink : (CCheck(4) ? shared_sink : nullptr)")
+    files = {"src/sink.cpp": source, "src/check.h": defined, "src/check.cpp": "CCheck::CCheck(int limit)\n{\n}\n"}
+    options = {"functions": {"CCheck::CCheck": ("src/check.cpp", 1, 3)}, "edges": [("current_sink", "CCheck::CCheck", "direct_call", 11)]}
+    counted, record, _ = counts(tmp_path, files=files, **(options if known and not whole else {}))
+    assert counted == whole and dict(record.get("not_shown", {})) == ({} if whole else {"CCheck": reach_judgments.MADE})
 
 
 def test_a_called_name_that_the_program_does_not_have_is_named(tmp_path):
@@ -638,6 +651,76 @@ def test_a_no_about_an_item_does_not_count_when_a_step_to_it_lacked_evidence(tmp
     assert verdict(item) == (SHORT if missing and then == "no" else then) and len(item["looks"]) == (1 if missing else 2)
     assert (finding.get("about_open_steps"), [step["undecided_because_not_shown"] for step in finding["path"] if "undecided_because_not_shown" in step]) == (
         (reach_judgments.STEP_NOTE, [["m_pSink"]]) if missing else (None, []))
+
+
+CHAIN = """\
+const CSink *first()
+{
+	return current_sink();
+}
+
+const CSink *second()
+{
+	return first();
+}
+
+void run()
+{
+	g_entry(0);
+}
+
+void serve()
+{
+	use(current_sink());
+	run();
+}
+
+void setup()
+{
+	set_entry(parse);
+}
+
+const CSink *above()
+{
+	return parse(run());
+}
+"""
+IN_CHAIN = {"first": ("src/chain.cpp", 1, 4), "second": ("src/chain.cpp", 6, 9), "run": ("src/chain.cpp", 11, 14), "serve": ("src/chain.cpp", 16, 20),
+            "setup": ("src/chain.cpp", 22, 25), "above": ("src/chain.cpp", 27, 30), "library": ("", 0, 0)}
+SERVES = [("serve", "current_sink", "direct_call", 18), ("serve", "run", "direct_call", 19), ("main", "setup", "direct_call", 3)]
+ROUTES = {
+    "a second return": ([("first", "current_sink", "direct_call", 3), ("main", "first", "direct_call", 4), HANDED_BACK[1]], {}),
+    "a third return": ([("first", "current_sink", "direct_call", 3), ("second", "first", "direct_call", 8), ("main", "second", "direct_call", 4),
+                        HANDED_BACK[1]], {}),
+    "a return of a called function": ([*SERVES[:2], ("run", "above", "input_returned", 13), ("above", "run", "direct_call", 29),
+                                       ("main", "above", "direct_call", 3), HANDED_BACK[1]], {"starts": ("main", "serve")}),
+    "pointer targets that the store lacks": ([*SERVES, ("setup", "parse", "address_taken", 24)], {
+        "starts": ("main", "serve"), "gaps": [Gap("pointer_targets_missing")]}),
+    "a call through an unknown pointer": ([*SERVES, ("setup", "parse", "address_taken", 24)], {
+        "starts": ("main", "serve"), "unresolved": [Unresolved("run", "(*g_entry)", "src/chain.cpp", 13, "pointer", 1)]}),
+    "a library that calls back": ([*SERVES, ("run", "library", "direct_call", 13), ("setup", "parse", "callback", 24)], {
+        "starts": ("main", "serve"), "bodyless": ("library",)})}
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_step_that_lacked_evidence_counts_for_everything_that_input_may_get_to_behind_it(tmp_path, route, missing):
+    edges, options = ROUTES[route]
+    files = {**FILES, "src/chain.cpp": CHAIN, **({"src/sink.cpp": SINK.replace("own_sink : shared_sink", "own_sink : m_pSink")} if missing else {})}
+    place = store(tmp_path / "a.sqlite", edges, "current_sink", {**FUNCTIONS, **IN_CHAIN}, **options)
+    decided, _, _ = judge(tmp_path, place, Model(lambda *_: "no"), "parse", "first" if edges[0][0] == "first" else "run", files=files)
+    found = records(tmp_path)
+    assert set(decided.values()) == {KEPT if missing else ASIDE} and verdict(found["hand_back"]) == (SHORT if missing else "no")
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_the_caller_that_gets_input_back_is_behind_the_call_that_lacked_evidence(tmp_path, missing):
+    """The input goes from the called function to its caller here, against the direction of the call."""
+    edges = [("main", "current_sink", "virtual_call", 4), HANDED_BACK[1]]
+    files = {**FILES, **({"src/main.cpp": FILES["src/main.cpp"].replace("(current_sink", "(m_pSource->current_sink")} if missing else {})}
+    decided, _, _ = judge(tmp_path, store(tmp_path / "a.sqlite", edges, "current_sink"),
+                          Model(lambda finding, *_: "yes" if finding["question"] == "hand_back" else "no"), "parse", files=files)
+    assert verdict(records(tmp_path)["call"]) == (SHORT if missing else "no") and decided == {"parse": KEPT if missing else ASIDE}
 
 
 def test_all_parts_about_an_item_are_asked_for_a_yes_when_a_no_does_not_count(tmp_path):

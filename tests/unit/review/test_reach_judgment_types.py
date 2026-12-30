@@ -18,7 +18,7 @@ def plain(line: str, text: str = "", known: bool = True) -> bool:
 
 @pytest.mark.parametrize("line", [
     "int g_x;", "unsigned char g_x[4];", "std::size_t g_x;", "uint32_t g_x = 1;", "CSelf *g_x;", "const CSelf *const g_x = 0;", "enum EKind g_x;",
-    "std::string g_x;", "std::vector<int> g_x;", "std::vector<std::pair<int, std::string>> g_x;", "std::map<std::string, CSelf *> g_x;",
+    "std::string g_x;", "std::vector<int> g_x;", "std::vector<std::pair<int, std::string>> g_x;", "std::map<std::string, int> g_x;",
     "std::array<int, SIZE> g_x;", "std::bitset<4> g_x;", "std::atomic<const CSelf *> g_x;", "std::optional<bool> g_x;"])
 def test_a_number_a_pointer_and_a_value_of_the_standard_library_are_plain(line):
     assert plain(line, SELF)
@@ -29,7 +29,8 @@ def test_a_number_a_pointer_and_a_value_of_the_standard_library_are_plain(line):
     "std::vector<CSelf> g_x;", "std::map<int, CSelf> g_x;", "std::array<CSelf, 4> g_x;", "std::pair<int, std::optional<CSelf>> g_x;",
     "std::string_view g_x;", "std::span<int> g_x;", "std::reference_wrapper<int> g_x;", "std::unique_ptr<int> g_x;", "std::shared_ptr<int> g_x;",
     "std::function<void()> g_x;", "std::vector<int>::iterator g_x;", "std::vector<std::string_view> g_x;", "std::thread g_x;", "std::mutex g_x;",
-    "game::string g_x;", "string g_x;", "int &g_x = other();"])
+    "game::string g_x;", "string g_x;", "int &g_x = other();", "std::vector<int *> g_x;", "std::map<std::string, CSelf *> g_x;",
+    "std::atomic<CSelf> g_x;", "std::vector<std::pair<int, char *>> g_x;", "std::array<CSelf *, 4> g_x;"])
 def test_a_class_and_what_refers_to_something_else_are_not(line):
     assert not plain(line, SELF)
 
@@ -57,7 +58,9 @@ def test_a_type_that_the_code_defines_is_plain_if_it_only_holds_plain_ones(text)
     "typedef struct\n{\n\tCSelf a;\n} CThing;\n", "typedef struct CTag : CSelf { int a; } CThing;\n", "#define CThing CSelf\n", "struct CThing { int a; };\n#define CThing CSelf\n",
     "typedef CThing2 CThing;\ntypedef CThing CThing2;\n", "struct CThing { CThing a[1]; };\n", "struct CThing { int CSelf::*a; CSelf b; };\n",
     "using namespace CThing;\n", "typedef struct CTag CThing;\n", "struct EXPORT CThing { int a; };\n", "struct CThing { int a; CSelf b, c; };\n",
-    "struct CThing { std::map<int, CSelf> a; };\n", "struct CThing { const CSelf a; };\n", "typedef decltype(make()) CThing;\n", "struct CThing { CSelf *a, b; };\n"])
+    "struct CThing { std::map<int, CSelf> a; };\n", "struct CThing { const CSelf a; };\n", "typedef decltype(make()) CThing;\n", "struct CThing { CSelf *a, b; };\n",
+    "struct CThing { int a = g_all.add(this); };\n", "struct CThing { int a{add()}; };\n", "struct CThing { CThing *a = this; };\n",
+    "struct CThing { int a = 1, *b = &g_y; };\n", "struct CThing { std::vector<int> a{add(1)}; };\n"])
 def test_a_type_that_can_hold_or_do_more_is_not_plain(text):
     assert not plain("CThing g_x;", text + SELF)
 
@@ -69,6 +72,12 @@ def test_a_template_or_a_type_of_the_library_is_not_the_projects_own_one(line):
 
 def test_a_type_is_not_plain_when_not_all_lines_with_it_are_known():
     assert not plain("CThing g_x;", "struct CThing { int a; };\n", known=False)
+
+
+@pytest.mark.parametrize("text", [
+    "typedef CSelf *CThing;\n", "typedef struct CTag { int a; } CTag, *CThing;\n", "struct CThing { CSelf *a; };\n", "using CThing = void (*)(int);\n"])
+def test_a_container_of_a_type_that_can_be_or_hold_a_pointer_is_not_plain(text):
+    assert not plain("std::vector<CThing> g_x;", text + SELF)
 
 
 def test_only_a_type_that_owns_its_value_is_a_standard_value():

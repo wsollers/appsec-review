@@ -96,13 +96,14 @@ def folder(tmp_path, files):
 
 
 def store(path, edges, reader, functions=FUNCTIONS, *, build="server", spelled=str, bodyless=(), virtual=(),
-          readers=(), gaps=(), build_files=()):
+          readers=(), gaps=(), build_files=(), unresolved=(), starts=("main",)):
     used = sorted({end for edge in edges for end in edge[:2]})
     with Builder(path, build=build, producer="test") as builder:
         builder.add_functions([Function(name, name, spelled(functions[name][0]), *functions[name][1:], name not in bodyless, name in virtual)
                                for name in used])
         builder.add_edges([Edge(source, target, kind, spelled(functions[source][0]), *line) for source, target, kind, *line in edges])
-        builder.add_roots([Root("main", "main"), *(Root(one, "untrusted_input", source="network", detail="recv") for one in (reader, *readers))])
+        builder.add_unresolved(unresolved)
+        builder.add_roots([*(Root(one, "main") for one in starts), *(Root(one, "untrusted_input", source="network", detail="recv") for one in (reader, *readers))])
         builder.add_gaps(gaps)
         builder.add_build_files(build_files)
         builder.finish(complete=True)

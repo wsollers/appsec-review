@@ -26,6 +26,8 @@ _COMMA = frozenset((",",))
 # With one of these in it, a structure can do or be more than its members say.
 _NOT_PLAIN = _KEYWORDS | {"(", "this", "&", "&&", "~", "template", "friend", "using", "typedef", "operator", "public", "private", "protected",
                           "static", "mutable", "virtual"}
+# With one of these in its default value, a member can give the object away: ``int id = g_all.add(this);``
+_GIVES_AWAY = frozenset(("(", "this", "&", "&&"))
 
 Mentions = Callable[[str], Iterable[tuple[Code, int]] | None]
 
@@ -43,6 +45,8 @@ def is_plain(one: Type, mentions: Mentions, within: tuple[str, ...] = ()) -> boo
     if one.number or one.stars or "enum" in one.words:
         return True
     if is_standard_value(one):
+        if one.names[1] == "atomic":                                    # a variable of its own, not one that holds others
+            return all(_is_plain_text(given, mentions, within) for given in _arguments(one))
         return all(_is_plain_argument(given, mentions, within) for given in _arguments(one))
     if one.of or one.names[0] in ("std", "auto"):
         return False
@@ -65,8 +69,10 @@ def _arguments(one: Type) -> list[list[str]]:
 
 
 def _is_plain_argument(given: Sequence[str], mentions: Mentions, within: tuple[str, ...]) -> bool:
+    """Whether a container of these owns all of its value: a pointer in it, also as a member or behind a ``typedef``, refers to more."""
     one = type_of(given)
-    return one is not None and is_plain(one, mentions, within)
+    return (one is not None and not one.stars and (one.number or "enum" in one.words or is_standard_value(one))
+            and is_plain(one, mentions, within))
 
 
 def _is_plain_name(name: str, mentions: Mentions, within: tuple[str, ...]) -> bool:
@@ -215,8 +221,9 @@ def _is_plain_member(text: Tokens, mentions: Mentions, within: tuple[str, ...]) 
         return False
     while own and own[-1] == "]":
         own = own[:text.partner[len(own) - 1]] if len(own) - 1 in text.partner else []
-    several = text[first] == "," or "," in text.all[first:]
-    if len(own) < 2 or not is_name(own[-1]):
+    rest = text.all[first:]
+    several = "," in rest
+    if len(own) < 2 or not is_name(own[-1]) or not _GIVES_AWAY.isdisjoint(rest):
         return False
     one = type_of(own[:-1])
     return one is not None and is_plain(one._replace(stars=0) if several else one, mentions, within)
