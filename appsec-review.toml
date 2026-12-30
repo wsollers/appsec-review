@@ -3851,9 +3851,10 @@ batch_size = 20
 # leaves the item unknown and in scope. A function is shown whole however long it is, or in parts if no request can hold it.
 # max_function_lines: only the rating of the club's propositions uses it, as the length of the parts of a longer function. A
 # single unanswered question leaves its items in scope. outage_fallback_model as above: when no model can be reached, the job
-# stops instead of vetting everything. enabled = false: no questions, only the program store decides.
+# stops instead of vetting everything. enabled = false: no questions, only the program store decides. Off by default: on two
+# large C/C++ targets a no removed almost no high or critical issue, and some of the noes were wrong.
 [jobs.job_inference_security_review.settings.reach_judgments]
-enabled = true
+enabled = false
 batch_size = 10
 model_profile = "first_check"
 max_function_lines = 400

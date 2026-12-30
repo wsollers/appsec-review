@@ -1,6 +1,7 @@
 """The club's propositions pass the issue gate before the embedded Blue challenge, and none of them gets lost."""
 from __future__ import annotations
 
+from copy import deepcopy
 from collections.abc import Callable
 import hashlib
 import json
@@ -403,9 +404,11 @@ def test_a_challenge_stays_with_its_statement_when_a_set_aside_one_has_the_same_
 
 
 def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: VettingSettings = VettingSettings(),
-          review: bool = True) -> SimpleNamespace:
-    """The context of a unit in a run whose configuration has the shipped settings."""
-    jobs = toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]
+          review: bool = True, reach_questions: bool = False) -> SimpleNamespace:
+    """The context of a unit in a run whose configuration has the shipped settings, or also asks about reachability."""
+    jobs = deepcopy(toml_document(REPO_ROOT / "appsec-review.toml")["jobs"])
+    if reach_questions:
+        jobs["job_inference_security_review"]["settings"]["reach_judgments"]["enabled"] = True
     resolved = canonical_json({"jobs": {
         name: jobs[name] for name in ("job_independent_review_club", "job_inference_security_review")
         if review or name != "job_inference_security_review"}})

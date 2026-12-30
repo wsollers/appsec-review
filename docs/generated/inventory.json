@@ -24063,7 +24063,7 @@
         },
         "reach_judgments": {
           "batch_size": 10,
-          "enabled": true,
+          "enabled": false,
           "max_function_lines": 400,
           "model_profile": "first_check",
           "outage_fallback_model": ""
@@ -50050,7 +50050,7 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "e55fddc5ad018353203593f4bbe2a2eca5e76ea342ed6dcf67073584c0b6ca5e",
+    "appsec-review.toml": "cf8ad7bee51bcc7f63719c448f8abee65ac37100adfc9b5c0427625e6ae250a8",
     "containers/catalog.toml": "64336fdafa93e0e1e9ee35fd3daa77dfda468ca3a310be3d723fc2911a15c2cf",
     "docs/intelligence-buckets.json": "23812981778c54328a0ec3ffd7142fad47bdbb59cad453d0a50867928633610f",
     "pipeline/guidance/registry.json": "daa1f76df2653b6a0151a847f720cb3f79de1133c9fa140bb558963564221a31",

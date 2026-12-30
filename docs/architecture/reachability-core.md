@@ -955,6 +955,10 @@ The hash of the judgments is part of the name and the content of the cached swee
 
 ### Questions to a model
 
+The questions are off by default (`enabled = false`). On two large C/C++ targets a no removed almost no high or critical
+issue, and some of the noes were wrong. Items that stay `unknown` go on to the review. The rest of this section describes the
+step when it is on.
+
 `appsec_review.review.reach_judgments.judge_reachability` asks a small model about the items that stay `unknown`. It
 takes the program stores and the items in scope, runs the queries itself, and writes one decision per item. It works in
 rounds:
