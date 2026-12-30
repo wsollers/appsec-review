@@ -12,14 +12,15 @@ import re
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import ProducerGap
+from appsec_review.jobs.lost_jobs import NOT_CHECKED
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.decision_audit import contracts as audit_contracts
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.review.models import IntegrityError
 
 LIMITATION_ORDER = (
-    "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "gaps_recorded", "coverage_incomplete",
-    "repeated_patterns",
+    "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "jobs_lost", "gaps_recorded",
+    "coverage_incomplete", "repeated_patterns",
     "pending_distinct_verification", "technical_severity_unrated", "decision_pending", "findings_without_scores",
     "withheld_packages", "possible_duplicates", "reference_feed_unavailable", "reference_feed_stale",
     "remediation_planning_not_run", "remediation_validation_not_run",
@@ -203,6 +204,11 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
                            f"{lane['gapped_packages']} gapped packages, {lane['cells_missing']} missing cells)"
                            for lane in degraded)
         add("lane_degraded", "gap", f"A review lane did not complete: {detail}.", sum(l["gapped_cells"] for l in degraded))
+    lost = verified.get("jobs_lost", ())
+    if lost:
+        detail = "; ".join(f"{NOT_CHECKED[row['job']]} ({row['job']})" for row in lost)
+        add("jobs_lost", "gap", f"{len(lost)} optional job(s) failed twice and the review went on without their results: "
+            f"{detail}. What they would have found is unknown, not absent.", len(lost))
     if gaps:
         add("gaps_recorded", "gap", f"{gaps} gaps are recorded in the claim ledger ({classes}). Each is an unresolved "
             "limit of this review and not evidence that a target is clean.", gaps)

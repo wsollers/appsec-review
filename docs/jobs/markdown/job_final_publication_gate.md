@@ -293,6 +293,7 @@ source-supplied retryability override.
 | Limitation IDs or reason | Scope and walk meaning |
 | --- | --- |
 | `review_degraded`, `review_empty`, `review_incomplete`, `lane_degraded` | Review/lane completion; emptiness or failed coverage is never clean. |
+| `jobs_lost` | Optional jobs that failed twice, each with what was not checked because of it. The review went on without their results. The [recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice) lists the optional jobs. |
 | `gaps_recorded`, `coverage_incomplete` | Ledger gap classes and nonreviewed hunt-coverage rows. |
 | `pending_distinct_verification` | Finding cannot receive the stronger shipment disposition without required independent verification. |
 | `technical_severity_unrated`, `decision_pending`, `findings_without_scores` | Missing scoring or decision evidence, not low severity. |

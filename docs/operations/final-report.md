@@ -183,6 +183,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `review_empty` | gap | The review status is `EMPTY`; an empty result is not a clean verdict. |
 | `review_incomplete` | gap | The gap ratio of the whole review or of one lane exceeded `lanes.incomplete_gap_ratio`; the statement names each one that did. No consumer may present the review as complete. |
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
+| `jobs_lost` | gap | An optional job failed twice and the review went on without its result. The statement names each such job and what was not checked because of it. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
 | `pending_distinct_verification` | gap | A finding is `ship_blocking_pending_distinct_verification`; the handoff's verifier warning is repeated. |

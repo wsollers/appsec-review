@@ -48,6 +48,7 @@ from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CopyD
 from appsec_review.jobs.job_poc_generation.poc_execution_gate import SANDBOX_REPRO_VALIDATION_SCHEMA
 from appsec_review.jobs.job_poc_generation.sandbox import verify_patch_stops_repro
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer
+from appsec_review.jobs.lost_jobs import lost_jobs
 from appsec_review.jobs.job_remediation_planning.contracts import texts, text, verify_patch_scope, verify_plan
 from appsec_review.jobs.job_remediation_planning.inputs import binding, confirmed_findings, evidence_relations, load_review
 from appsec_review.jobs.job_remediation_planning.job import SCHEMA_ROOT, write_json
@@ -137,6 +138,8 @@ def _load_accepted_poc_harnesses(
     review: Mapping[str, Any],
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Load verified PoC candidate harnesses via ``JobContext.inputs`` or accepted handoff."""
+    if any(row["job"] == "job_poc_generation" for row in lost_jobs(root)):
+        return {}
     poc_summary: Mapping[str, Any] | None = None
     if not unit.job.consumes or POC_GENERATION_SUMMARY in unit.job.consumes:
         summary_inputs = unit.job.inputs(POC_GENERATION_SUMMARY)
