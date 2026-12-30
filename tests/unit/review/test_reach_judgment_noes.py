@@ -12,7 +12,8 @@ from appsec_review.review.reach_judgment_estimate import FolderSources
 from appsec_review.review.reach_judgment_evidence import may_be_code
 from appsec_review.review.reach_judgment_text import Evidence, Way, split
 from tests.unit.review.test_reach_judgment_evidence import (
-    ASIDE, FILES, FUNCTIONS, HANDED_BACK, KEPT, LONG, SINK, THREAD_START, Model, also_shown, folder, item_question, judge, records, store)
+    ASIDE, FILES, FUNCTIONS, HANDED_BACK, JUDGED, KEPT, LONG, SINK, THREAD_START, Model, also_shown, folder, item_question, judge, long_source,
+    records, store)
 
 MANY = 3_000
 SHORT = "evidence_shortened"
@@ -72,7 +73,7 @@ def test_a_long_line_is_read_and_shown_to_its_end(tmp_path):
 
 
 def test_a_no_about_a_line_that_does_not_fit_does_not_count(tmp_path):
-    too_long = " + first(1)" * 40_000
+    too_long = f' + first("{"1 " * 220_000}")'
     whole, _, (_, lines) = counts(tmp_path, files={"src/sink.cpp": SINK.replace(": shared_sink;", f": shared_sink{too_long};")})
     assert not whole and lines["src/sink.cpp"][11].endswith("...[line cut]")
 
@@ -119,6 +120,19 @@ def test_the_function_that_gets_a_pointer_is_shown_whole_or_a_no_does_not_count(
         assert also_shown(model.shown[0][0]) == ([] if why else ["start_thread"])
 
 
+@pytest.mark.parametrize(("call", "missing"), [
+    ("start_thread(worker, nullptr);", {}),
+    ("start_thread(worker,\n\t\tg_lost);", {"g_lost": reach_judgments.MAY_CHANGE}),              # on the line after the one of the call
+    ("start_thread(worker,\n#ifdef SERVER\n\t\tnullptr\n#endif\n\t);", {"src/server.cpp:9": reach_judgments.NOT_ALL})])
+def test_the_whole_statement_of_a_call_is_read_for_the_names_that_it_uses(tmp_path, call, missing):
+    files = {**FILES, "src/server.cpp": FILES["src/server.cpp"].replace("start_thread(worker, nullptr);", call)}
+    functions = {**FUNCTIONS, "listen": ("src/server.cpp", 6, 10 + call.count("\n"))}
+    model = Model(lambda *_: "no")
+    judge(tmp_path, store(tmp_path / "a.sqlite", THREAD_START, "listen", functions), model, "worker", files=files)
+    record = records(tmp_path)["call"]
+    assert record.get("not_shown", {}) == missing and verdict(record) == (SHORT if missing else "no")
+
+
 # -- a variable that other code can change -------------------------------------------------------------
 LOAD = {"src/load.cpp": "void load()\n{\n\tread_into(&shared_sink);\n}\n",
         "src/read.cpp": "void read_into(CSink **out)\n{\n\t*out = connect();\n}\n"}
@@ -160,13 +174,16 @@ def test_a_form_in_which_code_may_change_a_variable_is_never_missed(tmp_path, de
     ("char g_state[4]", "n = strlen(g_state);", "size_t CText::strlen(char *text)\n{\n\ttext[0] = 0;\n}\n", False),
     ("char g_state[4]", "n = strlen(g_state);", "void run()\n{\n\tif(ok)\n\t\tstrlen(name);\n\tn = 1 + strlen(name) + std::strlen(\n\t\tname);\n}\n", True),
     ("char g_state[4]", "n = strlen(g_state);", "#define strlen(text) fill(text)\n", False),
+    ("char g_state[4]", "n = strlen(g_state);", "MAKE(str, len)\n", False),       # only the store knows it: see ``functions``
     ("const int g_state = 1", "keep(&g_state);", "", True),
     ("int g_state = 1", "keep(&g_state);", "", False),
     ("const int g_state = 1", "keep(&g_state);", "extern int g_state;\n", False)])         # one of two declarations doesn't say so
 def test_what_the_c_library_or_a_constant_allows_is_only_for_these(tmp_path, declared, line, own, whole):
     source = f"static {declared};\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)")
     files = {"src/sink.cpp": source, "src/load.cpp": f"void load(int n)\n{{\n\t{line}\n}}\n", "src/own.cpp": own}
-    assert counts(tmp_path, files=files, functions={"set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})[0] == whole
+    made = {"strlen": ("src/own.cpp", 1, 1)} if own.startswith("MAKE") else {}
+    assert counts(tmp_path, files=files, edges=[("main", name, "direct_call", 4) for name in made], functions={
+        "set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13), **made})[0] == whole
 
 
 # -- a name that is used, and where it is declared --------------------------------------------------------
@@ -178,7 +195,8 @@ def test_what_the_c_library_or_a_constant_allows_is_only_for_these(tmp_path, dec
     ("CBuf g_state(64);", "g_state", True), ("CBuf g_state(SIZE);", "g_state", True),
     ("CBuf g_state(size);", "g_state", False), ("int (*g_state)(int);", "g_state", False),        # not clearly a variable
     ("DEFINE_BUFFER(g_state, 64);", "g_state[0]", False), ("extern int g_state;", "g_state", False),
-    ("struct CSelf { int g_state; };", "g_state", False), ("", "g_state", False)])
+    ("struct CSelf { int g_state; };", "g_state", False), ("static int g_state;\nstruct CSelf { int g_state; };", "g_state", False),
+    ("static int g_state;", "current_sink()->g_state", False), ("", "g_state", False)])
 def test_a_used_name_is_shown_with_all_its_lines_or_named_as_missing(tmp_path, declared, use, found):
     lines = declared.count("\n")
     source = f"{declared}\n" + SINK.replace("own_sink : shared_sink", f"own_sink : ({use} ? shared_sink : nullptr)")
@@ -225,6 +243,24 @@ def test_a_function_that_can_only_read_what_it_gets_does_not_matter(tmp_path, ta
              "src/read.cpp": f"void read_into({takes})\n{{\n\tuse(*in);\n}}\n"}
     assert counts(tmp_path, files=files, functions={"read_into": ("src/read.cpp", 1, 4), "load": ("src/load.cpp", 1, 4)}, edges=[
         ("main", "load", "direct_call", 4), ("load" if calls else "main", "read_into", "direct_call", 3)])[0] == whole
+
+
+@pytest.mark.parametrize(("takes", "whole"), [("const CSink *in, int n", True), ("CSink *in, int n", False)])
+def test_every_function_that_the_name_can_mean_has_to_only_read_it(tmp_path, takes, whole):
+    files = {"src/load.cpp": "void load()\n{\n\tread_into(shared_sink);\n}\n",
+             "src/read.cpp": f"void CBox::read_into(const CSink *in)\n{{\n}}\nvoid read_into({takes} = 0)\n{{\n}}\n"}
+    names = {"CBox::read_into": ("src/read.cpp", 1, 3), "read_into": ("src/read.cpp", 4, 6)}
+    assert counts(tmp_path, files=files, functions={**names, "load": ("src/load.cpp", 1, 4)}, edges=[
+        ("main", "load", "direct_call", 4), *(("load", name, "direct_call", 3) for name in names)])[0] == whole
+
+
+@pytest.mark.parametrize(("given", "whole"), [("g_state", True), ("g_state.m_Part", False)])
+def test_a_constant_reference_to_a_part_can_be_one_to_something_new(tmp_path, given, whole):
+    files = {"src/sink.cpp": "static CState g_state;\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)"),
+             "src/load.cpp": f"void load()\n{{\n\tread_into({given});\n}}\n", "src/read.cpp": "void read_into(const CState &in)\n{\n}\n"}
+    assert counts(tmp_path, files=files, edges=[("main", "load", "direct_call", 4), ("load", "read_into", "direct_call", 3)], functions={
+        "read_into": ("src/read.cpp", 1, 3), "load": ("src/load.cpp", 1, 4),
+        "set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})[0] == whole
 
 
 @pytest.mark.parametrize(("declared", "whole"), [
@@ -426,7 +462,8 @@ def test_a_no_counts_only_for_the_build_that_shows_everything(tmp_path, monkeypa
         ("tests/a.cpp", "do parse(packet); while(ok);"), ("tests/a.cpp", "again: parse(packet);"), ("tests/a.cpp", "default: parse(packet);"),
         ("tests/a.cpp", "CHECKED parse(packet);"), ("tests/a.cpp", "* parse(packet);"), ("tests/a.cpp", "if(not parse(packet)) stop();"),
         ("tests/a.cpp", "not parse(packet);"), ("tests/a.cpp", "\tparse,"), ("tests/a.cpp", 'int n = 0; use("parse");'),
-        ("tests/a.cpp", "#define RUN parse(packet)"), ("tests/a.cpp", "int first(int), n = parse(packet);"),
+        ("tests/a.cpp", "#define RUN parse(packet)"), ("tests/a.cpp", "#define API int parse(CPacket *packet);"),
+        ("tests/a.cpp", "#define API int n; int parse(CPacket *packet);"), ("tests/a.cs", "await parse;"), ("tests/a.cpp", "int first(int), n = parse(packet);"),
         ("tests/a.go", "go parse(packet)"), ("tests/a.go", "defer parse(packet)"), ("tests/a.rs", "parse(packet)"),
         ("tests/a.cs", "await parse(packet);"), ("tests/a.lua", "parse(packet)"), ("tests/run.sh", "parse packet"),
         ("tests/CMakeLists.txt", "add_test(parse)"))),
@@ -517,11 +554,25 @@ def test_a_conditional_call_that_a_build_has_is_an_ordinary_caller(tmp_path):
 
 
 # -- the question about the item itself ------------------------------------------------------------------
-@pytest.mark.parametrize("missing", [False, True])
-def test_an_item_stays_unknown_when_a_step_to_it_lacked_evidence(tmp_path, missing):
-    """Two noes to the item itself don't replace a no to the step that nobody could decide."""
+@pytest.mark.parametrize(("missing", "then"), [(False, "no"), (True, "no"), (True, "yes"), (True, "cannot_tell")])
+def test_a_no_about_an_item_does_not_count_when_a_step_to_it_lacked_evidence(tmp_path, missing, then):
+    """It doesn't replace a no to the step that nobody could decide. A yes needs no such step."""
     source = SINK.replace("own_sink : shared_sink", "own_sink : m_pSink") if missing else SINK
-    state, found, shown = answers(tmp_path, "no", files={"src/sink.cpp": source})
+    state, found, shown = answers(tmp_path, "no", files={"src/sink.cpp": source}, then=then)
     decision, = map(json.loads, (tmp_path / "decisions.jsonl").read_text().splitlines())
-    assert verdict(found["hand_back"]) == (SHORT if missing else "no") and state == (KEPT if missing else ASIDE)
-    assert (decision["reasons"][0] == SHORT) == missing and ("item" in shown) != missing and ("item" in found) != missing
+    item, (finding, _) = found["item"], shown["item"]
+    assert verdict(found["hand_back"]) == (SHORT if missing else "no")
+    assert state == {"yes": JUDGED, "no": KEPT if missing else ASIDE, "cannot_tell": KEPT}[then]
+    assert (decision["reasons"][:1] == [SHORT]) == (missing and then != "yes")
+    assert verdict(item) == (SHORT if missing and then == "no" else then) and len(item["looks"]) == (1 if missing else 2)
+    assert (finding.get("about_open_steps"), [step["undecided_because_not_shown"] for step in finding["path"] if "undecided_because_not_shown" in step]) == (
+        (reach_judgments.STEP_NOTE, [["m_pSink"]]) if missing else (None, []))
+
+
+def test_all_parts_about_an_item_are_asked_for_a_yes_when_a_no_does_not_count(tmp_path):
+    files, functions = long_source(LONG)
+    files["src/sink.cpp"] = SINK.replace("own_sink : shared_sink", "own_sink : m_pSink")
+    model = Model(item_question(lambda _finding, lines, _count: "yes" if LONG in lines["src/parse.cpp"] else "no"))
+    decided, _, _ = judge(tmp_path, store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink", functions), model, "parse", files=files, room=64_000)
+    looks = [len(part["looks"]) for part in records(tmp_path)["item"]["parts"]]
+    assert decided == {"parse": JUDGED} and looks[:3] == [1, 1, 1]

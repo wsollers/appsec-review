@@ -949,9 +949,10 @@ rounds:
    can't be shown, the item isn't asked about and stays in scope with the status `evidence_shortened`. The same holds if the
    list of callers may be incomplete (see "Callers outside the builds"). Source on the way to the caller that doesn't fit is named
    in `source_not_shown_of`. There is no limit on rounds or questions.
-   If evidence was missing for an open step that input may come through to the item, the item isn't asked about either: what a
-   model says about the item's own function can't make up for that. It stays `unknown`, with `evidence_shortened` as the first
-   reason.
+   If evidence was missing for an open step that input may come through to the item, a no about the item doesn't count: what a
+   model says about the item's own function can't make up for that. The question says so (`about_open_steps`) and lists at the
+   step what wasn't shown (`undecided_because_not_shown`). A yes counts. After any other answer the item stays `unknown`, with
+   `evidence_shortened` as the first reason.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. For a question in parts
@@ -1002,7 +1003,8 @@ start and for what is looked up later:
   the check doesn't know counts as handed on (`reach_judgment_writes.py`). A no doesn't count while anything is listed there, also
   if the source of the function that gets the variable is shown.
 
-If one of these isn't met, a no about a step ends as `evidence_shortened`, and a question about an item or a gap isn't asked at all.
+If one of these isn't met, a no about a step ends as `evidence_shortened`. A question about an item or a gap isn't asked at all if
+its own evidence is incomplete; if only a step on the way to the item lacked evidence, it is asked for a possible yes (step 4 above).
 The judgments file has `looked_up`, `not_shown` with the reason for each name that couldn't be shown, `local` for names that are
 local variables of shown code and so weren't looked up, and `left_out`.
 

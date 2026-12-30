@@ -137,6 +137,8 @@ HIDDEN = frozenset((NOT_ALL, TOO_LONG, MAY_CHANGE, NOT_DECLARED, MEMBER, PASTED)
 NOT_SHOWN_NOTE = "The shown code uses these too, and their source isn't shown. If the answer depends on one, answer cannot_tell and name it."
 OUTSIDE_NOTE = ("lines with this function's name that no analysed build compiled: in other source files, or left out by the preprocessor. The "
                 "analysis doesn't know whether they call it")
+STEP_NOTE = ("nobody could decide whether input gets past a step on the way to this function, because code that decides it couldn't be shown. "
+             "Don't take that as a sign that no input gets here. If the answer depends on it, answer cannot_tell")
 
 # Constants that every program can have without a declaration in its source.
 STANDARD = frozenset(("EOF", "SIZE_MAX", "SSIZE_MAX", "PTRDIFF_MAX", "CHAR_BIT", "PATH_MAX", "RAND_MAX", "BUFSIZ", "FLT_MAX", "FLT_MIN",
@@ -252,6 +254,7 @@ class _Question:
     left_out: int = 0                   # callers and places that it can't show, not even in parts
     only_named: set[str] = field(default_factory=set)   # names whose lines are there, but weren't shown
     untold: set[str] = field(default_factory=set)       # names in ``unfound`` for which the text has no room
+    behind: bool = False                # a step to the item stayed open because evidence was missing. A no then doesn't count
 
     @property
     def units(self) -> list[_Question]:
@@ -263,6 +266,12 @@ class _Question:
         """Whether it stayed open and didn't show all that decides it."""
         return self.effect is None and (self.status in ("evidence_shortened", "source_unavailable") or any(
             not unit.whole or unit.unfound or unit.left_out for unit in (self, *self.parts)))
+
+    @property
+    def lacks(self) -> list[str]:
+        """What wasn't shown, in words for a model."""
+        names = dict.fromkeys(name for unit in (self, *self.parts) for name in unit.unfound if name not in unit.untold)
+        return list(names) or ["part of the code"]
 
     @property
     def more(self) -> More | None:
@@ -727,15 +736,15 @@ class _Step:
         self.lacking = [self._behind_lacking(at) for at in range(len(self.builds))]
         rest: dict[Subject, tuple[int, set[int]]] = {}
         for number in range(len(self.items)):
-            if not self._reached(number) and not self._gaps(number) and not self.held[number] and not self._lacks(number):
+            if not self._reached(number) and not self._gaps(number) and not self.held[number]:
                 for subject in self._rest(number):
                     self.raised[number].add(subject)
                     rest.setdefault(subject, (0, set()))[1].add(number)
         self._ask(self._questions(rest), "reach-item")
 
     def _behind_lacking(self, at: int) -> bytearray:
-        """Marks the functions that input may get to by a step that is open because evidence about it was missing. What a model says
-        about such a function itself can't make up for that."""
+        """Marks the functions that input may get to by a step that is open because evidence about it was missing. Two noes to
+        such a function itself can't make up for that."""
         build = self.builds[at]
         graph, facts = build.graph, Facts(build.graph, build.judgments)
         found = Pass(graph)
@@ -753,7 +762,17 @@ class _Step:
         return found.order
 
     def _lacks(self, number: int) -> bool:
-        return any(self.lacking[at][function] for at, function in self.places[number] if self.lacking and not self._settled(at, function))
+        return any(self._is_behind(at, function) for at, function in self.places[number])
+
+    def _is_behind(self, at: int, function: int) -> bool:
+        return bool(self.lacking and self.lacking[at][function])
+
+    def _lacking_step(self, at: int, before: str, after: str) -> list[str] | None:
+        """What was missing to decide the step between two functions, if that kept it open."""
+        for subject in ((at, HAND_BACK, (before,)), (at, CALL, (before, after)), (at, CALL, (after, before))):
+            if (question := self.by_subject.get(subject)) is not None and question.lacked:
+                return question.lacks
+        return None
 
     def _apply(self, meter: Meter) -> bool:
         """Sweep the builds again whose judgments changed. False: none did, so no new step can come up."""
@@ -979,7 +998,7 @@ class _Step:
 
     def _plan(self, subject: Subject) -> _Question:
         shown = self._evidence(subject)
-        question = _Question("", subject[1], [])
+        question = _Question("", subject[1], [], behind="about_open_steps" in shown.content)
         only_whole = question.kind in self.only_whole
         text = text_of(shown, self._room(), only_whole=only_whole)
         if text.too_large and not text.missing:
@@ -1007,7 +1026,7 @@ class _Step:
             text = text_of(shown, self._room(), piece=piece, only_whole=True)
             if not text.whole or text.tokens > self._room():
                 return []
-            part = _Question("", question.kind, question.subjects, piece=piece)
+            part = _Question("", question.kind, question.subjects, piece=piece, behind=question.behind)
             if shown.helpers or shown.places or shown.variables_of:
                 self._known(part, shown, text)
                 text = text_of(shown, self._room(), piece=piece, more=part.more, only_whole=question.kind in self.only_whole)
@@ -1244,13 +1263,17 @@ class _Step:
                         for place, lines in outside)
         listed, left_out = self._listed(content, chain.from_iterable(ways))
         shown = Evidence(content, self._function(at, number) or _no_source, listed, whole=whole and searched, left_out=left_out)
+        if self._is_behind(at, number):
+            content["about_open_steps"] = STEP_NOTE
         if view.order[number] == NOTHING:
             return shown
         steps = view.chain(number)
         path = [self._named(at, steps[0])]
         for before, after in pairwise(steps[-PATH_STEPS:]):
             step = view.step(before, after)
-            path.append(self._named(at, after, step=step["edge"], call_line=step["call_line"], proved=bool(step["certain"])))
+            path.append(self._named(at, after, step=step["edge"], call_line=step["call_line"], proved=bool(step["certain"]),
+                                    undecided_because_not_shown=None if step["certain"] or step["judged"] else self._lacking_step(
+                                        at, view.function(before)["key"], view.function(after)["key"])))
         if len(steps) > PATH_STEPS:
             path.insert(1, {"name": f"{len(steps) - PATH_STEPS} steps left out"})
         content["path"] = path
@@ -1501,12 +1524,12 @@ class _Step:
     def _changes(self, name: str, lines: Mapping[str, Iterable[tuple[int, tuple[int, int] | None]]], types: Sequence[Any]
                  ) -> Iterator[dict[str, Any]]:
         """Where the lines with a variable give it to code that may change it, once for each function that gets it."""
-        fixed, told = constant(types), set()
+        if constant(types):
+            return
+        told = set()
         for path, numbers in lines.items():
             code = self.named.code(path) if suffix(path) not in OTHER_LANGUAGES else None
             for number, around in numbers:
-                if fixed and around is not None:
-                    continue
                 for one in handed_on(name, code, number, types, around) if code is not None else (HandedOn(number),):
                     if one.receiver not in told and not self._leaves_it(path, one, types):
                         told.add(one.receiver)
@@ -1729,7 +1752,7 @@ class _Step:
             question.effect = YES
         elif "unanswered" in without:
             question.status = "unanswered"
-        elif without and (question.kind in self.only_whole or done >= len(question.parts)):
+        elif without and (question.kind in self.only_whole and not question.behind or done >= len(question.parts)):
             question.status = without[0]
         elif done >= len(question.parts):
             question.effect = NO
@@ -1751,7 +1774,7 @@ class _Step:
                 question.effect = YES
             elif answer != NO:
                 question.status = CANNOT_TELL if answer else "unanswered"
-            elif not question.whole:
+            elif not question.whole or question.behind:
                 question.status = "evidence_shortened"
             else:
                 noes.append(question)

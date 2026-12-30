@@ -553,8 +553,9 @@ def test_a_gap_whose_place_cannot_be_shown_is_not_asked_about(tmp_path):
                                ("file", Gap("callers_not_recorded", "hidden", "macro.cpp", line=5), ("macro.cpp",))):
         model = Model(lambda *_: "no")
         decisions, _ = judge(build(tmp_path / f"{name}.sqlite", HIDDEN, gaps=[gap]), model, "hidden", *LATE, sources=Sources(missing))
-        # Input may get to the items behind it from a caller that isn't shown, so no answer about them could count either.
-        assert states(decisions) == dict.fromkeys(("hidden", *LATE), KEPT) and not model.asked
+        # Input may get to the items behind it from a caller that isn't shown, so a no about them doesn't count and is asked for once.
+        assert states(decisions) == dict.fromkeys(("hidden", *LATE), KEPT)
+        assert sorted(model.asked) == [("item", item) for item in LATE]
 
 
 def test_more_gaps_than_items_go_into_the_question_about_the_item(tmp_path):

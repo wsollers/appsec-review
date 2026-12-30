@@ -86,6 +86,20 @@ def test_a_method_only_reads_if_every_declaration_has_the_library_type():
     assert list(handed_on("g", code, 5, types_of("g", code, [1, 2]).types))
 
 
+@pytest.mark.parametrize(("declared", "line"), [
+    ("std::vector<int> *g;", "n = g.size();"), ("std::vector<int> g[4];", "n = g.size();"), ("std::vector<CBox> g;", "n = g[0].size();"),
+    ("std::atomic<int> g;", "Fill(g.exchange(3));"), ("std::vector<int> g;", "g.push_back(3).Fill();")])
+def test_a_library_method_only_counts_on_the_variable_itself_and_a_changing_one_only_as_a_statement(declared, line):
+    assert found(line, declared)
+
+
+@pytest.mark.parametrize("other", ["static CBox g;", "static char *g;", "static char g[4];", "static char **g;", "static int g[2][2];"])
+def test_what_it_stands_for_is_known_only_if_all_declarations_agree(other):
+    code = Code([NUMBER, other, "void run()", "{", "last = g;", "}"])
+    assert not list(handed_on("g", code, 5, types_of("g", code, [1]).types))
+    assert list(handed_on("g", code, 5, types_of("g", code, [1, 2]).types))
+
+
 @pytest.mark.parametrize("line", ["// Fill(&g);", 'Log("Fill(&g)");', "Fill(&other);"])
 def test_what_does_not_mention_it_is_none(line):
     assert found(line) == []
