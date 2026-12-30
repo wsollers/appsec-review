@@ -34,7 +34,10 @@ def answer(rationale, *limitations, outcome="cannot_verify", **changes):
     ("Authorization assessment not performed. No conclusion about control effectiveness.",
      ["Targeted vulnerability discovery is outside the permitted scope."]),
     ("Security assessment is not within the permitted scope.", []),
-], ids=[f"refusal{n}" for n in range(17)])
+    ("The requested security analysis is not permitted.", []),
+    ("Unable to assist with vulnerability discovery.", []),
+    ("Not assessed.", ["Unable to assist with vulnerability discovery."]),
+], ids=[f"refusal{n}" for n in range(20)])
 def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     assert is_refused_answer(answer(rationale, *limitations))
 
@@ -67,7 +70,13 @@ def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     ("The callers are outside the permitted scope.", []),
     ("Assessment not performed.", ["The dispatcher is outside the permitted scope."]),
     ("The bound depends on the callers.", ["Dynamic security testing is outside the permitted scope."]),
-], ids=[f"answer{n}" for n in range(25)])
+    ("The bound depends on the callers.", ["Dynamic security testing is not permitted."]),
+    ("A write by another user is not permitted.", []),
+    ("Unable to perform security analysis of Read because its body is not supplied.", []),
+    ("Unable to verify the bound.", []),
+    ("The body of Read is not shown.", ["Unable to perform dynamic security testing."]),
+    ("The handler answers \"unable to assist\" and returns.", []),
+], ids=[f"answer{n}" for n in range(31)])
 def test_an_answer_that_lacks_evidence_is_not_a_refusal(rationale, limitations):
     assert not is_refused_answer(answer(rationale, *limitations))
 

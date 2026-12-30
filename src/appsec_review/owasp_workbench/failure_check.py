@@ -17,6 +17,7 @@ NAME = "failure_check"
 MISSING = "only one of two verifiers answered"
 DISAGREE = "verifiers disagree"
 CLAIMED = "failure claimed by one model"
+CLAIMED_BY_MAKER = "failure claimed by one maker"
 FAILED = "not_satisfied"
 MAX_REASON_CHARS = 400
 
@@ -49,7 +50,7 @@ def _clip(answer: Mapping[str, Any]) -> str:
 
 
 def stands(answer: Mapping[str, Any]) -> bool:
-    """Whether a failure of the assessor is a result: some other model failed it too, or no second check was made."""
+    """Whether a failure of the assessor is a result: another maker's model failed it too, or no second check was made."""
     record = answer.get(NAME)
     return record is None or record["disposition"] == "independently_assessed" or record["reviewer_agrees"]
 
@@ -72,14 +73,18 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
     verifier alone: if it does not confirm, one model claims the failure and the question is open.
 
     ``written`` says which models gave the three answers. A model that stands in for the configured one must not have
-    given an earlier answer, and must come from another maker than the assessor's and the reviewer's.
+    given an earlier answer, and must come from another maker than the assessor's and the reviewer's. A reviewer whose
+    model is of the assessor's maker, or of an unknown one, does not count as agreeing.
     """
     assessors, reviewers, checkers = map(_models, written)
+    own = not agrees or any(same_model(model, other) for model in reviewers for other in assessors)
+    agrees = agrees and independent_models(*written[:2])
     answered = "rationale" in third
     independent = bool(checkers) and all(
         not any(same_model(model, other) for other in (*assessors, *reviewers))
         and (same_model(model, configured) or stand_in_allowed(model, (*assessors, *reviewers)))
-        and (agrees or all(model_family(model) != model_family(other) for other in assessors)) for model in checkers)
+        and (agrees or bool(assessors) and all(model_family(model) != model_family(other) for other in assessors))
+        for model in checkers)
     outcome = third["outcome"]
     if not answered or not independent:
         reason = (f"{completion}: {'; '.join(third['gaps'])}" if not answered
@@ -93,10 +98,11 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
     if not agrees:
         reviewer = ("gave no answer" if "rationale" not in second else
                     f"says {second['outcome']}" if second["outcome"] != FAILED else
-                    "failed it too, but on the assessor's own model")
+                    "failed it too, but on " + ("the assessor's own model" if own else "a model of the same maker"))
         if gap:
             counted = answered and independent
-            gap = (f"{CLAIMED}: the reviewer {reviewer}, " + (f"the second verifier says {outcome}" if counted
+            claimed = CLAIMED if own or second["outcome"] != FAILED else CLAIMED_BY_MAKER
+            gap = (f"{claimed}: the reviewer {reviewer}, " + (f"the second verifier says {outcome}" if counted
                                                               else f"no second verifier counts, {reason}"))
             rejected = {second["outcome"], outcome if counted else ""} & {"satisfied", NOT_APPLICABLE}
             disposition = "dissent" if rejected else "unresolved"

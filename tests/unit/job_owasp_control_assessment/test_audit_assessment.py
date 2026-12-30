@@ -22,7 +22,7 @@ from tests.unit.job_owasp_control_assessment.support import _base_app_config
 ROOT = Path(__file__).resolve().parents[3]
 PROFILE = {"provider": "offline-test", "model": "inert", "reasoning": "low", "retries": 1,
            "timeout_seconds": 5, "max_input_tokens": 20000, "max_output_tokens": 5000}
-REVIEWER = {**PROFILE, "model": "inert-reviewer"}
+REVIEWER = {**PROFILE, "model": "other-reviewer"}
 BATCH = {"batch_id": "audit", "fingerprint": "audit", "assignment": {"persona": "api_web"}}
 
 

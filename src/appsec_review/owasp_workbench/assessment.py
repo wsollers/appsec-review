@@ -9,6 +9,7 @@ from dataclasses import asdict, fields, replace
 import hashlib
 import json
 import math
+import operator
 from pathlib import Path
 import re
 import subprocess
@@ -91,9 +92,8 @@ from .stages import (
     question_view, reference_identity, stage_contract,
 )
 from .observations import (
-    ALSO_CITES, ASSESSOR_ONLY, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of, disputed_observations,
-    missing_reviewer_only,
-    no_failure_found, obligation_observations,
+    ALSO_CITES, ASSESSOR_ONLY, EARLIER_TO_CHECK, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of,
+    disputed_observations, missing_reviewer_only, no_failure_found, obligation_observations,
 )
 from .standards import digest
 
@@ -2821,8 +2821,12 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
-        if outcome == "satisfied" and (unmet := unmet_condition.gap(item["limitations"])):
-            value["gaps"].append(unmet)
+        if outcome in {"satisfied", NOT_APPLICABLE}:
+            cited = [resolved for _, resolved, check in resolved_citations if check.get("reason") is None]
+            if unmet := unmet_condition.gap(item["limitations"], [
+                    lines for resolved in cited if (lines := resolved["reference"]["locator"].get("lines"))], [
+                    str((resolved.get("source_subject") or {}).get("name") or "") for resolved in cited]):
+                value["gaps"].append(unmet)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:
@@ -3020,6 +3024,20 @@ def asked_package(package: Mapping[str, Any]) -> Mapping[str, Any]:
     return package if len(kept) == len(items) else _slice_package_obligations(package, kept)
 
 
+def _askable(packages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [asked_package(package) for package in packages
+            if any(item.get("supported") for item in package["proof_obligations"])]
+
+
+def _with_questions(package: Mapping[str, Any], original: Mapping[str, Any],
+                    wanted: Iterable[tuple[str, str]]) -> Mapping[str, Any]:
+    """The package with these questions as they were before the first pass set them aside."""
+    items = [before if (package["row_id"], before["obligation_id"]) in wanted else item for item, before in zip(
+        package["proof_obligations"], original["proof_obligations"], strict=True)]
+    return package if all(map(operator.is_, items, package["proof_obligations"])) else {
+        **package, "proof_obligations": items}
+
+
 def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
               packages: Sequence[Mapping[str, Any]], settings: OwaspSettings,
               worker_profile: Mapping[str, Any], reviewer_profile: Mapping[str, Any],
@@ -3044,10 +3062,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             profile=first_pass_profile, infer=infer, correlation={
                 "run_id": resolver.scope.run_id, "job_id": "job_owasp_control_assessment",
                 "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id or "-"})
-    packages = mark_set_aside(packages, first_pass)
-    packages, earlier = earlier_failures.taken_from(packages)
-    ready = [asked_package(package) for package in packages
-             if any(item.get("supported") for item in package["proof_obligations"])]
+    unmarked, earlier = earlier_failures.taken_from(packages)
+    packages = mark_set_aside(unmarked, first_pass)
+    ready = _askable(packages)
     if ready and resolver is None:
         raise ValueError("dispatchable obligations require an accepted evidence resolver")
     retrieval_metrics = (resolver.metrics if resolver is not None else
@@ -3086,9 +3103,15 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
         for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
     # A failure of an earlier attempt that this assessor does not find; one that it finds is checked without a hint.
-    unfailed = {(row_id, item["obligation"]["obligation_id"]) for row_id in ready_ids for item in accepted[row_id]
-                if item["outcome"] != failure_check.FAILED and item["obligation"].get("supported")}
+    # The first pass or an assessor without an answer keeps no such question from the verifiers.
+    unfailed = {(package["row_id"], item["obligation_id"]) for package in unmarked for item, answer in zip(
+        package["proof_obligations"], accepted[package["row_id"]], strict=True)
+        if item.get("supported") and answer["outcome"] != failure_check.FAILED}
+    unanswered = not independent and worker["proposal"] is None and bool(unfailed & earlier.keys())
     earlier = {key: item for key, item in earlier.items() if failure_profile is not None and key in unfailed}
+    to_verify = [_with_questions(package, original, earlier)
+                 for package, original in zip(packages, unmarked, strict=True)]
+    verifiable = _askable(to_verify)
     # A new request context with the original evidence and the source the assessor looked up, but no worker
     # answer or transcript. Only a failure that its own model later read otherwise comes with both readings, and one
     # that two models found in an earlier attempt, and this assessor does not find, with its reason.
@@ -3097,9 +3120,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     to_review: Sequence[Mapping[str, Any]] = []
     if review_result is not None:
         reviewer, left_out = review_result
-        to_review = ready if reviewer["status"] != "not_dispatched" else []
-    elif ready and independent and worker.get("proposal") is not None:
-        to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share, earlier)
+        to_review = verifiable if reviewer["status"] != "not_dispatched" else []
+    elif verifiable and independent and worker.get("proposal") is not None:
+        to_review, left_out = _selected_for_review(verifiable, worker, settings.cannot_verify_review_share, earlier)
+    elif independent and earlier:
+        to_review, left_out = _selected_for_review(verifiable, {"proposal": {"results": []}}, 0, earlier)
 
     def review(asked: Mapping[str, Any], profile: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
                *answers: Mapping[str, Any]) -> dict[str, Any]:
@@ -3131,13 +3156,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     checker_rows = {row["row_id"]: row for row in checker["proposal"]["results"]} if checker["proposal"] else {}
     to_review_ids = {package["row_id"] for package in to_review}
     results = []
-    for package in packages:
+    for package, verified in zip(packages, to_verify, strict=True):
         row_worker = worker if package["row_id"] in ready_ids else empty
         row_reviewer = reviewer if package["row_id"] in to_review_ids else empty
         unreviewed = left_out.get(package["row_id"], set())
         assessed = accepted[package["row_id"]]
         reviewed_obligations = accept_obligations(
-            package, review_rows.get(package["row_id"]), resolver,
+            verified, review_rows.get(package["row_id"]), resolver,
             refused=_refused_in(row_reviewer, package["row_id"]),
             answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]))
         answered_ids = {item["obligation_id"]
@@ -3148,7 +3173,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         written, checked = (result.get("answered_by", {}).get(package["row_id"], {})
                             for result in (row_worker, row_reviewer))
         rechecked = {item["obligation"]["obligation_id"]: item for item in accept_obligations(
-            package, checker_rows.get(package["row_id"]), resolver,
+            verified, checker_rows.get(package["row_id"]), resolver,
             refused=_refused_in(checker, package["row_id"]),
             answered_by=checker.get("answered_by", {}).get(package["row_id"]))} if failure_profile is not None else {}
         same_model: dict[str, int] = {}
@@ -3315,6 +3340,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         else "not_dispatched",
         "results": results, "worker": worker, "independent_review": reviewer,
         **({failure_check.NAME: checker} if failure_profile is not None else {}),
+        **({EARLIER_TO_CHECK: True} if unanswered and settings.failure_verifier_profile else {}),
         "metrics": {**_calibration(attempts), "model_calls": sum(item.get("dispatched", True) for item in calls), "attempts": attempts,
                     "model_requested_retrievals": sum(
                         result.get("retrieval_requests", 0) for result in (worker, reviewer, checker)),

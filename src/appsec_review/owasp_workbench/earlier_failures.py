@@ -214,7 +214,8 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
         text = f"{finding['text']}; now the reviewer says {said[0]} and the second verifier {said[1]}"
         first["limitations"] = [*first.get("limitations", ()), text]
     else:
-        text = (f"{NOT_SETTLED}: {finding['text']}; now the assessor says {first['outcome']}, the reviewer {said[0]}, "
+        assessor = f"says {first['outcome']}" if "rationale" in first else "gave no answer"
+        text = (f"{NOT_SETTLED}: {finding['text']}; now the assessor {assessor}, the reviewer {said[0]}, "
                 f"the second verifier {said[1]}")
         first["gaps"] = [*first["gaps"], text]
     first[RECORD] = {"attempt": finding["attempt"], "settled": settled, "text": text, "reviewer": said[0],

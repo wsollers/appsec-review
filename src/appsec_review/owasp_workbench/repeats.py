@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
-from . import failure_check
+from . import earlier_failures, failure_check
 from .assessment import (
     CONTROL_UNRESOLVED, NOT_SELECTED_FOR_REVIEW, REVIEW_NOT_DISPATCHED, SOME_NOT_APPLICABLE, SOME_WITHOUT_FAILURE,
     TURN_SCHEMA, _merge_status, run_batch,
@@ -160,7 +160,10 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                       for item in package["proof_obligations"] if is_repeat(item)}
             missing = [original[key[0]] for key in dict.fromkeys(shared.values())
                        if key not in written and key[0] in original]
-            shared = {identity: key for identity, key in shared.items() if key in written}
+            # A failure of an earlier attempt is checked even where the assessor gave no answer.
+            findings = package.get(earlier_failures.FINDINGS, ())
+            shared = {identity: key for identity, key in shared.items()
+                      if key in written or identity in findings and key in checked}
             if package["row_id"] not in original:
                 continue
             row_id, before = package["row_id"], original[package["row_id"]]
@@ -169,8 +172,11 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                 if unanswered:
                     rows[row_id]["gaps"] = sorted({*before.get("gaps", ()), *unanswered})
                 continue
+            why = {identity: {"reason": answer["gaps"][0]} for identity, key in shared.items() if key not in written
+                   for answer in original[key[0]]["obligations"]
+                   if answer["obligation"]["obligation_id"] == key[1] and answer["gaps"]}
             questions = [{**{key: value for key, value in item.items() if key not in {"not_asked", "reason"}},
-                          "supported": True} if item["obligation_id"] in shared else item
+                          "supported": True, **why.get(item["obligation_id"], {})} if item["obligation_id"] in shared else item
                          for item in package["proof_obligations"]]
             full = {**package, "proof_obligations": questions}
             asks = any(item.get("supported") for item in package["proof_obligations"])
@@ -185,7 +191,7 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                     states.append({"status": own.get("row_status", {}).get(row_id, own["status"])})
                 if role != "worker":
                     states = [state for state in states if state["status"] != "not_dispatched"]
-                elif states:
+                else:
                     # A question that its own row never got answered leaves this row just as incomplete.
                     states.extend({"status": row["execution_completion"]} for row in missing)
                 outcomes[role] = {
