@@ -122,7 +122,7 @@ from appsec_review.retrieval.core import (
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.club_gate import RatingContext, gate_propositions
+from appsec_review.review.club_gate import RatingContext, check_ratings, gate_propositions
 from appsec_review.review.independent_club import (
     JOB_ID,
     JOB_NAME,
@@ -598,6 +598,8 @@ def build_job(
                 manager_kwargs["clock_ns"] = clock_ns
             if issue_gate is not None:
                 manager_kwargs["issue_gate"] = deciding(unit, issue_gate, core)
+                if issue_gate.vetting.rates:
+                    manager_kwargs["check_ratings"] = lambda ratings: check_ratings(ratings, _review_settings(unit))
 
             manager = ClubManager(**manager_kwargs)
             result = manager.run()

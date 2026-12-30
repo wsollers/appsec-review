@@ -15,12 +15,13 @@ from appsec_review.config.independent_club import parse_independent_club_setting
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.job_independent_review_club import job as club_job
 from appsec_review.jobs.job_independent_review_club.manager import ClubManager
 from appsec_review.jobs.job_independent_review_club.publication import serialize_club_run_result
 from appsec_review.review import cells
 from appsec_review.review.issue_stream import Rating, Reachability, decide
-from appsec_review.review.lead_first_check import ReachabilityMissingError
+from appsec_review.review.lead_first_check import ReachabilityMissingError, UnusableAnswersError
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.pre_vetting import scored_with
 from appsec_review.storage import canonical_json
@@ -430,6 +431,13 @@ def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: Ve
             config=SimpleNamespace(job_id=club_job.JOB_ID, vetting=vetting, settings={}, typed_settings=settings)))
 
 
+class Refusing(Club):
+    """No model rates a claim."""
+
+    def _rate(self, task: Any) -> ModelResult:
+        raise ProviderError("Refused.", retryable=False, code="content_filter")
+
+
 def _handler(name: str, infer: Any) -> Callable[[Any], Any]:
     return next(unit.handler for unit in club_job.build_job(infer=infer, repository_root=REPO_ROOT).units
                 if unit.unit_id == name)
@@ -514,3 +522,20 @@ def test_the_club_job_publishes_what_the_lead_withdrew(area, monkeypatch) -> Non
         "no_claim", [SEVERE[0]])
     done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
     assert (done["propositions_withdrawn"], done["verifier_handoffs_emitted"]) == (1, 0)
+
+
+def test_a_club_of_one_area_stops_when_the_model_rates_none_of_its_claims(area, monkeypatch) -> None:
+    claims = [(f"exec_sql builds part {number} of its query from raw.", *SEVERE[1:]) for number in range(12)]
+    target = area()
+    unit = _unit(target, monkeypatch)
+    with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+        _handler("club.run_teams", Refusing(claims))(unit)
+    assert list(unit.unit_root.iterdir()) == []
+
+
+def test_a_club_whose_few_claims_have_no_rating_reports_that(area, monkeypatch) -> None:
+    published = _handler("club.run_teams", Refusing([SEVERE, MINOR]))(_unit(area(), monkeypatch))
+
+    assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap["reason"] for gap in published["gaps"] if gap["scope_id"] == "club_claim_scoring"] == [
+        "none of the club's claims (2) has a rating: refused (2)"]

@@ -471,8 +471,9 @@ batches and then left unscored. A rate limit is waited out. After a refusal the 
 configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
 job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
 `UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims, have no usable
-answer, over all of them or over the last ones in a row, and for claims not only because of one package. Each lane checks the claims it has rated so far, and
-`merge.claims` checks those of both lanes together
+answer, over all of them or over the last ones in a row, and for claims not only because of one package. Each lane
+checks the claims it has rated so far, and `merge.claims` checks those of both lanes together. The club's claims are
+checked after each area and once more at the end
 ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`). A job also stops, with
 `ScoringLimitError`, before the run asks more scoring questions than `first_check.max_questions`

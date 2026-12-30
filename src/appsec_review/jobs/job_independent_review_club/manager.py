@@ -143,7 +143,7 @@ from appsec_review.review.independent_club import (
     refine_club_proposition_cwe,
     statement_text,
 )
-from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord
+from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord, Rating
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import (
     CellStatus,
@@ -5621,9 +5621,11 @@ class ClubManager:
         model_inflight_caps: Mapping[str, int] | None = None,
         response_remediation_attempts: int | None = None,
         issue_gate: Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], Sequence[IssueRecord]] | None = None,
+        check_ratings: Callable[[Sequence[tuple[str, Rating]]], str | None] | None = None,
     ) -> None:
         """``issue_gate`` decides all propositions of an area at once, before any is challenged. It gets a function that
-        says whether to stop asking. ``None``: every proposition is challenged."""
+        says whether to stop asking. ``None``: every proposition is challenged. ``check_ratings`` gets the area and the
+        rating of every proposition at the end. It raises when the ratings can't be used, or returns the text of a gap."""
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
         if scope.leaked_sast_fields:
@@ -5644,6 +5646,7 @@ class ClubManager:
         self._retry_backoff_seconds = tuple(retry_backoff_seconds)
         self._response_remediation_attempts = response_remediation_attempts
         self._issue_gate = issue_gate
+        self._check_ratings = check_ratings
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -10837,6 +10840,13 @@ class ClubManager:
                 order={found: COPY_ORDER[record.outcome] for found, record in issue_records.items()},
             )
             propositions_deduplicated = max(0, len(sorted_raw_props) - len(ordered_props))
+            unrated = self._check_ratings([
+                (prop.area_id, issue_records[prop.proposition_id].rating) for prop in sorted_raw_props
+            ]) if self._check_ratings is not None else None
+            if unrated is not None:
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP, unrated, unit_id=self._unit_id, scope_id=SCORING_STAGE, retryable=False,
+                ))
             scoring = budget_end(
                 SCORING_STAGE,
                 {found: record.rating.missing_because for found, record in issue_records.items()},

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
@@ -17,12 +18,12 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
 )
 from appsec_review.observability.findings.independent_club import _enrich_propositions
 from appsec_review.review.claims import claim_identity
-from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
+from appsec_review.review.club_gate import ClaimPlaces, check_ratings, gate_propositions
 from appsec_review.review.independent_club import deduplicate_verifier_propositions
 from appsec_review.review.issue_stream import (
     IssueGateWriter, Rating, decide, filtered_issues, gate_decisions, gate_records, merge_records, set_aside_issues,
 )
-from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
 from appsec_review.review.ledger import ClaimView
 from appsec_review.review.models import Claim, ClaimState, Lane, SecurityPredicate
 from appsec_review.review.pre_vetting import IssueLocation, scored_with
@@ -344,6 +345,40 @@ def test_a_club_statement_and_a_lane_claim_with_one_id_are_two_issues(club, tmp_
     assert [(issue.claim["claim_id"], issue.claim["statement"]) for issue in issues if issue.source == "club"] == (
         [(own_id, prop.neutral_predicate)] if said == "high" else [])
     assert verified.counts["promoted_findings"] == len(model.verified) == int(said == "high")
+
+
+class Refusing(Model):
+    """No model rates a claim."""
+
+    def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
+        if request.schema == SCORE:
+            raise ProviderError("Refused.", retryable=False, code="content_filter")
+        return super().__call__(request, timeout_seconds=timeout_seconds)
+
+
+def test_a_review_that_can_rate_no_claim_of_the_club_reports_that(club, tmp_path) -> None:
+    model = Refusing()
+    verified, _report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+    assert not model.verified
+    assert "club_claim_scoring: none of the club's claims (1) has a rating: refused (1)" in verified.gaps
+
+
+@pytest.mark.parametrize(("areas", "stops", "gap"), [
+    ([{"refused": 12}], True, None),
+    ([{"refused": 6}, {"refused": 6}], True, None),
+    ([{"refused": 12}, {None: 2}], False, None),                                     # one odd area is no broken model
+    ([{"refused": 2}, {"timeout": 1}], False, "none of the club's claims (3) has a rating: refused (2), timeout (1)"),
+    ([{"budget": 12}, {"undecided": 1}], False, None),                               # not the model's doing
+    ([{None: 200, "refused": 12}], False, None),
+])
+def test_the_last_look_at_the_ratings_of_the_club(settings, areas, stops, gap) -> None:  # noqa: F811
+    ratings = [(f"area-{number}", LOW if cause is None else Rating(cause=cause))
+               for number, causes in enumerate(areas) for cause, count in causes.items() for _ in range(count)]
+    if stops:
+        with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+            check_ratings(ratings, settings)
+    else:
+        assert check_ratings(ratings, settings) == gap
 
 
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:

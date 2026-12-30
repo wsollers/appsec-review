@@ -156,7 +156,7 @@ from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.club_gate import (
-    SCORING_STAGE, RatingContext, gate_propositions, not_vetted, ratings_to_keep,
+    SCORING_STAGE, RatingContext, check_ratings, gate_propositions, not_vetted, ratings_to_keep,
 )
 from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.issue_stream import LaneClaim, lane_claims
@@ -2625,6 +2625,7 @@ def preverify_independent_club_propositions(
         vetted = list(enumerate(propositions))
         set_aside: list[dict[str, Any]] = []
         scoring = None
+        unrated: str | None = None
         asked_again: dict[str, int] = {}
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
@@ -2644,6 +2645,9 @@ def preverify_independent_club_propositions(
                     budget=JobBudget(attempt_root / "budget", settings.budgets, _new_timing_mode="active_v2"),
                     infer=infer, schemas=schemas),
                 settings=settings, open_sources=open_sources, slots=model_slots, ratings=ratings)
+            if issue_gate.vetting.rates:
+                unrated = check_ratings(
+                    ((prop.area_id, record.rating) for prop, record in zip(propositions, records, strict=True)), settings)
             decided = list(zip(vetted, records, strict=True))
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
@@ -4011,6 +4015,8 @@ def preverify_independent_club_propositions(
 
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
     preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
+    if unrated is not None:
+        preverify_gaps.append(f"{SCORING_STAGE}: {unrated}")
     for work in verified_work:
         for run in work.verifiers:
             if run.outcome.record.status is not CellStatus.SUCCEEDED:

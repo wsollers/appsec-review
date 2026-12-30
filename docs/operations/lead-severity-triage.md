@@ -281,9 +281,13 @@ attempt. The hunt and the lead packages are rated in processes of their own, so 
 claims of both together, before anything else is paid for. One package that no model can answer about doesn't stop the
 job, however many claims it has: at least three packages must have claims without a usable answer, and there must be more
 of them than the share without the package that has the most, too. `merge.claims` also stops a review that has only one or
-two packages in all. The claims without an answer are held as `not_scored` either way. `job_independent_review_club` rates its claims itself and has a
-count of its own, and so has the review when it rates the ones that the club left open. The message then says "scoring
+two packages in all. The claims without an answer are held as `not_scored` either way. The message then says "scoring
 stopped" and names the claims.
+
+`job_independent_review_club` rates its claims itself and has a count of its own, and so has the review when it rates the
+ones that the club left open. Both look once more when the last area is rated, so a club with one or two areas stops too. If
+the model rated none of the club's claims and they are too few for a stop (fewer than 10), the job goes on with the gap
+`none of the club's claims (3) has a rating: refused (3)`, under `club_claim_scoring`.
 
 A model that breaks late would stay below that share for a long time, and in a large review until the end. So the share
 also holds for the last issues in a row. There are as many of them as it takes for 10 to be the share, 100 at `0.1`, and

@@ -8,7 +8,7 @@ the review doesn't pay for them twice, and doesn't take over one that it would h
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -17,9 +17,10 @@ from .credential_context import names_credential
 from .independent_club import NeutralVerifierProposition, claim_ids_by_statement, stated_claim
 from .issue_gate import IssueGate, ScoredIssue
 from .issue_stream import COPY_ORDER, NOT_RATED, IssueRecord, Rating
+from .lead_first_check import NOT_THE_MODELS
 from .lead_triage import run_queue
 from .models import SecurityPredicate
-from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, score_issues
+from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, check_claims_usable, score_issues
 from .without_input import SECRET_FAMILY
 
 LANE = "club"
@@ -109,6 +110,24 @@ def gate_propositions(
             if stated not in records or COPY_ORDER[record.outcome] < COPY_ORDER[records[stated].outcome]:
                 records[stated] = record
     return tuple(records[stated_claim(prop)] for prop in propositions)
+
+
+def check_ratings(ratings: Iterable[tuple[str, Rating]], settings: Any) -> str | None:
+    """The gate's last look at the claims of the club, each with its area. A stop costs less than a result without ratings.
+
+    ``score_issues`` looks after every area, and waits for claims of several areas before it stops. Here no area comes any
+    more, so a club with one or two of them stops too, with ``UnusableAnswersError``. Too few claims for a stop can still
+    have no rating at all because of the model. That is no working club either, and the text of its gap is returned.
+    """
+    areas: dict[str, Counter[str | None]] = {}
+    for area_id, rating in ratings:
+        areas.setdefault(area_id, Counter())[rating.missing_because] += 1
+    check_claims_usable(areas.values(), settings, complete=True)
+    causes = sum(areas.values(), Counter())
+    if causes[None] or NOT_THE_MODELS.issuperset(causes):
+        return None
+    return (f"none of the club's claims ({causes.total()}) has a rating: "
+            + ", ".join(f"{cause} ({count})" for cause, count in causes.most_common()))
 
 
 def decision(record: IssueRecord) -> dict[str, Any]:
