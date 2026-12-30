@@ -35,6 +35,7 @@ SEVERE = ("exec_sql builds its query from raw.", "sql_injection", "CWE-89")
 MINOR = ("exec_sql opens the path that raw names.", "path_traversal", "CWE-22")
 OPEN = ("exec_sql hands raw to a shell.", "command_injection", "CWE-78")
 COPY = ("raw can end the query of exec_sql.", *SEVERE[1:], "names only the function")    # a second claim about SEVERE
+TWIN = ("exec_sql names the table t in its query.", *SEVERE[1:])                         # another one, with the same claim id
 RATINGS = {"severe": Rating(floor="high", ceiling="high"), "minor": Rating(floor="low", ceiling="low"),
            "refused": Rating(cause="refused"), "budget": Rating(cause="budget"), "stopped": Rating(cause="stopped")}
 HELD = {"no_route_found": Reachability("no_route_found"),
@@ -146,6 +147,7 @@ def _run(area: SimpleNamespace, club: Club, gate: Gate | None, *, bounces: int =
 
 def _outcomes(result: Any) -> dict[str, str]:
     """What was published, by text."""
+    assert len({prop.neutral_predicate for prop in result.verifier_propositions}) == len(result.verifier_propositions)
     return {prop.neutral_predicate: result.issue_decisions[prop.proposition_id]["outcome"]
             for prop in result.verifier_propositions}
 
@@ -266,26 +268,34 @@ def test_a_proposition_that_nobody_was_asked_about_is_a_gap(area, cause, named) 
     assert _outcomes(result)[MINOR[0]] == "not_scored"
 
 
-@pytest.mark.parametrize("low_one", [SEVERE, COPY], ids=["both_places", "one_place"])
+def _linked(result: Any) -> dict[str, list[str]]:
+    """Which other statements each published one names as about the same place, by text."""
+    text = {prop.proposition_id: prop.neutral_predicate for prop in result.verifier_propositions}
+    return {prop.neutral_predicate: [text[other] for other in prop.same_place_as] for prop in result.verifier_propositions}
+
+
+@pytest.mark.parametrize(("low_one", "waiting"), [(SEVERE, COPY), (COPY, SEVERE), (TWIN, SEVERE)],
+                         ids=["both_places", "one_place", "one_claim_id"])
 @pytest.mark.parametrize("cause", ["budget", "refused", "no_route_found", "missing_fact"])
-def test_a_low_rated_copy_never_hides_a_claim_that_waits(area, cause, low_one) -> None:
-    waiting = COPY if low_one is SEVERE else SEVERE
+def test_a_low_rated_statement_never_hides_another_one_that_waits(area, cause, low_one, waiting) -> None:
     target, gate = area(), Gate({low_one[0]: "minor", waiting[0]: cause})
     outcome = cause if cause in HELD else "not_scored"
     for number, rows in enumerate(([low_one, waiting], [waiting, low_one])):
         target.attempt_root = target.attempt_root.with_name(f"attempt_{number + 1:04d}")
         result = _run(target, Club(rows), gate)
 
-        assert _outcomes(result) == {waiting[0]: outcome}
+        assert _outcomes(result) == {low_one[0]: "below_severity", waiting[0]: outcome}
+        assert _linked(result) == {low_one[0]: [waiting[0]], waiting[0]: [low_one[0]]}
+        assert (result.accounting.verifier_handoffs_emitted, result.accounting.verifier_handoff_places) == (2, 1)
         assert dict(result.accounting.propositions_set_aside) == {"below_severity": 1, outcome: 1}
         gaps = [gap for gap in result.producer_gaps if gap["scope_id"] == "club_claim_scoring"]
         assert len(gaps) == (cause == "budget")
 
 
-def test_a_claim_without_a_score_is_a_gap_even_if_a_copy_of_it_goes_on(area) -> None:
+def test_a_claim_without_a_score_is_a_gap_even_if_another_one_about_its_place_goes_on(area) -> None:
     result = _run(area(), Club([COPY, SEVERE]), Gate({SEVERE[0]: "severe", COPY[0]: "budget"}))
 
-    assert _outcomes(result) == {SEVERE[0]: "passed"}
+    assert _outcomes(result) == {SEVERE[0]: "passed", COPY[0]: "not_scored"}
     assert dict(result.accounting.propositions_set_aside) == {"not_scored": 1}
     assert [gap["code"] for gap in result.producer_gaps if gap["scope_id"] == "club_claim_scoring"] == ["truncated"]
 
@@ -298,6 +308,30 @@ def test_a_set_aside_claim_that_the_lead_repeats_is_one_proposition(area, bounce
     assert club.challenged == [[SEVERE[0]]]                                          # nothing new to challenge
     assert result.accounting.propositions_emitted == 2
     assert dict(result.accounting.propositions_set_aside) == {"below_severity": 1}
+
+
+@pytest.mark.parametrize("again", [[OPEN, TWIN], [TWIN, OPEN]], ids=["new_one_last", "new_one_first"])
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_a_claim_added_after_a_challenge_leaves_a_waiting_one_with_the_same_id_alone(area, again, bounces) -> None:
+    club = Club([OPEN, SEVERE], again=again)
+    result = _run(area(), club, Gate({OPEN[0]: "severe", SEVERE[0]: "no_route_found", TWIN[0]: "minor"}), bounces=bounces)
+
+    assert all(texts == [OPEN[0]] for texts in club.challenged)
+    assert _outcomes(result) == {OPEN[0]: "passed", SEVERE[0]: "no_route_found", TWIN[0]: "below_severity"}
+    assert _blue(result) == {OPEN[0]: ("contradicts", True), SEVERE[0]: (None, False), TWIN[0]: (None, False)}
+    assert len({prop.claim_id for prop in result.verifier_propositions}) == 3
+
+
+@pytest.mark.parametrize("again", [[SEVERE, TWIN], [TWIN, SEVERE], [TWIN], [SEVERE]], ids=[
+    "both", "both_turned_round", "only_the_other_one", "only_the_challenged_one"])
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_a_challenge_stays_with_its_statement_when_a_set_aside_one_has_the_same_claim_id(area, again, bounces) -> None:
+    result = _run(area(), Club([SEVERE, TWIN], again=again), Gate({SEVERE[0]: "severe", TWIN[0]: "minor"}), bounces=bounces)
+
+    kept = SEVERE in again
+    assert _blue(result) == {TWIN[0]: (None, False), **({SEVERE[0]: ("contradicts", True)} if kept else {})}
+    assert _outcomes(result) == {TWIN[0]: "below_severity", **({SEVERE[0]: "passed"} if kept else {})}
+    assert len(_without_claim(result)) == (not kept)
 
 
 def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: VettingSettings = VettingSettings(),
@@ -383,3 +417,21 @@ def test_the_club_job_rates_its_propositions_before_the_challenge(area, monkeypa
         toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
     assert [said["scored_with"] for said in state["issue_decisions"].values()] == [
         scored_with(review, VettingSettings(), REPO_ROOT)] * 2
+
+
+@pytest.mark.parametrize("claims", [[TWIN, SEVERE], [SEVERE, TWIN]], ids=["mild_first", "severe_first"])
+def test_the_club_job_rates_and_publishes_every_statement_about_one_place(area, monkeypatch, claims) -> None:
+    club, target = Club(claims), area()
+    published = _handler("club.run_teams", club)(_unit(target, monkeypatch))
+
+    assert set(club.rated) == {SEVERE[0], TWIN[0]}
+    assert club.challenged and all(texts == [SEVERE[0]] for texts in club.challenged)
+    state = json.loads((target.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
+    rows = {row["neutral_predicate"]: row for row in state["verifier_propositions"]}
+    assert {text: state["issue_decisions"][row["proposition_id"]]["outcome"] for text, row in rows.items()} == {
+        SEVERE[0]: "passed", TWIN[0]: "below_severity"}
+    assert rows[SEVERE[0]]["same_place_as"] == [rows[TWIN[0]]["proposition_id"]]
+    assert len({row["claim_id"] for row in rows.values()}) == 2
+    done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
+    assert (done["propositions_set_aside"], done["verifier_handoffs_emitted"], done["verifier_handoff_places"]) == (
+        {"below_severity": 1}, 2, 1)

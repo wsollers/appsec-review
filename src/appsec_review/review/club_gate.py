@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .credential_context import names_credential
-from .independent_club import NeutralVerifierProposition
+from .independent_club import NeutralVerifierProposition, claim_ids_by_statement, stated_claim
 from .issue_gate import IssueGate, ScoredIssue
 from .issue_stream import COPY_ORDER, NOT_RATED, IssueRecord, Rating
 from .lead_triage import run_queue
@@ -67,14 +67,16 @@ def gate_propositions(
 ) -> tuple[IssueRecord, ...]:
     """One record per proposition, in their order, which is also that of ``places``.
 
-    An area is settled in one call, as a package of a lane is. A claim that the club raised in several areas goes on
-    if one of them does, and is only below the setting if all of them are. ``ratings`` has earlier ratings by
-    proposition id: a valid one is kept, any other claim is asked about. After ``stop`` no new question is asked:
-    a claim without a rating stays without one, and one whose reachability wasn't asked about goes on as ``unknown``.
+    An area is settled in one call, as a package of a lane is. Every statement is an issue of its own there, also where
+    several are about the same place and weakness type and so have the same claim id. A statement that the club made in
+    several areas goes on if one of them does, and is only below the setting if all of them are. ``ratings`` has earlier
+    ratings by proposition id: a valid one is kept, any other claim is asked about. After ``stop`` no new question is
+    asked: a claim without a rating stays without one, and one whose reachability wasn't asked about goes on as
+    ``unknown``.
     """
-    areas: dict[str, dict[str, _Claim]] = {}
+    areas: dict[str, dict[tuple[str, str], _Claim]] = {}
     for prop, found in zip(propositions, places, strict=True):
-        claim = areas.setdefault(prop.area_id, {}).setdefault(prop.claim_id, _Claim(prop))
+        claim = areas.setdefault(prop.area_id, {}).setdefault(stated_claim(prop), _Claim(prop))
         claim.affected.update(found.affected)
         claim.evidence.update(found.evidence)
         rating = (ratings or {}).get(prop.proposition_id)
@@ -82,29 +84,31 @@ def gate_propositions(
             claim.rating = rating
     sources, close = open_sources() if open_sources is not None and gate.vetting.rates else (None, None)
 
-    def settle(area_id: str) -> Mapping[str, IssueRecord]:
+    def settle(area_id: str) -> Mapping[tuple[str, str], IssueRecord]:
         claims = areas[area_id]
+        ids = claim_ids_by_statement(claims)
         scores = score_issues(
             context, settings, scope_id=area_id, lane=LANE, vetting=gate.vetting, stop=stop,
-            issues=[_issue(claim, sources, settings.reach_judgments.max_function_lines) for claim in claims.values()
-                    if claim.rating is None]
+            issues=[_issue(ids[stated], claim, sources, settings.reach_judgments.max_function_lines)
+                    for stated, claim in claims.items() if claim.rating is None]
         ) if gate.vetting.rates else {}
-        return gate.settle(LANE, area_id, [
-            _scored(claim_id, claim, claim.rating or (
-                Rating.from_score(scores[claim_id]) if claim_id in scores else NOT_RATED))
-            for claim_id, claim in claims.items()], stop=stop)
+        settled = gate.settle(LANE, area_id, [
+            _scored(ids[stated], claim, claim.rating or (
+                Rating.from_score(scores[ids[stated]]) if ids[stated] in scores else NOT_RATED))
+            for stated, claim in claims.items()], stop=stop)
+        return {stated: settled[ids[stated]] for stated in claims}
 
     try:
         settled = run_queue(settle, tuple(areas), slots=slots, name="club-gate")
     finally:
         if close is not None:
             close()
-    records: dict[str, IssueRecord] = {}
+    records: dict[tuple[str, str], IssueRecord] = {}
     for by_claim in settled:
-        for claim_id, record in by_claim.items():
-            if claim_id not in records or COPY_ORDER[record.outcome] < COPY_ORDER[records[claim_id].outcome]:
-                records[claim_id] = record
-    return tuple(records[prop.claim_id] for prop in propositions)
+        for stated, record in by_claim.items():
+            if stated not in records or COPY_ORDER[record.outcome] < COPY_ORDER[records[stated].outcome]:
+                records[stated] = record
+    return tuple(records[stated_claim(prop)] for prop in propositions)
 
 
 def decision(record: IssueRecord) -> dict[str, Any]:
@@ -141,13 +145,14 @@ def not_vetted(index: int, prop: NeutralVerifierProposition, record: IssueRecord
     """The row of a proposition that no verifier saw."""
     return {
         "idx": index, "proposition_id": prop.proposition_id, "claim_id": prop.claim_id, "area_id": prop.area_id,
-        "cwe_id": prop.cwe_id, "security_predicate": prop.security_predicate.value, **decision(record)}
+        "cwe_id": prop.cwe_id, "security_predicate": prop.security_predicate.value, "statement": prop.neutral_predicate,
+        **({"same_place_as": list(prop.same_place_as)} if prop.same_place_as else {}), **decision(record)}
 
 
-def _scored(claim_id: str, claim: _Claim, rating: Rating) -> ScoredIssue:
+def _scored(issue_id: str, claim: _Claim, rating: Rating) -> ScoredIssue:
     prop = claim.prop
     return ScoredIssue(
-        issue_id=claim_id, weaknesses=(prop.cwe_id,) if prop.cwe_id else (), statement=prop.neutral_predicate,
+        issue_id=issue_id, weaknesses=(prop.cwe_id,) if prop.cwe_id else (), statement=prop.neutral_predicate,
         locations=tuple({"path": place.path, "start_line": place.start_line, "end_line": place.end_line}
                         for place in sorted(claim.affected)),
         rating=rating, facts={"family": SECRET_FAMILY} if not rating.rated and _names_secret(prop) else {})
@@ -163,7 +168,7 @@ def _names_secret(prop: NeutralVerifierProposition) -> bool:
     return prop.security_predicate in SECRET_PREDICATES and names_credential(prop.neutral_predicate)
 
 
-def _issue(claim: _Claim, sources: Any, part_lines: int) -> ScoringIssue:
+def _issue(issue_id: str, claim: _Claim, sources: Any, part_lines: int) -> ScoringIssue:
     """The claim with the whole functions that it is about and those that hold its evidence, in parts if they are long.
 
     When the request has no room for all of it, the scorer keeps the parts that show one of the issue's locations. A
@@ -182,7 +187,7 @@ def _issue(claim: _Claim, sources: Any, part_lines: int) -> ScoringIssue:
             locations.add(function)
     prop = claim.prop
     return ScoringIssue(
-        issue_id=prop.claim_id, weakness=prop.cwe_id, statement=prop.neutral_predicate,
+        issue_id=issue_id, weakness=prop.cwe_id, statement=prop.neutral_predicate,
         locations=tuple(sorted(locations)), predicate=prop.security_predicate.value,
         excerpts=tuple(part for place in sorted(shown) for part in _parts(place, sources, part_lines)))
 

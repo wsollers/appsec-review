@@ -9,7 +9,7 @@ propositions to the downstream independent verifier and deterministic adjudicato
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 import hashlib
@@ -23,7 +23,7 @@ from appsec_review.review.claims import (
     normalize_cwe,
     normalize_security_predicate,
 )
-from appsec_review.review.identity import sha256_hex
+from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
     SECURITY_PREDICATE_CWE_ROLLUP,
     Predicate,
@@ -392,6 +392,8 @@ class NeutralVerifierProposition:
     blue_disposition: BlueChallengeDisposition | None
     forbidden_markers: tuple[str, ...] = ()
     origin_actor_records: tuple[dict[str, Any], ...] = ()
+    # Other statements about the same place, weakness type and predicate, by proposition id. No verifier is told.
+    same_place_as: tuple[str, ...] = ()
 
     def verifier_view(self) -> dict[str, Any]:
         return {
@@ -416,6 +418,7 @@ class NeutralVerifierProposition:
             "forbidden_markers_sha256": [sha256_hex(marker) for marker in self.forbidden_markers],
             "forbidden_markers": list(self.forbidden_markers),
             "origin_actor_records": [dict(item) for item in self.origin_actor_records],
+            **({"same_place_as": list(self.same_place_as)} if self.same_place_as else {}),
         }
 
 
@@ -509,6 +512,7 @@ class ClubCohortAccounting:
     work_complete: bool = True
     stage_stall_seconds: int = 0
     propositions_set_aside: Mapping[str, int] = field(default_factory=dict)
+    verifier_handoff_places: int = 0        # ``verifier_handoffs_emitted`` counts statements, also several about one place
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -559,6 +563,7 @@ class ClubCohortAccounting:
             "lead_blue_disagreements_preserved": self.lead_blue_disagreements_preserved,
             "autonomous_followups_by_resolution": dict(sorted(self.autonomous_followups_by_resolution.items())),
             "verifier_handoffs_emitted": self.verifier_handoffs_emitted,
+            "verifier_handoff_places": self.verifier_handoff_places,
             "missing_sources_by_kind": dict(sorted(self.missing_sources_by_kind.items())),
         }
 BROAD_UMBRELLA_CWE_IDS: frozenset[str] = frozenset({
@@ -1068,6 +1073,58 @@ def primary_construct_entities(affected_entities: Sequence[str]) -> frozenset[st
     return non_coarse if non_coarse else frozenset(cleaned)
 
 
+def statement_text(statement: str) -> str:
+    """The words of a claim without their spacing. Two claims make the same statement only if these are equal."""
+    return " ".join(statement.split())
+
+
+def stated_claim(prop: NeutralVerifierProposition) -> tuple[str, str]:
+    """What tells the club's claims apart. ``claim_identity`` alone has no statement: two faults of a function share it."""
+    return prop.claim_id, statement_text(prop.neutral_predicate)
+
+
+def claim_ids_by_statement(claims: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """An id for each ``stated_claim``: its claim id, if no other statement has that one too.
+
+    Of several statements the one with the lowest hash keeps the claim id, the others get one of their own. So neither the
+    order of the answers nor what became of a statement decides, and a restart comes to the same ids.
+    """
+    statements: dict[str, set[str]] = {}
+    for claim_id, statement in claims:
+        statements.setdefault(claim_id, set()).add(statement)
+    found: dict[tuple[str, str], str] = {}
+    for claim_id, several in statements.items():
+        first, *others = sorted(several, key=lambda statement: (sha256_hex(statement), statement))
+        found[claim_id, first] = claim_id
+        for statement in others:
+            found[claim_id, statement] = make_id("claim", 1, {"same_place_as": claim_id, "statement": statement})
+    return found
+
+
+def count_places(linked: Iterable[tuple[str, Sequence[str]]]) -> int:
+    """How many places the statements are about, each given as its proposition id and ``same_place_as``."""
+    return len({min((proposition_id, *others)) for proposition_id, others in linked})
+
+
+def _joined(size: int, pairs: Iterable[tuple[int, int]]) -> list[list[int]]:
+    """The groups that the pairs make of the numbers below ``size``, by their lowest number."""
+    lowest = list(range(size))
+
+    def find(idx: int) -> int:
+        while lowest[idx] != idx:
+            lowest[idx] = lowest[lowest[idx]]
+            idx = lowest[idx]
+        return idx
+
+    for left, right in pairs:
+        one, other = sorted((find(left), find(right)))
+        lowest[other] = one
+    groups: dict[int, list[int]] = {}
+    for idx in range(size):
+        groups.setdefault(find(idx), []).append(idx)
+    return list(groups.values())
+
+
 @dataclass(frozen=True, slots=True)
 class _CanonicalizedPropositionItem:
     prop: NeutralVerifierProposition
@@ -1183,9 +1240,13 @@ def deduplicate_verifier_propositions(
     accepted_cwe_ids: Collection[str] | None = None,
     order: Mapping[str, int] | None = None,
 ) -> tuple[NeutralVerifierProposition, ...]:
-    """Refine umbrella CWEs and merge cross-team duplicate propositions deterministically.
+    """Refine umbrella CWEs and merge what several teams or areas stated in the same words.
 
-    Among duplicates the one whose proposition id has the lowest number in ``order`` stays (``issue_stream.COPY_ORDER``),
+    Propositions with the same weakness type and predicate about the same construct are one place. Only equal statements
+    are merged there, since one function can have several such faults. The others stay apart, each with its own evidence
+    and readers, name each other in ``same_place_as``, and get claim ids of their own (``claim_ids_by_statement``).
+
+    Among copies the one whose proposition id has the lowest number in ``order`` stays (``issue_stream.COPY_ORDER``),
     so that a copy that the issue gate rated low never replaces one that goes on or still waits.
     """
     if not propositions:
@@ -1240,37 +1301,26 @@ def deduplicate_verifier_propositions(
     merged_all: list[NeutralVerifierProposition] = []
     for bkey in sorted(buckets):
         bucket = sorted(buckets[bkey], key=lambda it: it.rank_key())
-        parent = list(range(len(bucket)))
+        near = [
+            (i, j)
+            for i in range(len(bucket))
+            for j in range(i + 1, len(bucket))
+            if bucket[i].prop.claim_id == bucket[j].prop.claim_id
+            or (bucket[i].constructs and bool(bucket[i].constructs & bucket[j].constructs))
+        ]
+        said = [statement_text(item.prop.neutral_predicate) for item in bucket]
+        copies = _joined(len(bucket), ((i, j) for i, j in near if said[i] == said[j]))
+        merged = {group[0]: _merge_proposition_cluster([bucket[idx] for idx in group]) for group in copies}
+        for place in _joined(len(bucket), near):
+            here = [merged[idx] for idx in place if idx in merged]
+            ids = sorted(prop.proposition_id for prop in here)
+            merged_all.extend(
+                replace(prop, same_place_as=tuple(other for other in ids if other != prop.proposition_id)) for prop in here)
 
-        def _find(idx: int) -> int:
-            while parent[idx] != idx:
-                parent[idx] = parent[parent[idx]]
-                idx = parent[idx]
-            return idx
-
-        def _union(left: int, right: int) -> None:
-            rl, rr = _find(left), _find(right)
-            if rl != rr:
-                if rl < rr:
-                    parent[rr] = rl
-                else:
-                    parent[rl] = rr
-
-        for i in range(len(bucket)):
-            for j in range(i + 1, len(bucket)):
-                if bucket[i].prop.claim_id == bucket[j].prop.claim_id or (
-                    bucket[i].constructs and bool(bucket[i].constructs & bucket[j].constructs)
-                ):
-                    _union(i, j)
-
-        clusters: dict[int, list[_CanonicalizedPropositionItem]] = {}
-        for idx, item in enumerate(bucket):
-            clusters.setdefault(_find(idx), []).append(item)
-
-        for root_idx in sorted(clusters):
-            merged_all.append(_merge_proposition_cluster(clusters[root_idx]))
-
-    return tuple(sorted(merged_all, key=lambda p: (p.claim_id, p.area_id, p.proposition_id)))
+    claim_ids = claim_ids_by_statement(map(stated_claim, merged_all))
+    return tuple(sorted(
+        (replace(prop, claim_id=claim_ids[stated_claim(prop)]) for prop in merged_all),
+        key=lambda p: (p.claim_id, p.area_id, p.proposition_id)))
 
 
 def derive_club_model_inflight_caps(

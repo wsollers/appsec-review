@@ -52,6 +52,7 @@ from appsec_review.review.independent_club import (
     ComponentBoardItem,
     NeutralVerifierProposition,
     SelectionProvenance,
+    count_places,
     deduplicate_verifier_propositions,
     primary_construct_entities,
     refine_club_proposition_cwe,
@@ -377,6 +378,23 @@ def test_cross_team_dedup_merges_refined_propositions_and_enforces_dual_team_bli
         origin_actor_records=(actor_b,),
     )
 
+    # Said in other words it is no copy: another reader may mean another fault of the function. Each keeps its own evidence.
+    for one, other in ((prop_team_a, prop_team_b), (snap_a, snap_b), (entry_a, entry_b)):
+        for given in ([one, other], [other, one]):
+            apart = {prop.proposition_id: prop for prop in deduplicate_verifier_propositions(given)}
+            assert set(apart) == {one.proposition_id, other.proposition_id}
+            for mine, its in ((one, other), (other, one)):
+                kept = apart[mine.proposition_id]
+                assert kept.neutral_predicate == mine.neutral_predicate
+                assert kept.same_place_as == (its.proposition_id,)
+                assert kept.admitted_evidence_ids == mine.admitted_evidence_ids
+                assert kept.origin_actor_records == mine.origin_actor_records
+            assert len({prop.claim_id for prop in apart.values()}) == 2
+
+    prop_team_b, snap_b, entry_b = (
+        replace(copy, neutral_predicate=f"  {said.neutral_predicate} ".replace(" ", "\n ", 3))
+        for copy, said in ((prop_team_b, prop_team_a), (snap_b, snap_a), (entry_b, entry_a)))
+
     # The issue gate let only the second one through: its proposition stays, so what was challenged is what is published.
     assert [prop.proposition_id for prop in deduplicate_verifier_propositions([snap_a, snap_b])] == [snap_a.proposition_id]
     kept, = deduplicate_verifier_propositions([snap_a, snap_b], order={snap_a.proposition_id: 1})
@@ -415,6 +433,7 @@ def test_cross_team_dedup_merges_refined_propositions_and_enforces_dual_team_bli
     assert merged.security_predicate is SecurityPredicate.COMMAND_INJECTION
     assert merged.claim_id == cid_a
     assert merged.proposition_id == prop_team_a.proposition_id
+    assert all(prop.same_place_as == () and "same_place_as" not in prop.to_dict() for prop in dedup_fwd)
     assert set(merged.admitted_evidence_ids) == {sym_verify, sink_gpgv, file_bundle}
     assert merged.graph_scopes == ("scope:bundle_cli", "scope:bundle_service")
     assert merged.disputed_by_embedded_blue is True
@@ -514,6 +533,53 @@ def test_cross_team_dedup_merges_refined_propositions_and_enforces_dual_team_bli
     )
     assert ok_conv_b is False
     assert any("conversation_not_fresh" in g.reason for g in gaps_conv_b)
+
+
+def _read(reader: str, function: str, statement: str) -> NeutralVerifierProposition:
+    """What one reader stated about one function."""
+    symbol, seen = _sym_id(function), _sink_id(f"seen by {reader}")
+    return NeutralVerifierProposition(
+        proposition_id="prp_" + sha256_hex(f"{reader} {function} {statement}")[:24],
+        claim_id=claim_identity((symbol,), "CWE-787", SecurityPredicate.MEMORY_CORRUPTION),
+        area_id=f"area:{reader}", component_id="tiles", neutral_predicate=statement,
+        security_predicate=SecurityPredicate.MEMORY_CORRUPTION, cwe_id="CWE-787",
+        required_predicates=(Predicate.AFFECTED_CONSTRUCT,), affected_entities=(symbol,), admitted_evidence_ids=(symbol, seen),
+        graph_scopes=(), disputed_by_embedded_blue=False, blue_disposition=None, origin_actor_records=({"actor_id": reader},))
+
+
+def test_readers_who_agree_in_the_same_or_in_other_words_all_keep_their_support() -> None:
+    said, in_other_words = "The count is written past the end of sizes.", "sizes has no room for the last count."
+    given = [_read("one", "copy_tiles", said), _read("two", "copy_tiles", f" {said}\n"),
+             _read("three", "copy_tiles", in_other_words), _read("four", "draw_tiles", said)]
+    for order in (given, given[::-1]):
+        found = deduplicate_verifier_propositions(order)
+        support = {prop.neutral_predicate.strip(): (sorted(actor["actor_id"] for actor in prop.origin_actor_records),
+                                                    len(prop.admitted_evidence_ids))
+                   for prop in found if _sym_id("copy_tiles") in prop.affected_entities}
+        assert support == {said: (["one", "two"], 3), in_other_words: (["three"], 2)}
+        assert sorted(actor["actor_id"] for prop in found for actor in prop.origin_actor_records) == ["four", "one", "three", "two"]
+
+        by_id = {prop.proposition_id: prop for prop in found}
+        linked = {prop.neutral_predicate.strip(): [by_id[other].neutral_predicate.strip() for other in prop.same_place_as]
+                  for prop in found if prop.same_place_as}
+        assert linked == {said: [in_other_words], in_other_words: [said]}
+        assert (len(found), count_places((prop.proposition_id, prop.same_place_as) for prop in found)) == (3, 2)
+
+
+def test_only_a_second_statement_gets_a_claim_id_of_its_own() -> None:
+    said, *others = given = [_read("one", "copy_tiles", f"Fault {number} of the function.") for number in range(4)]
+    alone, = deduplicate_verifier_propositions([said])
+    assert alone == said                                                # its ids, its record and what a verifier is asked
+
+    found = {prop.proposition_id: prop for prop in deduplicate_verifier_propositions(given)}
+    assert found.keys() == {prop.proposition_id for prop in given}
+    claim_ids = {name: prop.claim_id for name, prop in found.items()}
+    assert len(set(claim_ids.values())) == 4 and said.claim_id in claim_ids.values()
+    assert all(re.fullmatch(r"claim-[0-9a-f]{64}", claim_id) for claim_id in claim_ids.values())
+    assert claim_ids == {prop.proposition_id: prop.claim_id for prop in deduplicate_verifier_propositions([*others, said])}
+    for prop in given:
+        assert found[prop.proposition_id].verifier_view() == {
+            **prop.verifier_view(), "claim_id": claim_ids[prop.proposition_id]}      # no verifier hears of the others
 
 
 def test_club_manager_end_to_end_refines_cwes_deduplicates_teams_and_validates_schemas(
@@ -769,7 +835,8 @@ def test_club_manager_end_to_end_refines_cwes_deduplicates_teams_and_validates_s
                     "propositions": [
                         {
                             "neutral_predicate": (
-                                "verify_bundle_signature permits leading '-' and '=' and passes selector to gpgv."
+                                "verify_bundle_signature permits leading hyphen and passes token to gpgv "
+                                "without option terminator."
                             ),
                             "security_predicate": "command_injection",
                             "cwe_id": "CWE-88",
@@ -831,7 +898,7 @@ def test_club_manager_end_to_end_refines_cwes_deduplicates_teams_and_validates_s
 
     assert result.accounting.propositions_emitted == 3
     assert result.accounting.propositions_deduplicated == 1
-    assert result.accounting.verifier_handoffs_emitted == 2
+    assert (result.accounting.verifier_handoffs_emitted, result.accounting.verifier_handoff_places) == (2, 2)
     assert result.metrics_document["totals"]["propositions_deduplicated"] == 1
     assert len(result.verifier_propositions) == 2
 

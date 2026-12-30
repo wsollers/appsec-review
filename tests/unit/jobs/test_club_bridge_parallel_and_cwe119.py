@@ -792,7 +792,12 @@ def test_refine_club_proposition_cwe_fallbacks_and_cross_team_dedup_for_wave10_p
         disputed_by_embedded_blue=True,
         blue_disposition=None,
     )
-    merged = deduplicate_verifier_propositions([team_b, team_a])
+    linked = deduplicate_verifier_propositions([team_b, team_a])
+    assert {prop.proposition_id: (prop.cwe_id, prop.same_place_as) for prop in linked} == {
+        team_a.proposition_id: ("CWE-416", (team_b.proposition_id,)),
+        team_b.proposition_id: ("CWE-416", (team_a.proposition_id,)),
+    }
+    merged = deduplicate_verifier_propositions([replace(team_b, neutral_predicate=team_a.neutral_predicate), team_a])
     assert len(merged) == 1
     assert merged[0].cwe_id == "CWE-416"
     assert merged[0].security_predicate is SecurityPredicate.USE_AFTER_FREE

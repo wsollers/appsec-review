@@ -813,6 +813,7 @@ def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
     lifecycle_txt = _breakdown(section.get("assignments_by_lifecycle"), _CLUB_LIFECYCLE_ORDER) or fmt.UNAVAILABLE
 
     verifier_handoffs = section.get("verifier_handoffs_emitted")
+    handoff_places = section.get("verifier_handoff_places")
     sast_blind = section.get("sast_blind")
     raw_leaked = section.get("leaked_sast_fields")
     if isinstance(raw_leaked, list):
@@ -853,7 +854,11 @@ def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
             f"zero-proposition skips: {fmt.count(zero_prop_skips)}",
         ),
         _field("Autonomous follow-ups", followups_txt),
-        Field("Verifier handoffs emitted", fmt.count(verifier_handoffs)),
+        Field(
+            "Verifier handoffs emitted",
+            fmt.count(verifier_handoffs) if handoff_places in (None, verifier_handoffs)
+            else f"{fmt.count(verifier_handoffs)} about {fmt.count(handoff_places)} places",
+        ),
         _field("Assignment lifecycles", lifecycle_txt),
         _field("Failure layers", failures_txt),
     )

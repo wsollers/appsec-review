@@ -137,9 +137,11 @@ from appsec_review.review.independent_club import (
     SealedObservation,
     SourceRange,
     canonical_digest,
+    count_places,
     deduplicate_verifier_propositions,
     derive_club_model_inflight_caps,
     refine_club_proposition_cwe,
+    statement_text,
 )
 from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord
 from appsec_review.review.labels import LabelTable
@@ -6267,7 +6269,7 @@ class ClubManager:
             accepted_cwe_ids=self._accepted_cwe_ids,
         )
         claim_id = claim_identity(normalize_entities(prop["affected_entities"], self._enclosing_symbol), norm_cwe, sec_pred)
-        return claim_id, " ".join(str(prop["neutral_predicate"]).split())
+        return claim_id, statement_text(str(prop["neutral_predicate"]))
 
     def _proposition_ids(self, state: _AreaChallengeState, propositions: Sequence[Mapping[str, Any]]) -> list[str]:
         """An id for each proposition that doesn't depend on its place, so Blue's records keep pointing to their claim."""
@@ -6288,15 +6290,17 @@ class ClubManager:
         """Put the Lead's answer to a challenge in place of the challenged one. Blue's records stay with their claims.
 
         The same identity is the same claim, and also needs the same statement where an answer has several claims with
-        that identity. A record whose claim isn't there any more is dropped. If the Lead withdrew everything it said so.
+        that identity. One that the issue gate had set aside, so that it wasn't challenged, stays that claim if the answer
+        repeats it. A record whose claim isn't there any more is dropped. If the Lead withdrew everything it said so.
         Otherwise it is open what became of the claim, and a gap has the number.
         """
-        before, after = ([self._claim(prop) for prop in rows] for rows in (state.props_list, propositions))
-        alike = {claim_id for claims in (before, after)
+        before, after, aside = (
+            [self._claim(prop) for prop in rows] for rows in (state.props_list, propositions, state.set_aside))
+        alike = {claim_id for claims in (before, [claim for claim in after if claim not in aside])
                  for claim_id, number in Counter(claim_id for claim_id, _ in claims).items() if number > 1}
 
         def about(claim: tuple[str, str]) -> tuple[str, ...]:
-            return claim if claim[0] in alike else claim[:1]
+            return claim if claim[0] in alike or claim in aside else claim[:1]
 
         records: dict[tuple[str, ...], BlueChallengeRecord] = {}
         for idx, record in state.latest_blue_by_idx.items():
@@ -6315,7 +6319,7 @@ class ClubManager:
                 retryable=False,
             ))
         ids = {about(claim): prop_id for claim, prop_id in zip(before, self._proposition_ids(state, state.props_list))}
-        state.reworded.update((claim, ids[claim[:1]]) for claim in after if claim[:1] in ids)
+        state.reworded.update((claim, ids[claim[:1]]) for claim in after if about(claim) == claim[:1] and claim[:1] in ids)
         state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(places) if claim in records}
         state.current_rec = new_rec
         state.props_list = propositions
@@ -10901,6 +10905,7 @@ class ClubManager:
                 lead_blue_disagreements_preserved=self._lead_blue_disagreements_preserved,
                 autonomous_followups_by_resolution=followup_counts,
                 verifier_handoffs_emitted=len(ordered_props),
+                verifier_handoff_places=count_places((prop.proposition_id, prop.same_place_as) for prop in ordered_props),
                 missing_sources_by_kind=dict(self._scope.missing_sources_by_kind),
                 areas_unfinished=int(work["failed"]) + int(work["waiting"]),
                 work_complete=bool(work["complete"]),

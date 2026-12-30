@@ -631,6 +631,7 @@ def build_job(
             zero_proposition_blue_skips=acct.zero_proposition_blue_skips,
             lead_blue_disagreements_preserved=acct.lead_blue_disagreements_preserved,
             verifier_handoffs_emitted=acct.verifier_handoffs_emitted,
+            verifier_handoff_places=acct.verifier_handoff_places,
             duration_ms=acct.club_elapsed_ms,
         )
         prior_gap_ids = {str(g.get("gap_id")) for g in scope.producer_gaps}

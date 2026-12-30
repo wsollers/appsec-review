@@ -957,6 +957,7 @@ def inspect_board_summary(run_root: Path) -> dict[str, Any]:
             "zero_proposition_blue_skips": acct.get("zero_proposition_blue_skips"),
             "autonomous_followups_by_resolution": acct.get("autonomous_followups_by_resolution"),
             "verifier_handoffs_emitted": acct.get("verifier_handoffs_emitted"),
+            "verifier_handoff_places": acct.get("verifier_handoff_places"),
         },
         "downstream_verification": ds_summary,
         "gap_ids": [str(g) for g in (published.get("gap_ids") or ()) if isinstance(g, str)],

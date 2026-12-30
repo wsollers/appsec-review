@@ -109,6 +109,7 @@ from appsec_review.review.independent_club import (
     PROPOSITION_HANDOFF_SCHEMA,
     BlueChallengeDisposition,
     NeutralVerifierProposition,
+    count_places,
     source_ranges_from,
 )
 from appsec_review.review import ship_block
@@ -1101,6 +1102,7 @@ def _parse_proposition(raw: Mapping[str, Any]) -> NeutralVerifierProposition:
         blue_disposition=blue_disp,
         forbidden_markers=tuple(str(m) for m in raw.get("forbidden_markers", ()) if str(m)),
         origin_actor_records=tuple(dict(r) for r in raw.get("origin_actor_records", ())),
+        same_place_as=tuple(str(other) for other in raw.get("same_place_as", ())),
     )
 
 
@@ -3968,6 +3970,10 @@ def preverify_independent_club_propositions(
     }
 
 
+def _places(rows: Iterable[Mapping[str, Any]]) -> int:
+    return count_places((str(row["proposition_id"]), row.get("same_place_as") or ()) for row in rows)
+
+
 def finalize_independent_club_verification(
     *,
     unit: UnitContext,
@@ -4262,6 +4268,8 @@ def finalize_independent_club_verification(
               "cwe_id": prop.cwe_id,
               "required_predicates": [p.value for p in prop.required_predicates],
               "affected_entities": list(prop.affected_entities),
+              "statement": prop.neutral_predicate,
+              "same_place_as": list(prop.same_place_as),
               "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
               "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
               "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
@@ -4334,6 +4342,13 @@ def finalize_independent_club_verification(
         ),
         "promoted_findings": len(promoted_items),
         "promoted_poc_candidates": len(promoted_poc_entries),
+        # The counts above are statements. Several can be about one place and weakness type.
+        "places_total": _places([*proposition_records, *not_vetted_rows]),
+        "places_evaluated": _places(proposition_records),
+        "places_confirmed": _places(
+            rec for rec in proposition_records if rec["state"] == ClaimState.CONFIRMED.value),
+        "places_supported": _places(
+            rec for rec in proposition_records if rec["state"] == ClaimState.SUPPORTED.value),
     }
 
     ordered_promoted_items = sorted(promoted_items, key=lambda item: str(item["claim_id"]))

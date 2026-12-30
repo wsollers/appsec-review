@@ -18,6 +18,7 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
 from appsec_review.observability.findings.independent_club import _enrich_propositions
 from appsec_review.review.claims import claim_identity
 from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
+from appsec_review.review.independent_club import deduplicate_verifier_propositions
 from appsec_review.review.issue_stream import Rating
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.models import SecurityPredicate
@@ -40,9 +41,12 @@ FLAW = 650
 
 
 class Model:
-    """Rates every claim ``severity``, naming the line that holds ``cite``, and supports whatever it has to verify."""
+    """Rates every claim ``severity``, naming the line that holds ``cite``, and supports whatever it has to verify.
 
-    def __init__(self, severity: str = "high", cite: str = "") -> None:
+    ``severity`` can also have a level for each statement.
+    """
+
+    def __init__(self, severity: str | dict[str, str] = "high", cite: str = "") -> None:
         self.severity, self.cite = severity, cite
         self.rated: list[Any] = []
         self.verified: list[str] = []
@@ -61,7 +65,8 @@ class Model:
         cited = {label: f"{label}:{text.partition('|')[0]}" for label, source in shown.items()
                  for text in source["text"] if self.cite in text}
         return ModelResult({"schema": SCORE, "items": [{
-            "issue_id": row["issue_id"], "severity": self.severity, "ceiling": None, "depends_on": None,
+            "issue_id": row["issue_id"], "ceiling": None, "depends_on": None,
+            "severity": self.severity if isinstance(self.severity, str) else self.severity[row["statement"]],
             "reason": "As the source shows.", "lines": [cited[label] for label in row["sources"] if label in cited][:1],
         } for row in request.task_input["issues"]]}, input_tokens=100, output_tokens=10)
 
@@ -116,7 +121,8 @@ def test_a_proposition_rated_below_the_line_gets_no_verifier_and_is_listed(club,
     verified, report = _verify(club, model, gate(tmp_path / "gate", judge))
 
     assert (model.verified, judge.asked) == ([], [])                                 # severity first, and it costs nothing more
-    assert {name: count for name, count in verified.counts.items() if count} == {"propositions_total": 1, "not_vetted": 1}
+    assert {name: count for name, count in verified.counts.items() if count} == {
+        "propositions_total": 1, "places_total": 1, "not_vetted": 1}
     assert report["propositions"] == []
     row, = report["not_vetted"]
     prop = club["prop"]
@@ -202,6 +208,60 @@ def test_only_what_goes_on_is_verified_and_all_of_it_is_counted(club, tmp_path) 
     assert [row["proposition_id"] for row in report["propositions"]] == [prop.proposition_id]
     assert [row["proposition_id"] for row in report["not_vetted"]] == ["prop-other"]
     assert (verified.counts["propositions_total"], verified.counts["supported"], verified.counts["not_vetted"]) == (2, 1, 1)
+
+
+TWIN = "run_worker_cmd runs its argument as another user."
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_statements_with_one_claim_id_are_rated_apart(club, tmp_path, settings, order) -> None:  # noqa: F811
+    prop = club["prop"]
+    props = [replace(prop, proposition_id="twin", neutral_predicate=TWIN), prop][::order]
+    model = Model({TWIN: "low", prop.neutral_predicate: "high"}, cite="exec_shell_sink")
+    records = dict(zip([given.proposition_id for given in props], gate_propositions(
+        gate(tmp_path, PathJudge({})), props, places=[ClaimPlaces((IssueLocation(WORKER, 5, 5),))] * 2,
+        context=_context(tmp_path, settings, model), settings=settings, slots=1,
+        open_sources=lambda: (AcceptedFunctionSources(Core({WORKER: WORKER_LINES}), job_id="job"), lambda: None))))
+
+    assert {name: (record.outcome, record.statement) for name, record in records.items()} == {
+        "twin": ("below_severity", TWIN), prop.proposition_id: ("passed", prop.neutral_predicate)}
+    assert len({record.issue_id for record in records.values()} - {prop.claim_id}) == 1      # one of them keeps the claim id
+
+
+class Torn(Model):
+    """Finds that the code contradicts ``TWIN``."""
+
+    def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
+        answer = super().__call__(request, timeout_seconds=timeout_seconds)
+        if request.schema != SCORE and request.task_input["input"]["claim"]["proposition_id"] == "prop-twin":
+            guard = {"stance": "contradicts", "cites": [_labels_by_kind(request)["symbol"]], "why": "It keeps its user."}
+            answer.proposal["result"] = {**answer.proposal["result"], "disposition": "contradicted",
+                                         "per_predicate": {"missing_or_ineffective_guard": guard}}
+        return answer
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_statements_with_one_claim_id_are_verified_and_reported_apart(club, tmp_path, order) -> None:
+    prop = club["prop"]
+    props = deduplicate_verifier_propositions([replace(prop, proposition_id="prop-twin", neutral_predicate=TWIN), prop][::order])
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=list(props),
+        board_items=[{"area_id": prop.area_id, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({*prop.affected_entities, *prop.admitted_evidence_ids})}])
+    model = Torn()
+    verified, report = _verify(club, model, None)
+
+    assert sorted(model.verified) == sorted([prop.proposition_id, "prop-twin"])
+    rows = {row["statement"]: row for row in report["propositions"]}
+    assert {text: (row["proposition_id"], row["state"], row["same_place_as"]) for text, row in rows.items()} == {
+        prop.neutral_predicate: (prop.proposition_id, "supported", ["prop-twin"]),
+        TWIN: ("prop-twin", "contradicted", [prop.proposition_id])}
+    assert len({row["claim_id"] for row in rows.values()}) == len({row["verifier_cell_id"] for row in rows.values()}) == 2
+    assert {name: verified.counts[name] for name in (
+        "propositions_total", "supported", "contradicted", "places_total", "places_evaluated", "places_supported",
+        "places_confirmed")} == {"propositions_total": 2, "supported": 1, "contradicted": 1, "places_total": 1,
+                                 "places_evaluated": 1, "places_supported": 1, "places_confirmed": 0}
 
 
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:

@@ -52,7 +52,8 @@ FUNCTIONS = [("net/serve.cpp", 1, 3, "reader"), ("net/serve.cpp", 4, 8, "serve")
 CALLS = [("main", "serve", "direct_call", "net/serve.cpp", 10), ("serve", "reader", "direct_call", "net/serve.cpp", 6),
          ("serve", "start", "direct_call", "net/serve.cpp", 7)]
 NET, TOOL = "area:net runs its argument", "area:tool runs its argument"
-OPENS = tuple(f"area:{area} opens the file that its argument names" for area in FILES)
+OPENS = tuple(f"area:{area} {text}" for area in FILES for text in (             # two claims with one claim id
+    "opens the file that its argument names", "opens a file and never closes it"))
 OUTCOMES = {NET: "passed", TOOL: "set_aside_by_model", **dict.fromkeys(OPENS, "below_severity")}
 # What one review pays for, whether or not it is restarted. An answer that keeps a claim out is asked for twice, and
 # the claim that goes on is challenged, reworded and rated again.
@@ -125,14 +126,14 @@ def _reach(request: Any) -> ModelResult:
 
 
 def _club(request: Any, key: str) -> ModelResult:
-    """Every area makes two claims. The first one names the request it comes from, so it changes with the challenge."""
+    """Every area makes three claims. The first one names the request it comes from, so it changes with the challenge."""
     answer = _claiming_infer(request, key=key, question=False)
     claims = answer.proposal["result"].get("propositions")
     if not claims:
         return answer
     area_id = request.task_input["input"]["area"]["area_id"]
-    claims.append({**claims[0], "neutral_predicate": f"{area_id} opens the file that its argument names",
-                   "security_predicate": "path_traversal", "cwe_id": "CWE-22"})
+    claims += [{**claims[0], "neutral_predicate": text, "security_predicate": "path_traversal", "cwe_id": "CWE-22"}
+               for text in OPENS if text.startswith(f"{area_id} ")]
     return replace(answer, raw_response=json.dumps(answer.proposal))
 
 

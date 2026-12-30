@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.independent_club import count_places
 from appsec_review.review.risk_exceptions import keep_rows
 
 from ._tracker_common import (
@@ -602,6 +603,7 @@ def build_verifier_leads_tracker(
             "cwe_id": cwe_id,
             "question": question,
             "neutral_predicate": neutral_stmt,
+            "same_place_as": [str(other) for other in prop.get("same_place_as") or ()],
             "club_challenge": challenge_label,
             "blue_rationale": blue_rationale,
             "proposing_team": proposing_team,
@@ -635,6 +637,18 @@ def build_verifier_leads_tracker(
         })
 
     lead_rows = keep_rows(downstream.risk_exceptions, lead_rows, "topic")
+    places = {
+        "places": count_places((r["proposition_id"], r["same_place_as"]) for r in lead_rows),
+        "places_real_issue": count_places(
+            (r["proposition_id"], r["same_place_as"]) for r in lead_rows if r["status"] == STATUS_REAL_ISSUE),
+    }
+    by_proposition = {r["proposition_id"]: r for r in lead_rows}
+    for row in lead_rows:
+        others = [by_proposition[other] for other in row["same_place_as"] if other in by_proposition]
+        row["same_place_as"] = [
+            {key: other[key] for key in ("lead_number", "proposition_id", "status", "status_label")}
+            for other in sorted(others, key=lambda other: other["lead_number"])
+        ]
 
     # Sort identically to reference-87-verifier-leads.html: topic (A-Z), then numeric CWE (unassigned last), then lead_number
     lead_rows.sort(
@@ -682,6 +696,7 @@ def build_verifier_leads_tracker(
         "club_completed_at": club_att.completed_at,
         "summary": {
             "total_leads": total_leads,
+            **places,
             "propositions_proposed": props_emitted,
             "areas_available": areas_available,
             "areas_closed": areas_closed,
@@ -725,6 +740,17 @@ def build_verifier_leads_tracker(
         crosswalk=crosswalk,
     )
     return json_doc, html_text
+
+
+def _render_same_place(row: Mapping[str, Any]) -> str:
+    """The other statements about this place, each with its own verdict. No verdict stands for another statement."""
+    if not row["same_place_as"]:
+        return ""
+    others = ", ".join(
+        f'<a href="#lead-{int(other["lead_number"])}">lead {int(other["lead_number"])}</a> ({esc(other["status_label"])})'
+        for other in row["same_place_as"]
+    )
+    return f'<br><small class="same-place">Same place and weakness type as {others}. Each was checked by itself.</small>'
 
 
 def _render_record_details(row: Mapping[str, Any]) -> str:
@@ -828,6 +854,11 @@ def _render_verifier_leads_html(
         if set_aside else f"sent {total} propositions to the independent verifier."
     )
     dups_removed = max(0, proposed - total)
+    places, real_places = int(summary["places"]), int(summary["places_real_issue"])
+    about_places = "" if places == total else (
+        f" The {total} are statements about {places} places. Several statements about one place and weakness type can be "
+        f"several faults or one in other words. Of the {real_cnt} real issues, {real_places} are at different places."
+    )
 
     run_id = str(json_doc["run_id"])
     profile = str(json_doc.get("profile") or "default")
@@ -891,7 +922,7 @@ def _render_verifier_leads_html(
             f"<td>{render_status_pill(str(row['status']))}{render_status_chips_html(row.get('poc_status'), row.get('remediation'))}</td>"
             f'<td class="area">{esc(row["review_area"])}</td>'
             f'<td class="lead-source">{esc(row["lead_source"])}</td>'
-            f"<td>{esc(row['question'])}{_render_record_details(row)}</td>"
+            f"<td>{esc(row['question'])}{_render_same_place(row)}{_render_record_details(row)}</td>"
             f"<td>{esc(row['topic'])}{cwe_html}</td>"
             f'<td class="asvs-cell">{row["asvs_html"]}</td>'
             f"<td>{esc(row['club_challenge'])}</td></tr>"
@@ -932,7 +963,7 @@ def _render_verifier_leads_html(
         f"<h1>{heading}</h1>",
         f"<p>Scanner-blind teams reviewed {areas_closed} of {areas_avail} areas without seeing SAST alerts. "
         f"They proposed {proposed} leads, removed {dups_removed} duplicate{'s' if dups_removed != 1 else ''}, "
-        f"and {handed_over}</p></header>",
+        f"and {handed_over}{about_places}</p></header>",
         '<div class="stats">'
         f'<div class="stat-real"><strong>{real_cnt}</strong>{esc(STATUS_LABELS[STATUS_REAL_ISSUE])}</div>'
         f'<div class="stat-no"><strong>{no_cnt}</strong>{esc(STATUS_LABELS[STATUS_NOT_AN_ISSUE])}</div>'

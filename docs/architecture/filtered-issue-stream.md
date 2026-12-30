@@ -240,8 +240,21 @@ scoring models, prompt and settings (`scored_with` in `issue_decisions`). It ask
 result without `scored_with` included, and counts them by reason
 ([restart costs](../operations/recovery-repair.md#whole-job-recovery-for-job_independent_review_club)).
 
-The propositions of one area are settled together, and the areas side by side. If the club raised the same claim in several
-areas, all of its propositions go on in the review as soon as one of them does.
+The propositions of one area are settled together, and the areas side by side. If several teams or areas make the same
+statement about a place, it is one proposition, and it goes on as soon as one of them does.
+
+**One function can have several faults of the same type.** Two propositions about the same function with the same weakness
+type and predicate are copies only if their statements are equal apart from spacing. Any other statement stays a proposition
+of its own, also if it may be the same fault in other words. It is rated, challenged and verified by itself, with the
+evidence and the readers of its own, and one of them never decides about another one:
+
+- `same_place_as` in `verifier_handoffs` names the other propositions about the same place. No verifier is told.
+- One statement, the one with the lowest hash, keeps the claim ID that comes from the entities, the weakness type and the
+  predicate. Every other one gets a claim ID that is also made from its statement. A claim that is the only one with its
+  claim ID keeps it.
+- The leads tracker shows each statement with its own verdict and links the others. Every count of propositions counts
+  statements. Next to it is the number of places, so that several statements about one place don't look like more faults
+  (`verifier_handoff_places` in the club's accounting, `places_*` in the `counts` of the club verification report).
 
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
