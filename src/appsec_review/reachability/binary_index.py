@@ -536,7 +536,7 @@ class _Converter:
         what the caller may be doesn't change that, because none of them has to be the caller.
         """
         callers = [number for number in site.owners if self.matches[number] is None or self._owner(number) not in placed]
-        if site.around and any(self._why[number] for number in site.owners):
+        if site.around:
             callers += site.around
         if found := frozenset(functions for number in callers for functions in self.may_be(number)):
             self._only_among[found, why] += 1
@@ -609,8 +609,8 @@ class _Converter:
         """
         around = site.owners if site.around is None else site.around
         callers = [number for number in site.owners if not self._why[number] and self._owner(number) not in placed]
-        if site.around and any(self._why[number] for number in site.owners):
-            # This copy of the inlined code runs only as a part of the functions around it.
+        if site.around:
+            # This copy of the inlined code runs only as a part of the functions around it, and the store may not have that call.
             callers += [number for number in around if not self._why[number]]
         why, names = self.unnamed(around)
         if around != self._run[0]:

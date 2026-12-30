@@ -107,6 +107,7 @@ class Site(NamedTuple):
     """A call. ``kind`` is direct, import, indirect or jump. An import without results has no name.
 
     A jump has one result: possible targets, or none and why that is an open call.
+    A direct call to code that several functions share has such a jump beside it, for the others.
 
     ``owners``: the innermost functions around it, one if code isn't shared.
 
@@ -256,11 +257,13 @@ class PeelfIndex:
             self.code[start] = Code(tuple(number(Symbol(*place[:3], only, place[3])) for place in own), tuple(names))
         self._bodies = {body: tuple(sorted({symbol for start in starts for symbol in self.code[start].symbols}))
                         for body, starts in bodies.items()}
+        self._starts = {body: tuple(starts) for body, starts in bodies.items()}
         # Code that only has a public name can still be a function of the store, with that linkage name.
         whole = not self._partly
         for body, start in self._db.execute("SELECT body_id,min(start) FROM body_range GROUP BY body_id"):
             if body not in self._bodies and (code := self.code.get(int(start, 16))):
                 self._bodies[body] = code.symbols or tuple(sorted(number(Symbol("", linkage=name)) for name in code.linkage))
+                self._starts[body] = (int(start, 16),)
             whole &= body in self._bodies
         # The function beside a known one that nothing names, for code that belongs to both.
         self._nobody = () if whole else (number(Symbol("")),)
@@ -315,7 +318,7 @@ class PeelfIndex:
                              "JOIN source s ON s.id=l.source_id WHERE l.line>0 ORDER BY c.image_id,c.site")
         inlined = self._beside("SELECT c.site,i.definition_id FROM call_inline c JOIN instance i ON i.id=c.instance_id "
                                "ORDER BY c.image_id,c.site")
-        bodies = self._beside("SELECT site,body_id FROM transfer_body WHERE role='caller' ORDER BY image_id,site")
+        bodies = self._beside("SELECT site,role,body_id FROM transfer_body ORDER BY image_id,site")
         last = None
         for site, kind, target, resolution, slot, proof, reason, transfer in self._db.execute(
                 "SELECT c.site,c.kind,c.target,c.resolution,c.import_id,c.target_proof,c.target_reason,t.kind FROM call_site c "
@@ -327,7 +330,8 @@ class PeelfIndex:
                 continue        # _jumps() has these
             places = tuple(sorted(set(lines(site))))
             inner = tuple(sorted({self._inlined[definition] for definition, in inlined(site)}))
-            body = self._functions_of([name for name, in bodies(site)])
+            ends = bodies(site)
+            body = self._functions_of([name for role, name in ends if role == "caller"])
             owners, where = inner or body, (int(site, 16), body if inner else None)
             imported = kind in ("import", "delay_import") or resolution == "import_slot"
             if imported and target is None:
@@ -344,6 +348,16 @@ class PeelfIndex:
                 if not owners and self._thunks.get(where[0], (0, ""))[1] == "incremental":
                     continue        # The jump of a linker stub. Calls to the stub count as calls to the function behind it.
                 yield Site("direct", places, owners, (Result(address, DIRECT, True),), True, *where)
+                # The code there can belong to others too. Only the function that starts there is certain, so they get a site of
+                # their own, like a jump.
+                into = [name for role, name in ends if role == "target"]
+                if shared := frozenset(self._function_starts(into) & self.code.keys() - address):
+                    self._jump_counts["call_into_function"] += 1
+                    yield Site("jump", (), owners, (Result(shared, JUMP_INTO),), False, *where)
+                # Without a name for its start, the call is an open one already. The code of a stub is no target.
+                if address == {int(target, 16)} and address <= self.code.keys() and not all(map(self._is_whole, into)):
+                    self._jump_counts["call_to_code_without_a_function"] += 1
+                    yield Site("jump", (), owners, (Result(_NOTHING, JUMP_NAMELESS),), False, *where)
                 continue
             if reason is None and proof in _EXACT | _CLOSED:
                 self._counts["settled_calls_kept_open"] += 1
@@ -421,7 +435,7 @@ class PeelfIndex:
             yield "to_imported_function", imported, JUMP_START
         if not named:
             yield "to_import_without_a_name", _NOTHING, JUMP_IMPORT
-        own, there = (set(self._function_starts(names)) for names in (callers, bodies))
+        own, there = map(self._function_starts, (callers, bodies))
         # The target can be in another part of the same function. That is sure only if nothing else can be the caller.
         stays = bool(callers) and (callers <= bodies or bool(own) and own <= there and all(map(self._is_whole, callers)))
         others = bodies - callers if callers <= bodies else bodies
@@ -431,7 +445,8 @@ class PeelfIndex:
         unnamed = bool(bodies) and not known if behind else not all(map(self._is_whole, others))
         if entry in self.code:
             there.add(entry)
-        if stays:
+        # In code that several functions share, the jump can lead from one of them to another.
+        if stays and (not others or len(own) < 2 and all(map(self._is_whole, callers))):
             there -= own
         if there & self._guards:
             yield "through_register_or_table", _NOTHING, JUMP_REGISTER
@@ -444,17 +459,9 @@ class PeelfIndex:
         elif not there and not stays and not known:
             yield "outside_known_code", _NOTHING, JUMP_OUTSIDE
 
-    def _function_starts(self, bodies: Iterable[str]) -> list[int]:
+    def _function_starts(self, bodies: Iterable[str]) -> set[int]:
         """The starts of the functions that these bodies belong to. A body can have several, and a part of one has another start."""
-        found = []
-        for body in bodies:
-            starts = [int(start, 16) for start, in self._db.execute(
-                "SELECT p.start FROM instance i JOIN instance p ON p.id=CASE i.kind WHEN 'fragment' THEN i.parent_id ELSE i.id END "
-                "WHERE i.body_id=? AND i.kind IN ('standalone','fragment') AND p.kind='standalone'", (body,))]
-            if not starts and body in self._bodies:
-                starts = [int(self._db.execute("SELECT min(start) FROM body_range WHERE body_id=?", (body,)).fetchone()[0], 16)]
-            found += starts
-        return found
+        return {start for body in bodies for start in self._starts.get(body, ())}
 
     def _inlined_at(self, bodies: Iterable[str], address: int) -> tuple[int, ...]:
         """All functions whose inlined copy has this address. The index lists the innermost ones only for calls."""

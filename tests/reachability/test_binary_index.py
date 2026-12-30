@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
+from random import Random
 
 import pytest
 
@@ -274,6 +275,7 @@ def test_the_name_of_a_function_is_found_in_its_linkage_name(linkage, expected):
 # -- direct calls without a caller or a place in the store --------------------------------------------------
 LEAF, IDLE = at("leaf", 3), at("idle", 4)
 OPEN, NOT_REACHED = ["unknown"] * 2, ["not_reachable"] * 2
+CALLED = ["unknown"] * 2        # ``run`` calls it, but the store has no untrusted input
 
 
 def with_leaf(folder, *more, **step):
@@ -471,7 +473,7 @@ def test_joined_callers_that_the_store_may_lack_keep_the_target_open(tmp_path, c
 
 
 @pytest.mark.parametrize(("inner", "around", "callers", "states"), [
-    (HIDDEN, (IDLE,), ["idle"], NOT_REACHED), (IDLE, (HIDDEN,), ["idle"], OPEN), (IDLE, (RUN,), ["idle"], NOT_REACHED),
+    (HIDDEN, (IDLE,), ["idle"], NOT_REACHED), (IDLE, (HIDDEN,), ["idle"], OPEN), (IDLE, (RUN,), ["run", "idle"], CALLED),
     (HIDDEN, (IN_LIBRARY,), [], OPEN), (IDLE, (), ["idle"], OPEN),
 ], ids=("library-in-ours", "ours-in-library", "ours-in-ours", "library-in-library", "body-unknown"))
 def test_an_inlined_call_runs_with_the_code_around_it(tmp_path, inner, around, callers, states):
@@ -569,11 +571,11 @@ def test_the_open_calls_of_a_caller_share_one_row(tmp_path):
 
 
 @pytest.mark.parametrize(("inner", "around", "expected", "hidden"), [
-    (HIDDEN, (IDLE,), {"idle": 1}, 0), (IDLE, (HIDDEN,), {"idle": 1}, 1), (IDLE, (RUN,), {"idle": 1}, 0),
+    (HIDDEN, (IDLE,), {"idle": 1}, 0), (IDLE, (HIDDEN,), {"idle": 1}, 1), (IDLE, (RUN,), {"idle": 1, "run": 1}, 0),
     (HIDDEN, (IDLE, RUN), {"idle": 1, "run": 1}, 0),
 ], ids=("library-in-ours", "ours-in-library", "ours-in-ours", "library-in-two"))
 def test_a_pointer_call_in_inlined_code_is_one_of_the_code_around_it(tmp_path, inner, around, expected, hidden):
-    """Without a function for the inlined code, the store has no step from the function around it to the call.
+    """The store may have no step from the function around it to the inlined code, so the call is open for both.
 
     A library function runs its own copy of the code, so the call doesn't need ``idle`` to run.
     """
@@ -862,6 +864,7 @@ class Export:
             "inputs": [{"id": "image-1", "sha256": ONE, "debug_sha256": TWO}], **manifest}), encoding="utf-8")
         self.db = sqlite3.connect(self.folder / "index.sqlite", isolation_level=None)
         self.db.execute("PRAGMA user_version=3")
+        self.db.execute("PRAGMA synchronous=OFF")
         for name, columns in tables.items():
             self.db.execute(f"CREATE TABLE {name}({columns})")
         self.add("image", "image-1", ONE)
@@ -1422,6 +1425,42 @@ def test_a_jump_to_code_that_its_function_shares_with_unknown_code_is_an_open_ca
     assert convert(case, export) == [] and case.why_open == {("run", JUMP_NAMELESS)} and case.pair("run", "leaf") == "unknown"
 
 
+@pytest.mark.parametrize("both", [False, True], ids=("part", "part-and-target"))
+def test_a_jump_of_shared_code_to_the_start_of_one_of_its_functions_is_a_call_of_the_other(tmp_path, export, both):
+    case = with_jumps(tmp_path, export)
+    fragment(export, "standalone:step")
+    export.add("instance", "part2", "standalone:leaf", "body:part", Address(0x80), "fragment", Address(0x88), "standalone:leaf")
+    if both:
+        export.add("instance", "part3", "standalone:leaf", "body:step", Address(0x20), "fragment", Address(0x28), "standalone:leaf")
+    export.jump(0x81, ["part"], "conditional_jump", 0x20, ["step"] if both else ["part", "step"])
+    assert ("leaf", 0, ["step"], "candidate", False, JUMP_START) in convert(case, export) and case.open == {}
+    assert case.pair("leaf", "step") == "unknown" and case.pair("run", "step") == "not_reachable"
+
+
+@pytest.mark.parametrize("line", [1, 7], ids=("line", "line-elsewhere"))
+def test_a_call_into_another_function_is_a_possible_call_of_that_too(tmp_path, export, line):
+    """``leaf`` starts in the code of ``step``. Only the call to ``leaf`` is certain."""
+    case = with_jumps(tmp_path, export)
+    export.add("instance", "within", "standalone:leaf", "body:step", Address(0x24), "standalone", Address(0x28), None)
+    export.call(0x11, "run", line, target=0x24)
+    export.add("transfer_body", "image-1", Address(0x11), "target", "body:step")
+    found = [(targets, certainty, basis) for caller, _, targets, certainty, _, basis in convert(case, export) if caller == "run"]
+    assert sorted(found) == [(["leaf"], "proven", DIRECT), (["step"], "candidate", JUMP_INTO)] and case.open == {}
+    assert case.pair("run", "step") == "unknown" and case.counts["index"]["jumps"] == {"call_into_function": 1}
+
+
+def test_a_call_to_code_that_unknown_code_shares_is_an_open_call_too(tmp_path, export):
+    case = with_jumps(tmp_path, export)
+    export.add("instance", "orphan", "standalone:step", "body:step", Address(0x20), "fragment", Address(0x28), None)
+    export.stub(0x90, 0x30)
+    export.body("stub", 0x90)
+    for site, line, target, body in ((0x11, 1, 0x20, "step"), (0x21, 2, 0x90, "stub")):
+        export.call(site, "run" if line == 1 else "step", line, target=target)
+        export.add("transfer_body", "image-1", Address(site), "target", f"body:{body}")
+    assert ("run", 1, ["step"], "proven", True, DIRECT) in convert(case, export)
+    assert ("run", JUMP_NAMELESS) in case.why_open and case.counts["index"]["jumps"] == {"call_to_code_without_a_function": 1}
+
+
 def test_an_open_call_of_code_that_unknown_code_shares_counts_for_that_too(tmp_path, export):
     """Else the call would need ``run`` to run."""
     case = with_jumps(tmp_path, export)
@@ -1441,7 +1480,7 @@ def test_inlined_code_in_a_part_of_a_function_is_found(tmp_path, export):
     export.db.execute("UPDATE instance SET body_id=NULL,start=?,end=?,parent_id='standalone:step' WHERE id='inline:small'",
                       (f"{0x80:016x}", f"{0x84:016x}"))
     export.jump(0x81, ["part"], "dispatch", resolution="register")
-    assert convert(case, export) == [] and case.why_open == {("small", JUMP_REGISTER)}
+    assert convert(case, export) == [] and case.why_open == {("small", JUMP_REGISTER), ("step", JUMP_REGISTER)}
 
 
 def test_a_part_of_a_function_belongs_to_its_owner(tmp_path, export):
@@ -1623,7 +1662,7 @@ def test_a_jump_in_inlined_code_belongs_to_the_inlined_functions(tmp_path, expor
     assert convert(case, export) == [("small", 0, ["step"], "candidate", False, JUMP_START),
                                      ("run", 0, ["step"], "candidate", False, JUMP_START),
                                      ("run", 0, ["leaf"], "candidate", False, JUMP_START)]
-    assert case.why_open == {("small", JUMP_REGISTER)}
+    assert case.why_open == {("small", JUMP_REGISTER), ("run", JUMP_REGISTER)}
 
 
 @pytest.mark.parametrize("kind", ["unknown_jump", "conditional_jump", "dispatch", "unknown"])
@@ -1710,3 +1749,110 @@ def test_no_table_is_read_again_for_each_jump(tmp_path, export):
         for query in [query for query, times in asked.items() if times > 1]:
             plan = index._db.db.execute(f"EXPLAIN QUERY PLAN {query}", ("",) * query.count("?")).fetchall()
             assert not [step for *_, step in plan if step.startswith("SCAN") and step != "SCAN inside"], query
+
+
+# -- random programs --------------------------------------------------------------------------------------------
+class Machine:
+    """Random code: functions that share, overlap and jump into each other, some of it without a name.
+
+    ``calls`` has what each function can run besides itself, worked out from the addresses. A jump inside code that several
+    functions share is left out: the reader takes it as one that stays in each of them.
+    """
+
+    ANY = "code that nobody knows"
+
+    def __init__(self, folder, random):
+        folder.mkdir()
+        self.random, self.export, self.bodies, self.parts = random, Export(folder), {}, Counter()
+        self.functions = {name: 0x100 * number for number, name in enumerate(("run", "step", "leaf", "idle", "lib"), 1)}
+        self.calls = {name: set() for name in (*self.functions, "small", None)}
+        for line, (name, start) in enumerate(self.functions.items(), 1):
+            self.export.function(start, name, 70 if name == "lib" else line)
+            self.bodies[name] = start, {name}
+        for number in range(random.randrange(4)):
+            near = random.choice([0x1000 + 0x100 * number, random.choice(list(self.functions.values())) - 8])
+            self.part(f"part{number}", near, random.sample(list(self.functions), random.randint(1, 3)) + [None] * (random.random() < .1))
+        if random.random() < .3:
+            self.part("step", self.bodies["step"][0], ["idle"])
+        self.around = random.choice(list(self.functions))
+        self.export.function(0x5000, "small", 5, "inline")
+        self.export.db.execute("UPDATE instance SET body_id=NULL,start=?,end=?,parent_id=? WHERE kind='inline'", (
+            *(f"{self.functions[self.around] + at:016x}" for at in (4, 8)), f"standalone:{self.around}"))
+        for body, (start, _) in self.bodies.items():
+            self.export.add("body_range", f"body:{body}", Address(start), Address(start + 16))
+        for site in {self.address() for _ in range(random.randint(1, 5))}:
+            self.transfer(site)
+
+    def part(self, body, start, owners):
+        self.bodies.setdefault(body, (start, set()))[1].update(owners)
+        for owner in owners:
+            self.parts[body] += 1
+            self.export.add("instance", f"{body} {self.parts[body]}", f"standalone:{owner or 'run'}", f"body:{body}", Address(start),
+                            "fragment", Address(start + 16), owner and f"standalone:{owner}")
+
+    def address(self):
+        return self.random.choice(list(self.bodies.values()))[0] + self.random.choice((0, 0, 3, 5, 9, 12))
+
+    def at(self, address):
+        return [body for body, (start, _) in self.bodies.items() if start <= address < start + 16]
+
+    def transfer(self, site):
+        random, kind = self.random, self.random.choice(("direct_call", "conditional_jump", "unknown_jump"))
+        target = 0x9000 if random.random() < .05 else self.address()
+        callers, inside = self.at(site), self.at(target)
+        inlined = self.around in callers and 4 <= site - self.functions[self.around] < 8
+        if kind != "direct_call" and set(callers) & set(inside) and random.random() < .5:
+            kind = "intra_body_jump"
+        self.export.jump(site, callers, kind, target, inside)
+        if kind == "direct_call":
+            self.export.add("call_site", "image-1", Address(site), "direct", Address(target), "", None, None, None)
+            self.export.add("line_span", f"line:{site}", "file", random.randint(1, 6))
+            self.export.add("call_line", "image-1", Address(site), f"line:{site}")
+            if inlined:
+                self.export.add("call_inline", "image-1", Address(site), "inline:small")
+        led = [body for body in inside if kind == "direct_call" or body not in callers]
+        found = {owner or self.ANY for body in led for owner in self.bodies[body][1]} or ({self.ANY} if not inside else set())
+        owners = {owner for body in callers for owner in self.bodies[body][1]}
+        for owner in owners:
+            self.calls[owner] |= found
+        if inlined:
+            # Back to the code around it is no call.
+            self.calls["small"] |= found - owners if kind != "direct_call" and len(owners) == 1 else found
+
+    def reached(self, function):
+        """All that this function can run, or None if that can be anything."""
+        found, more = set(), [function]
+        while more:
+            if (name := more.pop()) == self.ANY:
+                return None
+            if name not in found:
+                found.add(name)
+                more += self.calls[name]
+        return found
+
+
+def check_random_programs(folder, seed, programs):
+    """How many pairs are ruled out in these programs. None of them may be one that the machine code allows."""
+    random, ruled_out = Random(seed), 0
+    names = ["run", "step", "leaf", "idle", "small"]
+    case = Case(folder, [(name, line) for line, name in enumerate(names, 1)])
+    pairs = [(source, target) for source in names for target in names if source != target]
+    asked = [{"item": number, "from": {"function": case.keys[source]}, "to": {"function": case.keys[target]}}
+             for number, (source, target) in enumerate(pairs)]
+    for number in range(programs):
+        machine = Machine(folder / str(number), random)
+        convert(case, machine.export)
+        machine.export.db.close()
+        query_pairs([folder / "loaded.sqlite"], asked, folder / "pairs")
+        for answer in map(json.loads, (folder / "pairs").read_text(encoding="utf-8").splitlines()):
+            source, target = pairs[answer["item"]]
+            if answer["result"] == "not_reachable":
+                ruled_out += 1
+                reached = machine.reached(source)
+                assert reached is not None and target not in reached, (seed, number, source, target)
+        (folder / f"evidence{ONE[0]}.jsonl").unlink()
+    return ruled_out
+
+
+def test_no_function_that_the_machine_code_can_reach_is_ruled_out(tmp_path):
+    assert check_random_programs(tmp_path, 1, 40) > 40
