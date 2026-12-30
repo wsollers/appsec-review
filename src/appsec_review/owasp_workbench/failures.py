@@ -59,7 +59,8 @@ def own_record(record: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) 
     failed = [answer for answer in answers if answer.get("final_outcome") == "not_satisfied"]
     dispositions = {answer.get("disposition") for answer in failed or answers}
     reviews = [answer.get("independent_assessment") or {} for answer in answers]
-    own_limits = {text for item in (*answers, *reviews) for text in item.get("limitations") or ()}
+    checks = [answer.get("failure_check") or {} for answer in answers]
+    own_limits = {text for item in (*answers, *reviews, *checks) for text in item.get("limitations") or ()}
     of_row = len({*(record.get("limitations") or ())} - own_limits - {AGREED_ONLY})
     unconfirmed = "independently_assessed" in dispositions and untrusted_input_reach(
         {"control_identity": record.get("control_identity"), "obligations": answers}) == REACH_NOT_SHOWN
