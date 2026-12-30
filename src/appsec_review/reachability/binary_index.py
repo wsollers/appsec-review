@@ -198,7 +198,7 @@ class _Converter:
         self._elsewhere: set[tuple[int, int]] = set()   # lines with a pointer call that wasn't given to a caller
         self._somewhere: set[int] = set()               # callers with such a call at an unknown line
         self._only_here: Counter[int] = Counter()       # by caller, the calls that the store lacks as open calls
-        self._only_among: Counter[frozenset[int]] = Counter()       # the same for calls that any of these can make
+        self._only_among: Counter[frozenset[frozenset[int]]] = Counter()    # the same for calls that any of these can make
         self._unsettled: set[int] = set()
         self._lists: dict[frozenset[int], tuple[int, ...]] = {}     # one object for each list of targets, so its id() names it
         self._sets: dict[int, tuple[str, int]] = {}     # by list of targets, the name of its set and _KINDS of its callers
@@ -441,17 +441,16 @@ class _Converter:
         return found, not surely_one, whole, others
 
     def _others(self, code: Code) -> tuple[tuple[int, ...], ...]:
-        found = [self.may_be(number) for number in code.symbols if self.matches[number] is None]
+        found = [functions for number in code.symbols if self.matches[number] is None for functions in self.may_be(number)]
         for name in _more_names(code.linkage, [self.index.symbols[number].name for number in code.symbols]):
             same = self._linkage.get(name, ())
             if len(same) != 1:      # else it's surely that one
-                found.append(frozenset(same) or self._with_name(_short_names(name)))
+                found += [frozenset(same)] if same else self._with_name(_short_names(name))
         return tuple(dict.fromkeys(self._list(functions) for functions in found if functions))
 
-    def _with_name(self, names: Iterable[str]) -> frozenset[int]:
-        """The functions of the store with one of these short names, anywhere."""
-        found = [functions for name in names if (functions := self._by_name.get(name))]
-        return found[0] if len(found) == 1 else frozenset().union(*found)
+    def _with_name(self, names: Iterable[str]) -> list[frozenset[int]]:
+        """The functions of the store with one of these short names, anywhere: a list for each name, always the same object."""
+        return [functions for name in sorted(names) if (functions := self._by_name.get(name))]
 
     # -- calls ------------------------------------------------------------------------------------------
     def _collect(self, put: _Put) -> dict[_Caller, _Place]:
@@ -508,20 +507,20 @@ class _Converter:
         callers = [number for number in site.owners if self.matches[number] is None or self._owner(number) not in placed]
         if site.around and any(self._why[number] for number in site.owners):
             callers += site.around
-        found = [functions for number in callers if (functions := self.may_be(number))]
-        if found:
-            self._only_among[found[0] if len(found) == 1 else frozenset().union(*found)] += 1
+        if found := frozenset(functions for number in callers for functions in self.may_be(number)):
+            self._only_among[found] += 1
         elif not placed:
             self.calls["open_calls_without_caller"] += 1
 
-    def _may_be(self, number: int) -> frozenset[int]:
+    def _may_be(self, number: int) -> tuple[frozenset[int], ...]:
         """The functions of the store that this one of the binary can be, also if nothing says which of them it is.
 
         A function with its name at its place is enough. Without one, the place can be wrong, and then its name counts, or the
-        name, such as one that a macro made, and then its place counts.
+        name, such as one that a macro made, and then its place counts. These are lists of their own, because a name can have
+        thousands of functions: all that have only the name in common then share one list.
         """
         if match := self.matches[number]:
-            return frozenset(match.functions)
+            return (frozenset(match.functions),)
         symbol = self.index.symbols[number]
         found = set(self._linkage.get(symbol.linkage, ())) if symbol.linkage else set()
         last = _last(_normal(symbol.name))
@@ -529,10 +528,10 @@ class _Converter:
         if symbol.path and symbol.line and (file := self.file(symbol.path)) is not None:
             around = self._functions_around(file, symbol.line)
             if there := [function.id for function in around if _short(_last(function.name)) in names]:
-                return frozenset(found.union(there))
+                return (frozenset(found.union(there)),)
             found.update(function.id for function in around)
         same = self._with_name(names)
-        return same | found if found else same
+        return (frozenset(found), *same) if found and not any(found <= functions for functions in same) else tuple(same)
 
     def _functions_around(self, file: int, line: int) -> list[_Function]:
         if (there := self._around.get(file)) is None:
@@ -879,8 +878,8 @@ class _Converter:
                     with_targets.add(place)
         for found in self._caller_rows(known):
             put(found)
-        for functions, calls in self._only_among.items():
-            self._only_here.update(dict.fromkeys(functions, calls))
+        for lists, calls in self._only_among.items():
+            self._only_here.update(dict.fromkeys(frozenset().union(*lists), calls))
         for caller, calls in sorted(self._only_here.items()):
             put({"kind": "open_call", "caller": self.functions[caller].key, "calls": calls, "basis": ONLY_HERE})
         put({"kind": "end", "rows": self.rows.total()})
@@ -1039,7 +1038,7 @@ _ITANIUM_SIGNS = {code: sign for sign, codes in {
     "": "nw na dl da cv", "=": "aS eq", "+": "pl ps pL pp", "-": "mi ng mI mm pt pm", "*": "ml de mL", "/": "dv dV", "%": "rm rM",
     "&": "an ad aN aa", "|": "or oR oo", "^": "eo eO", "~": "co", "<": "ls lS lt le ss", ">": "rs rS gt ge", "!": "ne nt", "(": "cl",
     "[": "ix", ",": "cm"}.items() for code in codes.split()}
-_PART = re.compile(r"([1-9]\d{0,3})|[CD][0-5]|A\d+_|L[a-z]n?\d+E|S[0-9A-Z]*_|T\d*_")
+_PART = re.compile(r"([1-9]\d{0,3})|[CD][0-5]|A\d+_|L[a-z]n?[0-9a-f]+E|S[0-9A-Z]*_|T\d*_")
 
 
 def _short(last: str) -> str:
@@ -1053,14 +1052,22 @@ def _short_names(linkage: str) -> frozenset[str]:
     """The short names that a function with this linkage name can have, or more."""
     found = {LAMBDA} if "<lambda" in linkage or linkage.startswith("_Z") and "Ul" in linkage else set()
     if linkage.startswith("_Z"):
-        names = {linkage[size.end():size.end() + int(size[0])] for size in re.finditer(r"(?<!\d)[1-9]\d{0,3}", linkage)}
+        # A name can end with a digit, and then the length of the next one follows, so a length can start at each digit.
+        names = {linkage[size.end(1):size.end(1) + int(size[1])] for size in re.finditer(r"(?=([1-9]\d{0,3}))", linkage)}
         found.update(names)
-        at = 2
-        while at < len(linkage):        # the operators are between the names
+        starts, seen = [2], set()
+        while starts:       # the operators are between the names
+            if (at := starts.pop()) >= len(linkage) or at in seen:
+                continue
+            seen.add(at)
             if (code := linkage[at:at + 2]) in _ITANIUM_SIGNS:
                 found.add(f"operator{_ITANIUM_SIGNS[code]}")
-            part = _PART.match(linkage, at)
-            at = part.end() + int(part[1] or 0) if part else at + 1
+            if not (part := _PART.match(linkage, at)):
+                starts.append(at + 1)
+                continue
+            starts.append(part.end() + int(part[1] or 0))
+            if part[1] and (linkage[part.end():part.end() + 1] in ("E", "_") or starts[-1] > len(linkage)):
+                starts.append(part.end())       # it can also be the value of a template argument or the size of a vector
         if re.search(r"D[0-5]", linkage):
             found.update(f"~{name}" for name in names)
     elif linkage.startswith("?"):

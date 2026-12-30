@@ -103,10 +103,11 @@ functions of the store count as possible:
 1. all with its linkage name
 2. those with its name at its place. If there are some, only they count
 3. otherwise all that contain its line, whatever their name, and all with the same last name, wherever they are. If the binary has only a
-   linkage name, every name that is spelled out in it counts
+   linkage name, every name that is spelled out in it counts. In an Itanium name such as `_ZN2v14stepEv` a name can end with a
+   digit and the length of the next one follows, so every digit counts as the possible start of a length
 
 A direct call gets a candidate for each function that its target may be, with a basis that ends in `the called function may be any of
-these, or none`. The list can hold functions of the same name that have nothing to do with the call. That only makes an answer less certain.
+these, or none`. Functions that only have the name in common are one list for all calls with that name. The list can hold functions of the same name that have nothing to do with the call. That only makes an answer less certain.
 What can't be any function of the store is only counted, and doesn't make other answers `unknown`: nearly all of those are libraries.
 
 ## Callers without a match

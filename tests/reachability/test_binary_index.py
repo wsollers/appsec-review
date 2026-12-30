@@ -253,7 +253,9 @@ def test_functions_without_a_match_are_counted_by_reason(tmp_path, symbol, reaso
     ("??0?$Box@H@@QEAA@XZ", {"Box"}), ("??1Cart@shop@@QEAA@XZ", {"~Cart"}), ("??_GCart@@UEAAPEAXI@Z", {"~Cart"}),
     ("??2@YAPEAX_K@Z", {"operator"}), ("??H@YA?AUv@@U0@0@Z", {"operator+"}), ("??$?HD@@YAXXZ", {"operator+"}),
     ("_ZN4shop4stepEi", {"step"}), ("_ZN3BoxIiE4stepEv", {"step"}), ("_ZN4CartC2Ev", {"Cart"}), ("_ZN4CartD1Ev", {"~Cart"}),
-    ("_ZN4CartplERKS_", {"operator+"}), ("_Znwm", {"operator"}), ("_ZNK4CartclEv", {"operator("}), ("_ZN4CartaSERKS_", {"operator="}),
+    ("_ZN2v14stepEv", {"v1", "step"}), ("_ZN12_GLOBAL__N_14stepEv", {"step"}), ("_ZN2a12b2D1Ev", {"~b2"}),
+    ("_ZZ4mainENKUlvE1_clEv", {"operator("}), ("_ZN3BoxILN3foo3barE3EEplERKS_", {"operator+"}),
+    ("_ZN3BoxILd3ff0000000000000EEplERKS_", {"operator+"}), ("_ZN4CartplERKS_", {"operator+"}), ("_Znwm", {"operator"}), ("_ZNK4CartclEv", {"operator("}), ("_ZN4CartaSERKS_", {"operator="}),
     ("step", {"step"}), ("_step", {"step", "_step"}), ("_step@16", {"step"}), ("@step@8", {"step"}), ("step@@V_1.2", {"step"}),
 ])
 def test_the_name_of_a_function_is_found_in_its_linkage_name(linkage, expected):
@@ -292,6 +294,35 @@ def test_a_call_to_what_may_be_a_function_of_the_store_can_reach_it(tmp_path, ki
     assert case.convert(index) == [("run", 1, ["step"], "candidate", False, DIRECT + UNSURE)]
     assert case.open == {} and case.pair("run", "step") == case.pair("run", "leaf") == "unknown"
     assert case.states("step", "leaf", "idle") == [*OPEN, "not_reachable"]
+
+
+@pytest.mark.parametrize(("linkage", "name"), [
+    ("_ZN2v14stepEv", "v1::step"), ("_ZN4Vec34stepEv", "Vec3::step"), ("_ZN4Vec34stepIiEEvT_", "Vec3::step"),
+    ("_ZN2a12b22goEv", "a1::b2::go"), ("_ZN12_GLOBAL__N_14stepEv", "(anonymous namespace)::step")])
+def test_a_scope_that_ends_with_a_digit_does_not_hide_the_name_after_it(tmp_path, linkage, name):
+    """The length of the next name follows at once, so both read as one number."""
+    case = with_leaf(tmp_path, name=name)
+    case.convert(Fake({1: [[RUN]], 2: [[], linkage], 3: [[LEAF]]}, [(RUN, 1, 2)]))
+    assert case.pair("run", "step") == case.pair("run", "leaf") == "unknown" and case.states("step", "leaf") == OPEN
+
+
+@pytest.mark.parametrize("symbol", [at("shown", 50, "?step@@YAXXZ"), at("idle", 4, "?step@@YAXXZ")], ids=("nothing-there", "another-there"))
+def test_the_linkage_name_of_a_target_counts_even_if_name_and_place_are_others(tmp_path, symbol):
+    case = with_leaf(tmp_path, linkage_name="?step@@YAXXZ")
+    [(_, _, targets, certainty, *_)] = case.convert(Fake({1: [[RUN]], 2: [[symbol]]}, [(RUN, 1, 2)]))
+    assert "step" in targets and certainty == "candidate"
+    assert case.pair("run", "leaf") == "unknown" and case.states("step", "leaf") == OPEN
+
+
+def test_functions_with_only_the_name_in_common_share_one_list(tmp_path):
+    """A name such as ``get`` can have thousands of functions, and as many targets that aren't certain."""
+    case = Case(tmp_path, [("run", 1), *((f"Class{number}::get", 100 + number) for number in range(40)),
+                           *((f"place{number}", 200 + number) for number in range(30))])
+    index = Fake({1: [[RUN]], **{10 + number: [[at(f"Shop{number}::get", 200 + number)]] for number in range(30)}},
+                 [(RUN, 1, 10 + number) for number in range(30)])
+    lists = [targets for _, _, targets, *_ in case.convert(index)]
+    assert sorted(map(len, lists)) == [1] * 30 + [40] and {name for [name, *more] in lists if not more} == {f"place{n}" for n in range(30)}
+    assert list(map(len, case.sets.values())) == [40]
 
 
 @pytest.mark.parametrize(("name", "instances"), [
@@ -578,6 +609,15 @@ def test_a_pointer_call_is_open_for_the_function_with_the_linkage_name_of_the_ca
     index = Fake({1: [[RUN]], 2: [[caller]]})
     index._sites = [Site("indirect", ((BUILT, 50),), (index.symbols.index(caller),), (Result(frozenset(), NO_TARGET),))]
     assert case.convert(index) == [] and case.open == {"step": 1} and case.pair("step", "run") == "unknown"
+
+
+def test_a_call_counts_once_for_a_caller_that_is_in_several_lists(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2, {"linkage_name": "?step@@YAXXZ"}), ("Cart::step", 3), ("made", 50)])
+    caller = at("step", 50, "?step@@YAXXZ")
+    index = Fake({1: [[RUN]], 2: [[caller]]})
+    index._sites = [Site("indirect", (), (index.symbols.index(caller),), (Result(frozenset(), NO_TARGET),))]
+    case.convert(index)
+    assert case.open == {"step": 1, "Cart::step": 1, "made": 1}
 
 
 @pytest.mark.parametrize("target", [None, 9], ids=("pointer", "code-without-a-name"))

@@ -322,6 +322,7 @@ def test_an_answer_whose_citation_does_not_resolve_has_no_effect(tmp_path, line)
 
 @pytest.mark.parametrize("gaps, complete, item", [
     ([Gap("caller_files_missing")], True, "parse0"),
+    ([Gap("open_calls_not_listed", detail="bin/app")], True, "parse0"),
     ([Gap("caller_files_missing", function="serve")], True, "parse0"),
     ([], False, "parse0"),
     ([], True, "not_there"),

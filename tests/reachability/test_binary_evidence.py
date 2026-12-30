@@ -164,6 +164,11 @@ def test_evidence_that_may_leave_out_open_calls_rules_nothing_out(program, heade
     assert ONE in detail and detail in warning
 
 
+def test_only_evidence_can_lack_the_list_of_open_calls(program):
+    program.load(export=program.export(gaps=(), base=KNOWN))
+    assert program.tables()["gaps"] == [] and program.results("lonely", "recv") == ["not_reachable", "reachable"]
+
+
 def test_an_open_call_of_a_binary_keeps_every_pair_of_its_caller_open(program):
     program.load((ONE, []))
     assert program.pair("helper", "second")["result"] == program.pair("idle", "second")["result"] == "not_reachable"

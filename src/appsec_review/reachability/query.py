@@ -41,7 +41,7 @@ NOT_IN_ANY_BUILD = "No analysed build has the code of this place, so nothing was
 NOT_IN_A_FUNCTION = ("The file is in an analysed build, but the line isn't in a function there, so nothing was checked. "
                      "This doesn't say that it is safe.")
 # The export is really incomplete: what may lead to a function isn't known, and there is nothing to show about it.
-_INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_by_limit", "producer_gap"))
+_INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_by_limit", "producer_gap", "open_calls_not_listed"))
 _ROOT = """SELECT r.kind,r.basis,r.source,r.detail,p.path,r.line FROM roots r JOIN files p ON p.id=r.file WHERE r.function=?
 ORDER BY r.kind<>'untrusted_input',r.basis<>'data_flow',
   CASE r.source WHEN 'network' THEN 0 WHEN 'ipc' THEN 1 WHEN 'file' THEN 2 ELSE 3 END,r.rowid LIMIT 1"""
