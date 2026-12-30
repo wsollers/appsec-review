@@ -18,10 +18,12 @@ _MISSING = re.compile(
 _MISSING_PART = re.compile(r"[^.;]{0,95}")
 # "No explicit overflow check is needed", "is never out of range": what is absent here is the fault, not the check.
 _HARMLESS = re.compile(
-    r"(?:no|without)\b[^.;]{0,60}\b(?:is|are|was) (?:needed|required|necessary)\b|"
-    r"(?:does|do) not (?:need|require|rely|depend)\b|"
-    r"(?:never|is not|are not|does not|do not)\b(?:(?!check|valid|clamp|guard|enforc|limit|compar|test)[^.;]){0,30}?"
-    r"\b(?:out of (?:range|bounds)|exceed\w*|above|beyond|past|larger|greater|overflow\w*|wrap\w*|negative|reach\w*)\b", re.I)
+    r"no\b(?:(?!\b(?:which|that|where|although|though|while|but|is|are|was|were)\b)[^.;,]){0,60}"
+    r"\b(?:is|are|was) (?:needed|required|necessary)\b|(?:does|do) not (?:need|require)\b|"
+    r"(?:never|is not|are not|does not|do not)(?: (?:ever|be|go|get|run|grow|become|point|lead|read|write|to|an?|any|the)){0,3} "
+    r"(?:out of (?:range|bounds)|exceed\w*|above|larger|greater|overflow\w*|wrap\w*|negative|"
+    r"(?:beyond|past|reach\w*)(?![^.;]{0,40}\b(?:check|clamp|guard|validat|enforc|compar|test)))\b", re.I)
+_INDEPENDENT = re.compile(r"(?:does|do) not (?:rely|depend)\b", re.I)
 _SIZE = re.compile(r"\b(?:bounds?|range|capacity|lengths?|sizes?|overflow|counts?|index|clamp\w*|cap|width limit|MAX_\w+)\b", re.I)
 _CHECK = re.compile(r"\b(?:check(?:s|ed|ing)?|clamp\w*|guard\w*|validat\w+|enforce\w*|limit)\b", re.I)
 _UNCHECKED = re.compile(r"\b(?:unchecked|unguarded)\b[^.;]{0,40}\b(?:addition|multiplication|arithmetic|index|length|size|count)\b", re.I)
@@ -57,7 +59,18 @@ _ONLY_IF = re.compile(
 _REPEATS = re.compile(r"\b(?:loop|iterat|repeat|continu)\w*\b[^,]*$", re.I)
 _ENFORCES = r"(?:check|clamp|bound|enforce|validate|limit|reject|guarantee|establishe?|guard|ensure)(?:e?s|e?d)"
 _NOT_HERE = re.compile(r"\b(?:external\w*|elsewhere|not (?:shown|cited|given|provided|established))\b", re.I)
-_AT_LINES = re.compile(rf"\b{_ENFORCES}\b[^.;]{{0,60}}?\blines? (?P<first>\d+)(?:\s*[-\u2013]\s*(?P<last>\d+))?", re.I)
+_AT_LINES = re.compile(
+    rf"\b(?P<verb>{_ENFORCES})\b(?P<what>(?:(?!\b(?:before|and|or|but|while)\b)[^.;,]){{0,60}}?)"
+    r"\blines? (?P<first>\d+)(?:\s*[-\u2013]\s*(?P<last>\d+))?", re.I)
+_PART_END = re.compile(r"[,:]|\b(?:and|or|but|while|whereas|because|since|where|although|so|as)\b", re.I)
+_BE = re.compile(r"\b(?:is|are|was|were|has been|have been)(?: (?:also|already|first|itself|\w+ly))*\s*$", re.I)
+_PRONOUN = re.compile(r"(?:it|this|that|which|they|them|these|those)", re.I)
+_QUANTITY = re.compile(r"\b(index|count|length|size)s?\b", re.I)
+_FILLER = {"the", "a", "an", "its", "their", "this", "that", "same", "of", "for", "in", "on", "to", "first"}
+# A check of something else, or one that does not always come before the use, does not meet the condition.
+_WEAK_CHECK = re.compile(
+    r"\b(?:pointers?|non-?null|null|nul|empty|only|after(?:wards)?|later|unless|except|if|when|debug|assert\w*|"
+    r"part(?:ly|ially)|some(?:times)?|other|another)\b", re.I)
 
 
 def _rests_on_other_code(clause: str) -> bool:
@@ -67,7 +80,8 @@ def _rests_on_other_code(clause: str) -> bool:
         if found is None or _DENIED.search(clause[:found.start()]):
             continue
         what = found["what"]
-        if wording is _ONLY_IF and _REPEATS.search(clause[:found.start()]):
+        if wording is _ONLY_IF and "only" not in found[0][:found.start("what") - found.start()].lower() and (
+                _REPEATS.search(clause[:found.start()])):
             continue
         if wording is _DEPENDS and not any(kind.search(clause) for kind in (_BOUND_VALUE, _ACCESS)):
             continue
@@ -79,44 +93,101 @@ def _rests_on_other_code(clause: str) -> bool:
         _OTHER_CODE.search(part) or _SIZE.search(part) for part in (found["what"], found["more"]))
 
 
-def _shown_as_met(text: str, lines: Iterable[Sequence[int]], names: Iterable[str]) -> bool:
+def _clauses(text: str) -> list[tuple[int, int]]:
+    ends = [found.span() for found in _CLAUSE_END.finditer(text)]
+    return list(zip([0, *(end for _, end in ends)], [*(start for start, _ in ends), len(text)], strict=True))
+
+
+def _last_part(text: str) -> int:
+    """Where the last part of an unfinished sentence starts."""
+    return max((found.end() for found in _PART_END.finditer(text)), default=0)
+
+
+def _limits(text: str) -> bool:
+    return bool(_SIZE.search(text) or _ACCESS.search(text))
+
+
+def _meets(text: str, condition: tuple[int, int], verb: tuple[int, int], what: tuple[int, int] | None) -> bool:
+    """Whether the check in ``text`` at ``verb`` is one of what the condition is about.
+
+    ``what`` is what an active verb checks; otherwise it stands before the verb. The check has to name it in no other
+    words than the condition does, or by a pronoun directly after the condition, and leave out no size that the
+    condition names. Any doubt leaves the condition unmet.
+    """
+    clauses = _clauses(text)
+    own = next(index for index, (start, end) in enumerate(clauses) if start <= verb[0] <= end)
+    start, end = clauses[own]
+    part = start + _last_part(text[start:verb[0]])
+    if _DENIED.search(text[start:verb[0]]) or _WEAK_CHECK.search(text[part:end]):
+        return False
+    if what is None:
+        verb_group = _BE.search(text[part:verb[0]])
+        if verb_group is None:
+            return False
+        checked = text[part:part + verb_group.start()]
+    else:
+        checked = text[slice(*what)]
+        checked = checked[:next((found.start() for found in _PART_END.finditer(checked)), None)]
+    known = text[condition[0]:min(condition[1], part) if condition[0] == start else condition[1]]
+    needed, named = ({word.lower() for word in _QUANTITY.findall(said)} for said in (known, checked))
+    if _PRONOUN.fullmatch(checked.strip()):
+        before = (start, part) if text[start:part].strip() else clauses[own - 1] if own else (0, 0)
+        said = text[slice(*before)].rstrip(" ,:")
+        said = said[_last_part(said):]
+        return before[0] == condition[0] and len(needed) < 2 and _limits(said) and not _WEAK_CHECK.search(said)
+    words = {word.lower() for word in re.findall(r"\w+", checked)} - _FILLER
+    return _limits(checked) and needed <= named and words <= {word.lower() for word in re.findall(r"\w+", known)}
+
+
+def _shown_as_met(text: str, condition: tuple[int, int], lines: Iterable[Sequence[int]], names: Iterable[str]) -> bool:
     """Whether the text itself says which cited lines or which cited function make sure of the condition."""
     if _NOT_HERE.search(text):
         return False
     for found in _AT_LINES.finditer(text):
         first, last = line_number(found["first"]), line_number(found["last"] or found["first"])
-        if not _DENIED.search(text[:found.start()]) and any(start <= first and last <= end for start, end in lines):
+        if any(start <= first and last <= end for start, end in lines) and _meets(
+                text, condition, found.span("verb"), None if found["verb"].lower().endswith("ed") else found.span("what")):
             return True
     for name in {name.rpartition("::")[2] for name in names} - {""}:
-        for found in re.finditer(rf"\b{re.escape(name)}(?:\(\))? (?:\w+ly )?{_ENFORCES}\b|"
-                                 rf"\b{_ENFORCES} (?:by|in|inside) (?:[\w:]+::)?{re.escape(name)}\b", text):
-            if not _DENIED.search(text[:found.start()]):
+        for found in re.finditer(rf"\b{re.escape(name)}(?:\(\))? (?:\w+ly )?(?P<verb>{_ENFORCES})\b(?P<what>[^.;]*)", text):
+            if _meets(text, condition, found.span("verb"), found.span("what")):
+                return True
+        for found in re.finditer(rf"\b(?P<verb>{_ENFORCES}) (?:by|in|inside) (?:[\w:]+::)?{re.escape(name)}\b", text):
+            if _meets(text, condition, found.span("verb"), None):
                 return True
     return False
 
 
-def _names_one(text: str) -> bool:
-    if not _ELSEWHERE.search(text) and (
-            _RESTS_ON.search(text) or _UNCHECKED.search(text) or any(
-                _SIZE.search(part) and _CHECK.search(part) for found in _MISSING.finditer(text)
-                if not _HARMLESS.match(text, found.start())
-                for part in (_MISSING_PART.match(text, found.start())[0],))):
-        return True
-    if _POINTER.search(text) and not _SIZE.search(text) and not _ACCESS.search(text):
-        return False
-    clauses = _CLAUSE_END.split(text)
-    return any(_rests_on_other_code(clause) and not _ELSEWHERE.search(clause)
-               and not (_REFERS_BACK.match(after) and _ELSEWHERE.search(after))
-               for clause, after in zip(clauses, [*clauses[1:], ""], strict=True))
+def _names_missing_check(text: str, start: int) -> bool:
+    """Whether what is said to be missing at ``start`` is a check of a size, and not the fault that it prevents."""
+    part = _MISSING_PART.match(text, start)[0]
+    harmless = _INDEPENDENT.match(part) or _HARMLESS.match(part) and not _OTHER_CODE.search(part)
+    return bool(_SIZE.search(part) and _CHECK.search(part) and not harmless)
+
+
+def _conditions(text: str) -> list[tuple[int, int]]:
+    """The clauses that name a missing limit or a condition in code that the answer does not hold."""
+    clauses, found = _clauses(text), []
+    if not _ELSEWHERE.search(text):
+        starts = [match.start() for wording in (_RESTS_ON, _UNCHECKED) for match in wording.finditer(text)]
+        starts += [match.start() for match in _MISSING.finditer(text) if _names_missing_check(text, match.start())]
+        found = [(start, end) for start, end in clauses if any(start <= place <= end for place in starts)]
+    if _POINTER.search(text) and not _limits(text):
+        return found
+    said = [text[start:end] for start, end in clauses]
+    return found + [span for span, clause, after in zip(clauses, said, [*said[1:], ""], strict=True)
+                    if span not in found and _rests_on_other_code(clause) and not _ELSEWHERE.search(clause)
+                    and not (_REFERS_BACK.match(after) and _ELSEWHERE.search(after))]
 
 
 def gap(limitations: Sequence[str], lines: Sequence[Sequence[int]] = (), names: Sequence[str] = ()) -> str | None:
     """Why the limitations of a ``satisfied`` or ``not_applicable`` answer are against it.
 
     One names a missing limit or a condition in code that the answer does not hold. ``lines`` and ``names`` are the
-    cited lines and functions: a condition that the limitation places there as enforced is met. It finds only plain
-    wordings. What a model says in other words is what ``RULE`` is for.
+    cited lines and functions: a condition is met if the limitation says that they check just what it is about.
+    It finds only plain wordings. What a model says in other words is what ``RULE`` is for.
     """
-    found = next((text for text in limitations if _names_one(text) and not _shown_as_met(text, lines, names)), None)
+    found = next((text for text in limitations if any(
+        not _shown_as_met(text, condition, lines, names) for condition in _conditions(text))), None)
     return None if found is None else (
         f"a limitation of this answer names a condition that is not shown to hold: {found[:_SHOWN_CHARS]}")

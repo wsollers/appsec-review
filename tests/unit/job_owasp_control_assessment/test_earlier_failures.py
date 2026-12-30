@@ -368,3 +368,6 @@ def test_the_job_checks_an_earlier_failure_when_the_assessor_does_not_answer(tmp
     assert len({row["component_id"] for row in again}) >= 2
     assert all(any(FAILED in text for text in row["limitations"]) for row in again)
     assert {row["control_status"] for row in again} == {"cannot_verify"}
+    # The component whose question was not asked again takes the check over and is just as incomplete.
+    assert [(row["execution_completion"], row["shared_answer_count"], row in again)
+            for row in rows if row.get("shared_answer_count")] == [("invalid_or_provider_error", 1, True)]

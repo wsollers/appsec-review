@@ -77,6 +77,7 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
     model is of the assessor's maker, or of an unknown one, does not count as agreeing.
     """
     assessors, reviewers, checkers = map(_models, written)
+    unknown = "the assessor's" if not assessors else "the reviewer's" if not reviewers else ""
     own = not agrees or any(same_model(model, other) for model in reviewers for other in assessors)
     agrees = agrees and independent_models(*written[:2])
     answered = "rationale" in third
@@ -98,10 +99,11 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
     if not agrees:
         reviewer = ("gave no answer" if "rationale" not in second else
                     f"says {second['outcome']}" if second["outcome"] != FAILED else
+                    f"failed it too, but the maker of {unknown} model is not known" if unknown else
                     "failed it too, but on " + ("the assessor's own model" if own else "a model of the same maker"))
         if gap:
             counted = answered and independent
-            claimed = CLAIMED if own or second["outcome"] != FAILED else CLAIMED_BY_MAKER
+            claimed = CLAIMED if own or unknown or second["outcome"] != FAILED else CLAIMED_BY_MAKER
             gap = (f"{claimed}: the reviewer {reviewer}, " + (f"the second verifier says {outcome}" if counted
                                                               else f"no second verifier counts, {reason}"))
             rejected = {second["outcome"], outcome if counted else ""} & {"satisfied", NOT_APPLICABLE}

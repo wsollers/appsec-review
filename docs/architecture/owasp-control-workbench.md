@@ -622,7 +622,9 @@ place once, within the same bounds.
   or makes a condition ("only if", "provided that") of code that it doesn't hold makes the answer `cannot_verify` with that limitation
   as the gap. Left alone are a limitation that calls itself separate or outside the question, one that says why no check is
   needed or that a value is never out of range, one about a pointer or a terminated string, and one that says that the
-  condition is met in lines or a function that the answer cites. Only plain wordings are found.
+  condition is met in lines or a function that the answer cites. That must be a check of the very thing that the condition is
+  about: a check of a pointer, of another size, after the use or only in some builds doesn't meet it, and of several conditions
+  each needs its own. In doubt the answer is open. Only plain wordings are found.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
@@ -900,7 +902,7 @@ must be of another maker than the assessor. So a verified failure always has the
 unknown model of the assessor nobody counts as another maker. If it fails the obligation too, the failure is independently assessed; the
 reviewer's reason stays in the row as a limitation and, where it passed the obligation, as a disagreement with
 `settled`. If it does not, the obligation ends `cannot_verify` with the gap "failure claimed by one model" ("by one maker" if the
-reviewer's model of the same maker failed it too) and gives a
+reviewer's model of the same maker failed it too; if a maker is not known, the gap says so) and gives a
 lead in the state `assessor_only`; `coverage.failures_claimed_by_one_model` counts them.
 `max_assessor_rounds` limits the worker's rounds in the direct flow;
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
