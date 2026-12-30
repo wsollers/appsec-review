@@ -46,7 +46,7 @@ from .model import (
     Table,
     Truncation,
 )
-from .review_scope import short_box
+from .review_scope import rating_label, short_box
 from .tokens import STATUS_TONES, VERDICT_COLOR, BoxKind
 
 ReportDocument = Document
@@ -295,6 +295,7 @@ class _FindingRow:
     chain_elevated: bool
     hops: tuple[_SanitizedHop, ...]
     severity_floor: str = ""
+    rating_not_final: str = ""
 
 
 def _normalize_hop_role(raw_role: Any, index: int, total: int) -> FlowNodeRole:
@@ -547,6 +548,13 @@ def _sev_badge_label(row: _FindingRow) -> str:
     return row.severity.upper()
 
 
+def _severity_cell(row: _FindingRow, text: str = "") -> Cell:
+    """The severity as a badge, or as text if it isn't final: a badge would hide the text of its cell."""
+    if row.rating_not_final:
+        return Cell(" ".join(part for part in (text, row.rating_not_final) if part))
+    return Cell(text, mono=bool(text), badge=_SEVERITY_TONE.get(row.severity), badge_label=_sev_badge_label(row))
+
+
 def _extract_findings(
     final_report: Mapping[str, Any],
     dossiers: Sequence[Any],
@@ -780,6 +788,7 @@ def _extract_findings(
                 "chain_elevated": chain_flag,
                 "hops": hops,
                 "severity_floor": sev_floor,
+                "rating_not_final": rating_label(item) if sev == "unrated" else "",
             },
         ))
 
@@ -1420,7 +1429,7 @@ def _build_candidate_a_blocks(
                 Cell(str(r.rank), mono=True),
                 Cell(r.short_id, mono=True),
                 Cell(r.title),
-                Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=_sev_badge_label(r)),
+                _severity_cell(r),
                 Cell(r.cwe, mono=True),
                 Cell(r.primary_location, mono=True),
                 Cell(f"{r.fix_label} | {r.poc_status}"),
@@ -1645,7 +1654,7 @@ def _build_candidate_b_blocks(
         cap_b = 30
         matrix_rows = tuple(
             (
-                Cell(r.short_id, mono=True, badge=_SEVERITY_TONE.get(r.severity), badge_label=_sev_badge_label(r)),
+                _severity_cell(r, r.short_id),
                 Cell(r.primary_location, mono=True),
                 Cell(f"{r.cwe} / {r.domain}", mono=True),
                 Cell(_scrub_text(r.violated_invariant, max_len=84)),
@@ -1912,7 +1921,7 @@ def _build_candidate_c_blocks(
         cap_c = 25
         ledger_rows = tuple(
             (
-                Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=_sev_badge_label(r)),
+                _severity_cell(r),
                 Cell(f"{r.short_id}: {r.title}"),
                 Cell(r.primary_location, mono=True),
                 Cell(r.qualification_summary),

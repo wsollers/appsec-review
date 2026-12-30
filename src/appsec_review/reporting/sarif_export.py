@@ -1,6 +1,7 @@
 """Pure SARIF 2.1.0 assembly and structural validation."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 import hashlib
 import json
@@ -147,6 +148,22 @@ def _optional_capabilities(
     return [rows[key] for key in sorted(rows)]
 
 
+#: What a finding lacks if ``build_sarif_log`` refuses it with this message.
+_LACKS = {
+    "SARIF finding requires an explicit supported severity": "no severity",
+    "SARIF source location requires an explicit repository-relative path": "no source path",
+    "SARIF source location requires a positive line number": "no line number",
+}
+
+
+def _left_out(reasons: Sequence[str]) -> str:
+    """All findings that SARIF leaves out in one sentence. The gap of each one has its own reason."""
+    counts = Counter(_LACKS.get(reason, "another reason, which its own gap names") for reason in reasons)
+    groups = [f"{count:,} {'has' if count == 1 else 'have'} {lack}" for lack, count in
+              sorted(counts.items(), key=lambda row: (-row[1], row[0]))]
+    return f"SARIF leaves out {len(reasons):,} finding{'s' if len(reasons) > 1 else ''} because " + "; ".join(groups)
+
+
 def export_sarif_bundle(
     findings: Sequence[Mapping[str, Any]],
     *,
@@ -160,6 +177,7 @@ def export_sarif_bundle(
     limitations = _optional_capabilities(findings, optional_capability_limitations)
     valid = []
     export_gaps = []
+    reasons = []
     for finding in findings:
         try:
             candidate, _ = build_sarif_log([finding], exporter_release=exporter_release, run_id=run_id)
@@ -168,6 +186,7 @@ def export_sarif_bundle(
             identity = finding.get("finding_package_id") or finding.get("finding_id") or finding.get("claim_id")
             export_gaps.append(producer_gap(
                 GapCode.PRODUCER_REPORTED_GAP, f"sarif_record_omitted:{identity or 'unidentified'}: {exc}"))
+            reasons.append(str(exc))
         else:
             valid.append(finding)
     sarif_log, telemetry = build_sarif_log(valid, exporter_release=exporter_release, run_id=run_id)
@@ -178,6 +197,8 @@ def export_sarif_bundle(
     sarif_sha256 = hashlib.sha256(sarif_bytes).hexdigest()
 
     gap_records: list[dict[str, Any]] = sorted(export_gaps, key=lambda row: json.dumps(row, sort_keys=True))
+    if reasons:
+        gap_records.insert(0, producer_gap(GapCode.PRODUCER_REPORTED_GAP, _left_out(reasons)))
     for raw_gap in upstream_gaps:
         if isinstance(raw_gap, Mapping) and raw_gap.get("schema") == "appsec-review/producer-gap/1":
             gap_records.append(dict(raw_gap))

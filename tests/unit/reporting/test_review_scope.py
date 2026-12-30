@@ -13,10 +13,10 @@ from appsec_review.config import VettingSettings
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.job_final_report_publication.render import plain
 from appsec_review.jobs.review_scope_view import SHOWN, certified_scope, review_scope
-from appsec_review.reporting.executive_report import with_attached_records
 from appsec_review.reporting.model import Table
 from appsec_review.reporting.review_scope import (
-    issue_box, issue_markdown, owasp_box, owasp_markdown, short_box, summary_line,
+    issue_box, issue_markdown, owasp_box, owasp_markdown, rating_fields, rating_label, short_box, summary_line,
+    with_review_scope,
 )
 from appsec_review.reporting.suite._run_extractor import _scope_notes
 from appsec_review.reporting.tokens import BoxKind
@@ -188,9 +188,11 @@ def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_pa
     row = next(line for line in text.splitlines() if claim_id("a|b") in line)
     assert row.count(" | ") == 4 and "src/a\\|b.c:3 in a\\|b" in row
     assert "review club" in row and "low; rated by a model; lines src/a.c:1, src/a.c:2, " in row and "and 2 more" in row
+    assert "CWE-787" in row and "severity below the setting" in row
     row = next(line for line in text.splitlines() if lead_id("cvss") in line)
     assert "weakness type not recorded" in row
     assert "SAST leads (codeql)" in row and "low; taken from a CVSS score" in row and "src/cvss.c:3" in row
+    assert "weakness type not recorded" in row
     assert "### Not reachable (1)" in text and "src/dead.c:3 in dead" in text
     for word in ("false positive", "rejected", "safe"):
         assert word not in text.lower()
@@ -234,10 +236,53 @@ def test_a_row_has_the_facts_of_the_issue_and_no_text_that_a_model_wrote(tmp_pat
     assert "writes past its buffer" not in json.dumps(report) and "the model saw" not in json.dumps(report)
 
 
+def test_a_finding_without_a_final_rating_gets_the_one_before_vetting_and_the_place_of_its_issue(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(
+        gate_record("rated"), gate_record("model"), gate_record("range"),
+        gate_record("cvss", rating=Rating("high", "critical", basis="cvss")),
+        gate_record("nobody", rating=Rating(None, None)), gate_record("club_only", lane="club"))
+    for name, final in {"rated": "medium", "model": None, "range": ("medium", "high"), "cvss": None, "nobody": None,
+                        "no_record": None}.items():
+        review.sast(name, final=final)
+    review.club("club_only", default="critical")
+    root = review.publish()
+    ids = {row["finding_package_id"]: row["claim_id"] for row in (*review.findings, *review.promoted)}
+    rows = attached(root)["review_scope"]["findings"]
+    assert {row["finding_package_id"]: row["claim_id"] for row in rows} == ids
+    assert rows == sorted(rows, key=lambda row: row["finding_package_id"])
+    found = {row["claim_id"]: (row["severity"], row["range"], row["basis"]) for row in rows}
+    assert found == {
+        claim_id("rated"): (None, "", ""), claim_id("nobody"): (None, "", ""), claim_id("no_record"): (None, "", ""),
+        claim_id("model"): ("high", "high", "model"), claim_id("range"): ("high", "medium to high", "review"),
+        claim_id("cvss"): ("critical", "high to critical", "cvss"),
+        # Not the critical that the club takes from the weakness type alone.
+        claim_id("club_only"): ("high", "high", "model")}
+    places = {row["claim_id"]: row["place"] for row in rows}
+    assert places[claim_id("model")] == {"path": "src/model.c", "start_line": 3, "end_line": 9}
+    assert places[claim_id("no_record")] is None
+
+    findings = [{"finding_package_id": row["finding_package_id"], "ship_block": {"technical_severity": final}}
+                for row in rows for final in ("medium" if row["claim_id"] == claim_id("rated") else None,)]
+    report = with_review_scope({"findings": findings}, attached(root)["review_scope"])
+    shown = {ids[row["finding_package_id"]]: (rating_fields(row), rating_label(row)) for row in report["findings"]}
+    assert shown == {
+        **{claim_id(name): ((), "") for name in ("rated", "nobody", "no_record")},
+        **{claim_id(name): ((("Severity before vetting", "high, rated by a model; not a final rating"),),
+                            "high (before vetting, not final)") for name in ("model", "club_only")},
+        claim_id("cvss"): ((("Severity before vetting", "high to critical, taken from a CVSS score; not a final rating"),),
+                           "high to critical (before vetting, not final)"),
+        claim_id("range"): ((("Severity range after vetting", "medium to high; not a final rating"),),
+                            "medium to high (after vetting, not final)")}
+    final = [{"finding_package_id": row["finding_package_id"], "severity": "LOW"} for row in rows]
+    assert not any(rating_label(row) for row in with_review_scope(
+        {"defects": final}, attached(root)["review_scope"])["defects"])
+
+
 def test_a_secret_in_a_statement_is_not_shown_and_leaves_no_marker_behind(tmp_path: Path) -> None:
     secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
-    review.gate(lead_record(f"token {secret}"))
+    review.gate(gate_record(f"token {secret}", rating=Rating("low", "low")))
     text = "\n".join(issue_markdown(attached(review.publish()), str))
     assert secret not in text and "[REDACTED]" in text and "<redacted" not in text
 
@@ -320,7 +365,7 @@ def test_a_report_reads_only_the_view_that_the_gate_certified(tmp_path: Path) ->
     assert certified_scope(root, gate) == review_scope(root)
 
     assert certified_scope(root, {"bindings": []}) is None
-    old = with_attached_records({}, review_scope=None)
+    old = with_review_scope({}, None)
     assert not any((issue_markdown(old, str), owasp_markdown(old, str), issue_box(old), owasp_box(old), short_box(old)))
 
     atomic_json(path, {**review_scope(root), "run_id": "2026-11-02-0002"})

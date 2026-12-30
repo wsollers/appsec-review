@@ -36,7 +36,9 @@ from appsec_review.reporting.lean_marks import (
     notice_lines,
     set_apart,
 )
-from appsec_review.reporting.review_scope import issue_markdown, owasp_markdown, summary_line
+from appsec_review.reporting.review_scope import (
+    issue_markdown, owasp_markdown, rating_fields, rating_label, summary_line,
+)
 from appsec_review.reporting.text import metric_text
 from appsec_review.reporting.executive_posture import (
     SUPPLY_CHAIN_REACHABILITY_REASON,
@@ -121,7 +123,7 @@ def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *
              f"- ship-block status {code(block['status'])} under {code(block['policy'])}; reasons: "
              f"{', '.join(code(reason) for reason in block['reasons']) or 'none'}",
              f"- technical severity used by the policy: {'unrated' if block['technical_severity'] is None else code(block['technical_severity'])}",
-             *(f"- {label}: {plain(text)}" for label, text in mark_fields(item)),
+             *(f"- {label}: {plain(text)}" for label, text in (*rating_fields(item), *mark_fields(item))),
              *_pending_lines(block),
              f"- independence: independent verifier {'yes' if independence['independent'] else 'no'}, provider distinct "
              f"{'yes' if independence['provider_distinct'] else 'no'}, verifier model distinct "
@@ -231,6 +233,8 @@ def _roadmap(report: Mapping[str, Any]) -> list[str]:
         for f in (report.get("findings") or ())
         if isinstance(f, Mapping) and f.get("finding_package_id")
     }
+    not_final = {str(row["finding_package_id"]): label for row in report.get("findings") or ()
+                 if (label := rating_label(row))}
     lines = ["## Prioritized remediation roadmap", ""]
     if not roadmap:
         return lines + ["No confirmed finding packages require remediation scheduling.", ""]
@@ -242,8 +246,9 @@ def _roadmap(report: Mapping[str, Any]) -> list[str]:
         poc = row["poc_posture"]
         pkg_id = str(row["finding_package_id"])
         issue_lbl = plain(title_by_pkg.get(pkg_id) or pkg_id)
+        severity = code(row["technical_severity"]) + (f"; {plain(not_final[pkg_id])}" if pkg_id in not_final else "")
         lines.append(
-            f"| {row['rank']} | {code(row['priority_tier'])} | {code(row['technical_severity'])} | "
+            f"| {row['rank']} | {code(row['priority_tier'])} | {severity} | "
             f"{code(row['domain_id'])} | {issue_lbl} | {code(pkg_id)} | "
             f"{code(row['validation_status'])} | "
             f"{code(poc['status'])} ({code(poc['generated_code_execution'])}) |"
@@ -792,7 +797,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
         lines += [f"- {code(item['finding_package_id'])}, claim {code(item['claim_id'])}, lane {code(item['lane'])}, "
                   f"state {code(item['state'])}, ship-block status {code(item['ship_block']['status'])}; withheld because: "
                   + ", ".join(code(reason) for reason in item["withheld_reasons"])
-                  + "".join(f"; {label}: {plain(text)}" for label, text in mark_fields(item))]
+                  + "".join(f"; {label}: {plain(text)}" for label, text in (*rating_fields(item), *mark_fields(item)))]
     if report["withheld"]:
         lines += [""]
     lines += owasp_markdown(report, plain)

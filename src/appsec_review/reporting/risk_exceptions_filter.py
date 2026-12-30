@@ -122,6 +122,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     from appsec_review.reporting import executive_candidates as candidates
     from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
     from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
+    from appsec_review.reporting.review_scope import with_review_scope
     from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 
     unit = SimpleNamespace(job=SimpleNamespace(run_root=run_root, resolved_config_sha256=config_sha256))
@@ -146,7 +147,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     club = pruned(view, club)
     source_only = pruned(view, reports._source_only_context(unit, gate))
     libraries = reports._library_context(unit, gate)
-    scoped = with_attached_records(report, review_scope=pruned(view, certified_scope(run_root, gate)),
+    scoped = with_attached_records(with_review_scope(report, pruned(view, certified_scope(run_root, gate))),
                                    verifier_results=reports._verifier_results(run_root, gate, view))
     files = {
         reports.REPORT_JSON: canonical_json(report),

@@ -19,8 +19,9 @@ from build checks or turn a publication status into permission to ship.
 
 Markdown, HTML and PDF also show the certified
 [`review_scope`](../architecture/filtered-issue-stream.md#what-the-reports-show): totals and excerpts of the
-issues that weren't examined further, how many OWASP controls have a result, and how much code and how many
-message handlers no question was asked about. If no control was assessed, they say so. `final-report.json` and `findings.sarif` don't contain this.
+issues that weren't examined further, and how many OWASP controls have a result. If no control was assessed, they
+say so. `final-report.json` and `findings.sarif` don't contain this. A finding without a final rating gets the one
+that the view has for it, in these reports and in `findings.sarif`, always marked as not final.
 
 With the [Lean coverage index](job_lean_coverage_indexing.md) switched on, the job also writes
 `lean-coverage.json` with its totals, its gaps, and the jobs that asked for it without permission.
@@ -39,11 +40,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1134) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L804) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L819) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L883) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1009) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1110) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L780) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L795) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L859) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L985) |
 
 ### Accepted input declarations
 
@@ -167,7 +168,9 @@ The [handler](../../src/appsec_review/jobs/job_final_report_publication/job.py) 
 2. Validate the report schema and write `final-report.json` under `out/final_report_publications/`.
    Keep publishable findings, verification backlog and withheld records in separate sections. The
    same task writes `findings.sarif` and `sarif-export-result.json`, retaining export omissions and
-   the gate's scoped gap records.
+   the gate's scoped gap records. Each SARIF result names the
+   [origin of its rating and place](final-report.md#final-report-export-integrity). If findings are
+   left out, the first gap says how many and why.
 3. In `report.render`, render Markdown from that JSON and the gate-certified private format
    references using configured evidence/gap display bounds. Load only the gate-certified dossier
    JSON for executive HTML's bounded narratives, using the same projection as executive LaTeX.

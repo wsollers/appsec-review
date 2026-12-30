@@ -16,8 +16,9 @@ artifacts. Confirmed findings may be publishable, supported findings remain an u
 verification backlog, and unverifiable referenced outcome classes are withheld. The gate does
 not re-adjudicate claims, recompute scores, change shipment decisions or certify runtime proof.
 
-It also writes `review_scope`: what the reports say about the issues that weren't examined further, and about the
-OWASP controls. This is only shown. It changes no decision of the gate.
+It also writes `review_scope`: what the reports say about the issues that weren't examined further, about the
+OWASP controls, and about the rating and place of findings that have no final rating or cite no source lines. This is
+only shown. It changes no decision of the gate.
 
 <!-- generated:begin job=job_final_publication_gate -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

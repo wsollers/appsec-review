@@ -1,14 +1,16 @@
 """Project only gate-certified findings and exact, qualified protected remediation into SARIF."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import REMEDIATION_VALIDATION_SCHEMA, verify_nonexecution_assurance
-from appsec_review.jobs.review_scope_view import certified_places
-from appsec_review.reporting.sarif import can_locate
+from appsec_review.jobs.review_scope_view import certified_places, certified_scope
+from appsec_review.reporting.review_scope import RATING, rating_fields, with_review_scope
+from appsec_review.reporting.sarif import can_locate, has_location
 from appsec_review.reporting.sarif_contracts import SarifExportBundle
 from appsec_review.reporting.sarif_export import export_sarif_bundle
 from appsec_review.review.models import IntegrityError
@@ -26,6 +28,29 @@ _OPTIONAL_FIX_LIMITATIONS = frozenset({
     "exact_patch_not_available",
     "patch_projection_is_not_exact",
 })
+
+#: ``severity_basis`` of a result whose finding has no final rating, by the basis in the certified view.
+_SEVERITY_BASIS = {"model": "rating_before_vetting", "cvss": "cvss_before_vetting", "review": "range_after_vetting"}
+_LINES = re.compile(r"([^@:][^:]*):(\d+)(?:-(\d+))?(?:@[^/]*)?")
+
+
+def locator_place(locator: Any) -> tuple[dict[str, Any], bool] | None:
+    """The file and lines that an evidence locator names, and whether it is a source file and not a tool artifact."""
+    if not isinstance(locator, str) or not locator.strip():
+        return None
+    if ":asr:" in locator:
+        path = _relative(locator.split(":asr:", 1)[0])
+        return ({"path": path}, False) if path else None
+    head = _relative(locator.split("#", 1)[0])
+    if match := _LINES.fullmatch(head):
+        start = int(match[2])
+        return {"path": match[1], "start_line": start, "end_line": max(start, int(match[3] or start))}, True
+    head = head.split("@", 1)[0].strip()
+    return ({"path": head}, True) if "/" in head or "." in head else None
+
+
+def _relative(path: str) -> str:
+    return re.sub(r"^(?:\./)+", "", path.strip())
 
 
 def _qualified_fix(run_root: Path, gate: Mapping[str, Any], dossier: Mapping[str, Any]
@@ -110,12 +135,41 @@ def _located(shown: ShownPlaces | None) -> dict[str, Any]:
     if first and can_locate(first.path, first.line):
         others.append((first, "First reported here" + (f". {SET_ASIDE}: {first.note}" if first.note else "")))
     return {**({"path": main.path, "start_line": main.line, "end_line": main.end_line, "symbol": main.function,
-                "location_note": main.note} if located else {"location_note": NOT_LOCATED}),
+                "location_note": main.note, "location_basis": "reviewed_place"} if located else {"location_note": NOT_LOCATED}),
             "related_places": [{"path": place.path, "start_line": place.line, "end_line": place.end_line, "text": text}
                                for place, text in others]}
 
 
+def _severity(package: Mapping[str, Any]) -> dict[str, Any]:
+    """The final rating, or else the one of the certified view with a note that says what it is."""
+    block = package["ship_block"]
+    rating = package.get(RATING)
+    if not rating:
+        floor = None if block["technical_severity"] else block.get("technical_severity_floor")
+        if floor is None:
+            return {"severity": block["technical_severity"], "severity_basis": "final_rating"}
+        # A view from an older gate job has no rating for it, but the policy knows the lowest one that is possible.
+        return {"severity": floor, "severity_basis": "lowest_possible_after_vetting",
+                "severity_note": f"Lowest severity that is possible after vetting: {floor}; not a final rating."}
+    return {"severity": rating["severity"], "severity_basis": _SEVERITY_BASIS[rating["basis"]],
+            "severity_note": " ".join(f"{label}: {text}." for label, text in rating_fields(package))}
+
+
+def _location(dossier: Mapping[str, Any], place: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The first usable place, and where it is from. Without one it is the first place as recorded, if any."""
+    cited = [locator_place(row.get("locator")) for row in dossier.get("evidence") or () if row.get("kind") == "supports"]
+    places = [*(("dossier_source", source) for source in dossier.get("sources") or ()),
+              *(("cited_evidence", found[0]) for found in cited if found and found[1]),
+              *([("issue_gate", place)] if place else ())]
+    rows = [{**{key: row.get(key) for key in ("path", "start_line", "end_line")}, "location_basis": basis}
+            for basis, row in places]
+    return next((row for row in rows if has_location(row)), rows[0] if rows else {})
+
+
 def gate_sarif(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any]) -> SarifExportBundle:
+    scope = certified_scope(run_root, gate)
+    issue_places = {row["finding_package_id"]: row["place"] for row in (scope or {}).get("findings") or ()}
+    rated = with_review_scope(report, scope)
     dossiers = bind_dossiers(run_root, report, gate["bindings"])
     by_finding = {row.finding["finding_package_id"]: row.document for row in dossiers
                   if row.document and row.kind == "confirmed_finding"}
@@ -126,20 +180,16 @@ def gate_sarif(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any
         producer_gap(GapCode.PRODUCER_REPORTED_GAP, row["statement"], scope_id=row["limitation_id"])
         for row in report["limitations"] if row["kind"] == "gap"
     ]
-    for package in sorted(report["findings"], key=lambda row: row["finding_package_id"]):
+    for package in sorted(rated["findings"], key=lambda row: row["finding_package_id"]):
         dossier = by_finding.get(package["finding_package_id"]) or {}
-        sources = dossier.get("sources") or []
-        source = sources[0] if sources else {}
         finding = {
             "finding_package_id": package["finding_package_id"],
             "claim_id": package["claim_id"],
             "title": package["title"],
-            "severity": package["ship_block"]["technical_severity"] or package["ship_block"].get("technical_severity_floor"),
+            **_severity(package),
             "cwe": dossier.get("weakness_cwe"),
             "security_predicate": dossier.get("security_predicate"),
-            "path": source.get("path"),
-            "start_line": source.get("start_line"),
-            "end_line": source.get("end_line"),
+            **_location(dossier, issue_places.get(package["finding_package_id"])),
             **_located(shown.get(package["claim_id"])),
         }
         if dossier:

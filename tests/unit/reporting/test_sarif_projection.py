@@ -12,8 +12,9 @@ from appsec_review.jobs.completion_contracts import (
 )
 from appsec_review.jobs.job_dossier_publication import inputs
 from appsec_review.jobs.job_dossier_publication.job import _remediation
-from appsec_review.jobs.job_final_report_publication.sarif import gate_sarif
+from appsec_review.jobs.job_final_report_publication.sarif import gate_sarif, locator_place
 from appsec_review.jobs.job_remediation_planning.patches import parse_patch, patched_bytes
+from appsec_review.jobs.review_scope_view import SCHEMA as SCOPE_SCHEMA
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossiers import DossierLimits, build_dossier
 from appsec_review.reporting.sarif_export import export_sarif_bundle, validate_sarif_log
@@ -239,6 +240,108 @@ def test_validator_keeps_line_regions_and_accepts_explicit_byte_regions(region):
     log = bundle.sarif_log
     log["runs"][0]["results"][0]["fixes"][0]["artifactChanges"][0]["replacements"][0]["deletedRegion"] = region
     validate_sarif_log(log)
+
+
+def _certify_scope(env, gate, **row):
+    """Bind a view that has this row for the finding."""
+    path = env.root / "jobs/job_final_publication_gate/default/attempt_0001/out/review_scope/review-scope.json"
+    finding = {key: env.source["finding"][key] for key in ("finding_package_id", "claim_id")}
+    atomic_json(path, {"schema": SCOPE_SCHEMA, "run_id": env.root.name, "issues": None, "owasp": {}, "findings": [
+        {**finding, "severity": None, "range": "", "basis": "", "place": None, **row}]})
+    gate["bindings"].append(artifact_ref(env.root, path))
+
+
+@pytest.mark.parametrize(("basis", "severity", "text", "severity_basis", "level"), [
+    ("model", "high", "high", "rating_before_vetting", "error"),
+    ("cvss", "low", "low", "cvss_before_vetting", "note"),
+    ("review", "medium", "low to medium", "range_after_vetting", "warning"),
+])
+def test_a_finding_without_a_final_rating_has_a_result_that_names_the_origin_of_its_severity(
+        tmp_path, monkeypatch, basis, severity, text, severity_basis, level):
+    env, gate, report, _, _ = _bound(tmp_path, monkeypatch)
+    _certify_scope(env, gate, severity=severity, range=text, basis=basis)
+    final, = gate_sarif(env.root, gate, report).sarif_log["runs"][0]["results"]
+    assert final["properties"]["severity"] == "medium" and final["properties"]["severity_basis"] == "final_rating"
+    assert "not a final rating" not in final["message"]["text"]
+
+    finding, = report["findings"]
+    finding = {**finding, "ship_block": {**finding["ship_block"], "technical_severity": None}}
+    bundle = gate_sarif(env.root, gate, {**report, "findings": [finding]})
+    result, = bundle.sarif_log["runs"][0]["results"]
+    assert bundle.gaps == () and result["level"] == level
+    assert (result["properties"]["severity"], result["properties"]["severity_basis"]) == (severity, severity_basis)
+    assert f": {text}" in result["message"]["text"] and result["message"]["text"].endswith("; not a final rating.")
+    assert result["ruleId"].endswith(f"/{severity}-not-final")
+
+
+@pytest.mark.parametrize(("rated", "expected"), [
+    (False, ("low", "lowest_possible_after_vetting")), (True, ("high", "range_after_vetting")),
+], ids=["no-view", "view"])
+def test_a_finding_whose_severity_is_still_open_has_its_lowest_one_only_if_there_is_no_other_rating(
+        tmp_path, monkeypatch, rated, expected):
+    env, gate, report, _, _ = _bound(tmp_path, monkeypatch)
+    if rated:
+        _certify_scope(env, gate, severity="high", range="low to high", basis="review")
+    finding, = report["findings"]
+    block = {**finding["ship_block"], "technical_severity": None, "technical_severity_floor": "low",
+             "technical_severity_ceiling": "high"}
+    bundle = gate_sarif(env.root, gate, {**report, "findings": [{**finding, "ship_block": block}]})
+    result, = bundle.sarif_log["runs"][0]["results"]
+    assert (result["properties"]["severity"], result["properties"]["severity_basis"]) == expected
+    assert result["message"]["text"].endswith("; not a final rating.") and result["ruleId"].endswith("-not-final")
+    assert bundle.gaps == ()
+
+
+def test_a_finding_that_nobody_rated_is_left_out_with_a_reason(tmp_path, monkeypatch):
+    env, gate, report, _, _ = _bound(tmp_path, monkeypatch)
+    _certify_scope(env, gate, place={"path": "src/issue.c", "start_line": 3, "end_line": 9})
+    finding, = report["findings"]
+    finding = {**finding, "ship_block": {**finding["ship_block"], "technical_severity": None}}
+    bundle = gate_sarif(env.root, gate, {**report, "findings": [finding]})
+    assert bundle.sarif_log["runs"][0]["results"] == []
+    assert "SARIF leaves out 1 finding because 1 has no severity" in [gap["reason"] for gap in bundle.gaps]
+
+
+@pytest.mark.parametrize(("sources", "locator", "place", "expected"), [
+    (True, "src/cited.c:7-9#b0-20@" + "a" * 64, "src/issue.c", ("src/second.c", 5, "dossier_source")),
+    (False, "./.github/cited.yml:7-9#b0-20@" + "a" * 64, "src/issue.c", (".github/cited.yml", 7, "cited_evidence")),
+    (False, "build/unit:asr:compile_unit:1", "src/issue.c", ("src/issue.c", 3, "issue_gate")),
+    (False, "build/unit:asr:compile_unit:1", None, None),
+], ids=["dossier", "cited", "issue", "nowhere"])
+def test_a_result_is_at_the_first_place_that_is_known_and_names_its_origin(
+        tmp_path, monkeypatch, sources, locator, place, expected):
+    env, gate, report, model, _ = _bound(tmp_path, monkeypatch)
+    source = model["sources"][0]
+    model["sources"] = [{**source, "path": None}, {**source, "path": "src/second.c", "start_line": 5, "end_line": 6}
+                        ] if sources else []
+    for row in model["evidence"]:
+        row["locator"] = locator
+    model["evidence"].insert(0, {**model["evidence"][0], "kind": "contradicts", "locator": "src/against.c:1-2"})
+    item, refs = _render(env.root, model, "places")
+    report["dossiers"]["items"] = [item]
+    gate["bindings"].extend(refs)
+    _certify_scope(env, gate, place=place and {"path": place, "start_line": 3, "end_line": 9})
+    bundle = gate_sarif(env.root, gate, report)
+    results = bundle.sarif_log["runs"][0]["results"]
+    if expected is None:
+        assert results == []
+        assert "SARIF leaves out 1 finding because 1 has no source path" in [gap["reason"] for gap in bundle.gaps]
+        return
+    location = results[0]["locations"][0]["physicalLocation"]
+    assert (location["artifactLocation"]["uri"], location["region"]["startLine"],
+            results[0]["properties"]["location_basis"]) == expected
+    assert bundle.gaps == ()
+
+
+@pytest.mark.parametrize(("locator", "place"), [
+    ("src/My File.c:3-4#b0-9@" + "a" * 64, ({"path": "src/My File.c", "start_line": 3, "end_line": 4}, True)),
+    ("web/@types/x.d.ts:12", ({"path": "web/@types/x.d.ts", "start_line": 12, "end_line": 12}, True)),
+    (".github/build.yml@" + "a" * 64, ({"path": ".github/build.yml"}, True)),
+    ("./build/unit:asr:compile_unit:1", ({"path": "build/unit"}, False)),
+    ("@binary/" + "a" * 64 + "/0x10.c:3-4#b0-9@" + "a" * 64, None), ("", None), (None, None),
+])
+def test_a_locator_names_the_file_with_its_whole_path(locator, place):
+    assert locator_place(locator) == place
 
 
 def test_legacy_timeline_and_remediation_guide_are_not_export_authority(tmp_path, monkeypatch):

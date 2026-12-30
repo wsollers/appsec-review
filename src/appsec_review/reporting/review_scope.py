@@ -1,9 +1,12 @@
 """The view of ``jobs/review_scope_view`` as Markdown and as boxes for HTML and PDF.
 
 A report carries the certified view as ``review_scope``. Reports of runs from before that view don't have it.
+The view also has the rating to show for a finding without a final one. ``with_review_scope`` puts it on the findings
+of a report, and every report shows it through ``rating_fields`` or ``rating_label``.
 """
 from __future__ import annotations
 
+from collections import ChainMap
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -18,7 +21,51 @@ RATED = {"model": "rated by a model", "cvss": "taken from a CVSS score", "review
 ISSUE_HEADERS, ISSUE_WIDTHS = ("Issue", "Found by", "Severity", "Where", "Weakness and reason"), (.17, .13, .17, .20, .33)
 TOTAL_WIDTHS = (.40, .12, .12, .12, .12, .12)
 
+#: On a finding without a final rating: its ``severity``, ``range`` and ``basis`` from the view.
+RATING = "rating_not_final"
+FINDING_LISTS = ("findings", "verification_backlog", "withheld", "defects", "backlog_defects")
+
 Rows = list[tuple[str, ...]]
+
+
+def with_review_scope(report: Mapping[str, Any], scope: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """The report with the certified view, and with ``RATING`` on each finding that has no final rating but another."""
+    if not isinstance(scope, Mapping):
+        return report
+    # A view from before this list existed doesn't have it.
+    ratings = {row["finding_package_id"]: {key: row[key] for key in ("severity", "range", "basis")}
+               for row in scope.get("findings") or () if row["severity"]}
+    lists = {name: [{**row, RATING: ratings[row["finding_package_id"]]}
+                    if row.get("finding_package_id") in ratings and not _has_final_rating(row) else row
+                    for row in report[name]]
+             for name in FINDING_LISTS if ratings and report.get(name)}
+    return ChainMap(lists, report, {ATTACHED: scope})
+
+
+def _has_final_rating(row: Mapping[str, Any]) -> bool:
+    # ``config`` loads ``retrieval``, which loads this package: at the top this would be a circular import.
+    from appsec_review.config.vetting import severity_level
+
+    shown = ((row.get("ship_block") or {}).get("technical_severity"), row.get("technical_severity"), row.get("severity"))
+    return any(severity_level(value) for value in shown)
+
+
+def rating_fields(row: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """The rating that isn't final as a named value with its origin, or nothing if the finding has no such rating."""
+    rating = row.get(RATING)
+    if not rating:
+        return ()
+    if rating["basis"] == "review":
+        return (("Severity range after vetting", f"{rating['range']}; not a final rating"),)
+    return (("Severity before vetting", f"{rating['range']}, {RATED[rating['basis']]}; not a final rating"),)
+
+
+def rating_label(row: Mapping[str, Any]) -> str:
+    """The same in short, for a table or a badge."""
+    rating = row.get(RATING)
+    if not rating:
+        return ""
+    return f"{rating['range']} ({'after' if rating['basis'] == 'review' else 'before'} vetting, not final)"
 
 
 def _part(report: Mapping[str, Any], name: str) -> Mapping[str, Any]:

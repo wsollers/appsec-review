@@ -68,7 +68,7 @@ from appsec_review.reporting.model import (
     Table,
     Truncation,
 )
-from appsec_review.reporting.review_scope import issue_box, issue_markdown
+from appsec_review.reporting.review_scope import issue_box, issue_markdown, rating_fields, rating_label
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import (
@@ -2387,7 +2387,7 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
         ])
         for idx, defect in enumerate(indexed, start=1):
             lines.append(
-                f"| {idx} | `{defect['section']}` | **{defect['severity']}** | `{defect['disposition']}` | "
+                f"| {idx} | `{defect['section']}` | **{rating_label(defect) or defect['severity']}** | `{defect['disposition']}` | "
                 f"`{_md_escape(defect['cwe'])}` | {_md_escape(defect['title'])} | "
                 f"`{_md_escape(defect['primary_location']['display'])}` | `{_md_escape(defect['enclosing_symbol'])}` |"
                 + "".join(f" {_md_escape(label)} |" for label in mark_cells(defect))
@@ -2422,7 +2422,7 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
         for idx, defect in enumerate(items, start=1):
             dprov = defect["diagram_provenance"]
             lines.extend([
-                f"### {idx}. [{defect['severity']}] {_md_escape(defect['title'])}",
+                f"### {idx}. [{rating_label(defect) or defect['severity']}] {_md_escape(defect['title'])}",
                 "",
                 "| Field | Value |",
                 "| --- | --- |",
@@ -2436,7 +2436,7 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
                 f"| **Enclosing Symbol** | `{_md_escape(defect['enclosing_symbol'])}` |",
                 f"| **Remediation Validation** | `{_md_escape(defect['remediation_validation_status'])}` |",
                 f"| **PoC Status** | `{_md_escape(defect['poc_status'])}` |",
-                *(f"| **{label}** | {_md_escape(text)} |" for label, text in mark_fields(defect)),
+                *(f"| **{label}** | {_md_escape(text)} |" for label, text in (*rating_fields(defect), *mark_fields(defect))),
                 f"| **Diagram Provenance (`3a` / `3b` / `3c`)** | `{dprov['3a']}` / `{dprov['3b']}` / `{dprov['3c']}` |",
                 "",
                 f"**Violated Invariant**: {_md_escape(defect['violated_invariant'])}",
@@ -2899,7 +2899,8 @@ def build_report_document(
     elif all_defects:
         table_rows = tuple(
             (
-                Cell(
+                # A badge would hide the text of its cell.
+                Cell(label) if (label := rating_label(defect)) else Cell(
                     str(defect["severity"]),
                     badge=_severity_badge_tone(str(defect["severity"])),
                     badge_label=str(defect["severity"]),
@@ -2982,7 +2983,7 @@ def build_report_document(
             blocks.append(
                 Heading(
                     level=2,
-                    text=f"{idx}. [{defect['severity']}] {defect['title']}",
+                    text=f"{idx}. [{rating_label(defect) or defect['severity']}] {defect['title']}",
                     anchor=f"{anchor_prefix}-{slug}",
                     subtitle=f"{defect['cwe']} — {defect['primary_location']['display']} ({defect['enclosing_symbol']})",
                 )
@@ -3003,7 +3004,7 @@ def build_report_document(
                 Field("Enclosing Symbol", str(defect["enclosing_symbol"]), mono=True),
                 Field("Remediation Validation", str(defect["remediation_validation_status"]), mono=True),
                 Field("PoC Status", str(defect["poc_status"]), mono=True),
-                *(Field(label, text) for label, text in mark_fields(defect)),
+                *(Field(label, text) for label, text in (*rating_fields(defect), *mark_fields(defect))),
                 Field("Diagram Provenance", f"3a={dprov['3a']}, 3b={dprov['3b']}, 3c={dprov['3c']}", mono=True),
             ]
             if isinstance(dossier_doc, Mapping):
