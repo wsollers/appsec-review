@@ -15,7 +15,7 @@ from typing import Any
 
 from .credential_context import names_credential
 from .independent_club import NeutralVerifierProposition, claim_ids_by_statement, stated_claim
-from .issue_gate import IssueGate, ScoredIssue
+from .issue_gate import IssueGate, ScoredIssue, place_rows
 from .issue_stream import COPY_ORDER, NOT_RATED, IssueRecord, Rating
 from .lead_triage import run_queue
 from .models import SecurityPredicate
@@ -130,7 +130,9 @@ def check_ratings(ratings: Iterable[tuple[str, Rating]], settings: Any, *, ends:
 def decision(record: IssueRecord) -> dict[str, Any]:
     """What the gate said about a proposition, for the published result."""
     return {"outcome": record.outcome.value, "label": record.label, "rating": record.rating.view(),
-            "reachability": record.reachability.view() if record.reachability is not None else None}
+            "reachability": record.reachability.view() if record.reachability is not None else None,
+            **({"places": [dict(item) for item in record.places]} if record.places else {}),
+            **({"places_note": record.places_note} if record.places_note else {})}
 
 
 def ratings_to_keep(
@@ -169,8 +171,7 @@ def _scored(issue_id: str, claim: _Claim, rating: Rating) -> ScoredIssue:
     prop = claim.prop
     return ScoredIssue(
         issue_id=issue_id, weaknesses=(prop.cwe_id,) if prop.cwe_id else (), statement=prop.neutral_predicate,
-        locations=tuple({"path": place.path, "start_line": place.start_line, "end_line": place.end_line}
-                        for place in sorted(claim.affected)),
+        locations=place_rows(claim.affected),
         rating=rating, facts={"family": SECRET_FAMILY} if not rating.rated and _names_secret(prop) else {})
 
 

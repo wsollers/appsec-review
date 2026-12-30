@@ -20,6 +20,7 @@ from typing import Any
 from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.jobs.artifacts import ATTACK_CHAINS, ISSUE_GATE, OWASP_DOCUMENTS, REVIEW_SCOPE
 from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.review.issue_gate import FINDER
 from appsec_review.review.issue_stream import (
     GATE_NO_RECORD, GATE_NOT_IN_THIS_RUN, GATE_PASSED, GATE_SET_ASIDE, KEPT_FOR_TYPE, KEPT_WITHOUT_FACT, LABELS, LANES,
     REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, RECORDS_FILE, SAST_LANES, SEVERITY_NOT_RATED, SUMMARY_FILE,
@@ -352,18 +353,26 @@ def _vetted_row(group: str, issue: FilteredIssue, titles: Mapping[str, str]) -> 
                 (weakness,) if weakness else (), issue.record, titles)
 
 
+def _function(record: IssueRecord, place: Mapping[str, Any]) -> str:
+    """The function at the place that is shown. A path ends in it, unless the issue was judged at more than the finder's places."""
+    named = place.get("function") or next((judged["function"] for judged in record.places if (
+        judged["path"], judged["line"]) == (place.get("path"), place.get("start_line"))), "")
+    path = record.reachability.path if record.reachability else ()
+    if named or not path or any(FINDER not in judged["from"] for judged in record.places):
+        return str(named)
+    return str(path[-1].get("name") or "")
+
+
 def _row(issue_id: str, lanes: Iterable[str], rating: Rating, basis: str, why: str, weaknesses: Iterable[str],
          record: IssueRecord | None, titles: Mapping[str, str]) -> dict[str, Any]:
     place = next(iter(record.locations), {}) if record else {}
-    path = record.reachability.path if record and record.reachability else ()
     return {
         "issue_id": issue_id, "lanes": list(lanes), "tools": list(record.tools) if record else [],
         "severity": rating.text, "basis": basis if rating.rated else "", "model": rating.model,
         "lines": [_text(line) for line in rating.lines[:LINES]], "more_lines": max(0, len(rating.lines) - LINES),
         "location": _text(place["path"] + (f":{place['start_line']}" if place.get("start_line") else ""))
         if place.get("path") else "",
-        # A path ends in the issue's function.
-        "function": _text(place.get("function") or (path[-1].get("name") if path else "")),
+        "function": _text(_function(record, place) if record else ""),
         "weaknesses": [f"{cwe} ({titles[cwe]})" if cwe in titles else cwe for cwe in weaknesses], "why": _text(why)}
 
 

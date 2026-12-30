@@ -1141,7 +1141,8 @@ class ReviewContext:
         try:
             results = self.core.find(identity=identity, limit=1)["results"]
             name = str(results[0].get("name")) if results else None
-        except (ValueError, LookupError):
+        except (ValueError, LookupError) as exc:
+            raise_machine_fault(exc)
             name = None
         with self._lock:
             self._names[identity] = name
@@ -1156,7 +1157,8 @@ class ReviewContext:
         try:
             results = self.core.find(identity=identity, limit=1)["results"]
             location = results[0].get("location") if results else None
-        except (ValueError, LookupError):
+        except (ValueError, LookupError) as exc:
+            raise_machine_fault(exc)
             location = None
         location = location if isinstance(location, Mapping) else None
         with self._lock:

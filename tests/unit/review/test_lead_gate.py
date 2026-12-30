@@ -59,6 +59,15 @@ def test_only_reachable_leads_keep_their_way_to_a_package(tmp_path) -> None:
     assert first_check_states({"first_check": outcome.document}) == _states(outcome)
 
 
+def test_a_lead_goes_on_if_input_reaches_a_function_that_its_rating_cites(tmp_path) -> None:
+    leads = [_lead(name, path="src/not_reachable.c") for name in ("lead-0", "lead-1")]
+    outcome = _checked(leads)
+    next(row for row in outcome.document["leads"] if row["lead_id"] == "lead-0")["score"]["lines"] = ["src/reachable.c:8"]
+    shared = gate(tmp_path, Judge(), pause=lambda _seconds: None, function_at=lambda path, _line: (path, 1, 99))
+    assert gate_leads(shared, leads, outcome.document, facts=_facts) == Counter({"not_reachable": 1})
+    assert _states(outcome) == {"lead-0": "looks_real", "lead-1": "not_reachable"}
+
+
 @pytest.mark.parametrize("state", ["not_reachable", "set_aside_by_model"])
 def test_a_lead_without_an_input_path_is_never_admitted(tmp_path, state) -> None:
     lead = _lead("lead-0", "critical", path=f"src/{state}.c")

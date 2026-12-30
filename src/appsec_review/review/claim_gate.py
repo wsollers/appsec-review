@@ -10,9 +10,10 @@ from typing import Any
 from appsec_review.config.vetting import VettingSettings
 
 from .capability import TOOL_OBSERVATION_PREFIX
-from .issue_gate import IssueGate, ScoredIssue
+from .issue_gate import IssueGate, ScoredIssue, place_rows
 from .issue_stream import NOT_RATED, IssueRecord, Rating, claim_ratings
-from .pre_vetting import budget_end, check_scored, issues_from_package, leads_of_claim, score_issues
+from .pre_vetting import IssueLocation, budget_end, check_scored, issues_from_package, leads_of_claim, score_issues
+from .red_discovery import source_lines
 from .without_input import SECRET_FAMILY
 
 SCORING_STAGE = "claim_scoring"
@@ -30,6 +31,8 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
     scores = score_issues(context, context.settings, scope_id=work.package_id, lane=work.lane, issues=issues,
                           stop=stop, vetting=gate.vetting) if gate.vetting.rates else {}
     claims = {claim.claim_id: claim for claim, _proposals in candidates}
+    cited = {claim.claim_id: {IssueLocation(*lines) for proposal, result in proposals for lines in source_lines(result, proposal)}
+             for claim, proposals in candidates}
     view = context.package_view(work).document
     # A hunter may give a secret scanner's finding another weakness type. It stays a secret, and no question is about it.
     secrets = {claim.claim_id for claim, proposals in candidates if any(
@@ -37,8 +40,7 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
     exploited = {issue.issue_id for issue in issues if issue.known_exploited}
     return gate.settle(work.lane.value, work.package_id, [ScoredIssue(
         issue_id=issue.issue_id, weaknesses=(issue.weakness,) if issue.weakness else (), statement=issue.statement,
-        locations=tuple({"path": place.path, "start_line": place.start_line, "end_line": place.end_line}
-                        for place in issue.locations),
+        locations=place_rows(issue.locations), evidence=place_rows(cited[issue.issue_id]),
         rating=Rating.from_score(scores[issue.issue_id]) if issue.issue_id in scores else NOT_RATED,
         leads=tuple((leads or {}).get(issue.issue_id) or sorted(
             entity for entity in claims[issue.issue_id].affected_entities
