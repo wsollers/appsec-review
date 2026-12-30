@@ -474,8 +474,9 @@ def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, 
     """The sinks ``relation`` may mean.
 
     These are the sinks that the claim, this citation or the same answer (``cited``) names by identity, and those at
-    the lines this citation and the claim name: a missing bound can be cited at another copy than the one named as sink.
-    A whole function names no copy in it, so all of its sinks count only when nothing more exact names any.
+    the single lines this citation and the claim name: a missing bound can be cited at another copy than the one named
+    as sink. A whole function or a block of lines names no copy in it, so all of its sinks count only when nothing more
+    exact names any.
     """
     def entity(identity: str) -> Mapping[str, Any]:
         found = core.find(identity=identity, limit=1).get("results", ())
@@ -494,10 +495,6 @@ def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, 
     def function(sink: Mapping[str, Any]) -> str | None:
         return (((sink.get("payload") or {}).get("result") or {}).get("enclosing_function") or {}).get("symbol")
 
-    def inside_its_function(sink: Mapping[str, Any], place: tuple[str, int, int]) -> bool:
-        around = lines(name) if (name := function(sink)) else None
-        return around is None or place[1] == place[2] or place[1] > around[1]
-
     def of_kind(identity: str, *kinds: EntityKind) -> bool:
         return identity.startswith(tuple(f"asr:{kind.value}:" for kind in kinds))
 
@@ -509,10 +506,10 @@ def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, 
               and (place := lines(identity))}
     near = [sink for path in sorted({place[0] for place in places.values()}) for sink in sinks_of(core, path) or ()]
     exact = [place for identity, place in places.items()
-             if not of_kind(identity, EntityKind.SYMBOL, EntityKind.BINARY_FUNCTION, EntityKind.SOURCE_FILE,
-                            EntityKind.SINK_SITE)]
+             if place[1] == place[2] and not of_kind(identity, EntityKind.SYMBOL, EntityKind.BINARY_FUNCTION,
+                                                     EntityKind.SOURCE_FILE, EntityKind.SINK_SITE)]
     meant.update((str(sink["identity"]), sink) for sink in near
-                 if any(at(sink, place) and inside_its_function(sink, place) for place in exact))
+                 if any(at(sink, place) for place in exact))
     functions = {relation.entity_id, *claim.affected_entities}
     return list(meant.values()) or [
         sink for sink in near if function(sink) in functions or any(at(sink, place) for place in places.values())]

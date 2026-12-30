@@ -977,10 +977,12 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
     sinks = {name: identity(EntityKind.SINK_SITE, name) for name in lines}
     nodes = {name: identity(EntityKind.AST_NODE, name) for name in lines}
     whole, entry, call = (identity(kind, "whole") for kind in (EntityKind.AST_NODE, EntityKind.ENTRY_POINT, EntityKind.CALL_SITE))
+    block = identity(EntityKind.AST_NODE, "block")
     scope = {"scope": {"scope_id": "dataflow", "language": "cpp"}}
     entities = [EntityRecord(function, "sym:put", "put", "sym", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 7))]
     entities += [
         EntityRecord(whole, "ast:put", "function_definition", "ast", {}, _loc(path, sha, 1, 7)),
+        EntityRecord(block, "ast:block", "if_statement", "ast", {}, _loc(path, sha, 3, 6)),
         EntityRecord(entry, "entry:put", "put", "entry", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 1)),
         EntityRecord(call, "call:put", "put", "call", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 7))]
     for name, line in lines.items():
@@ -1029,6 +1031,10 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
         ((sinks[free],), whole, (), unknown),                       # a whole function names no copy in it
         ((sinks[free], whole), function, (), unknown),
         ((whole,), whole, (), recorded),
+        ((sinks[free],), block, (sinks[free],), unknown),           # neither does a block with both copies
+        ((sinks[free], block), nodes[free], (), unknown),
+        ((sinks[free],), block, (sinks[bounded],), recorded),
+        ((), block, (), recorded),
     ]
     with RetrievalCore(fx["run_root"].parent, fx["run_root"].name, manifest_path=fx["manifest_path"],
                        manifest_sha256=fx["manifest_sha"], selection=fx["selection"]) as core:
