@@ -255,7 +255,7 @@ def test_functions_without_a_match_are_counted_by_reason(tmp_path, symbol, reaso
     ("_ZN4shop4stepEi", {"step"}), ("_ZN3BoxIiE4stepEv", {"step"}), ("_ZN4CartC2Ev", {"Cart"}), ("_ZN4CartD1Ev", {"~Cart"}),
     ("_ZN2v14stepEv", {"v1", "step"}), ("_ZN12_GLOBAL__N_14stepEv", {"step"}), ("_ZN2a12b2D1Ev", {"~b2"}),
     ("_ZZ4mainENKUlvE1_clEv", {"operator("}), ("_ZN3BoxILN3foo3barE3EEplERKS_", {"operator+"}),
-    ("_ZN3BoxILd3ff0000000000000EEplERKS_", {"operator+"}), ("_ZN4CartplERKS_", {"operator+"}), ("_Znwm", {"operator"}), ("_ZNK4CartclEv", {"operator("}), ("_ZN4CartaSERKS_", {"operator="}),
+    ("_ZN3BoxILf3f80009aEEplERKS_", {"operator+"}), ("_ZN4CartplERKS_", {"operator+"}), ("_Znwm", {"operator"}), ("_ZNK4CartclEv", {"operator("}), ("_ZN4CartaSERKS_", {"operator="}),
     ("step", {"step"}), ("_step", {"step", "_step"}), ("_step@16", {"step"}), ("@step@8", {"step"}), ("step@@V_1.2", {"step"}),
 ])
 def test_the_name_of_a_function_is_found_in_its_linkage_name(linkage, expected):
