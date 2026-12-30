@@ -14,6 +14,7 @@ from functools import cached_property
 import hashlib
 from itertools import chain, islice
 import json
+from operator import and_
 import os
 from pathlib import Path
 import threading
@@ -27,7 +28,8 @@ ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program"
 # Marks of a judged sweep: may hold input; and what else may lead here: a recorded gap, code outside the program, or a
 # call through an unknown pointer in code that has input.
 HOLDS, GAP, OUTSIDE, POINTED = 1, 2, 4, 8
-RULES = 5           # raise it when the same store gets another pass, so that kept passes aren't used
+OPEN_CALLS = "open_calls_in_running_code"   # why a function that nothing leads to may still run
+RULES = 6           # raise it when the same store gets another pass, so that kept passes aren't used
 STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
 BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
 _ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
@@ -630,6 +632,11 @@ class Pass:
                 self.order[number] = CLOSED
                 self.parent[number] = parent[number]
 
+    def count_open_calls(self, reason: str) -> None:
+        """If a function that may run has a call whose targets aren't all known, that call may be to any function."""
+        if any(map(and_, self.graph.open, map(bool, self.order))):
+            self.anywhere.add(reason)
+
     def cover(self, runs: Iterable[int]) -> None:
         """Mark what a gap may hide, given the functions that may run.
 
@@ -775,6 +782,7 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
         if not graph.starts_known:
             found.anywhere.add("no_program_roots")
         found.cover(number for number, order in enumerate(bytes(found.order)) if order)
+        found.count_open_calls(OPEN_CALLS)
         if facts is not None:
             found.close(order, parent)
     orders = Counter(found.order)

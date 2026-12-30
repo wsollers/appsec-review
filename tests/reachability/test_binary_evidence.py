@@ -36,6 +36,7 @@ def pointer(caller, line, text="hook", kind="unresolved_pointer"):
 # ``recv`` gets the input. ``first`` and ``second`` are only ever named in the table that ``setup`` fills.
 CALLS = [row("main", "setup"), row("main", "recv"), row("recv", "parse"), pointer("parse", 7), pointer("setup", 7),
          row("setup", "first", "address_taken", 3), row("setup", "second", "address_taken", 4), row("main", "idle", line=9)]
+KNOWN = [call for call in CALLS if call[2] != "unresolved_pointer"]     # without an open call
 NAMES = ("main", "setup", "recv", "parse", "first", "second", "idle", "lonely", "helper")
 
 
@@ -183,9 +184,9 @@ def test_a_malformed_open_call_is_refused(program, changes):
 # ---- a gap about the callers of a function
 
 def test_a_gap_is_lifted_if_the_binary_has_every_reference(program):
-    program.load(binaries=())
+    program.load(binaries=(), base=KNOWN)
     assert program.results("lonely") == ["unknown"]
-    found = program.load((ONE, [no_other_callers("lonely")]))
+    found = program.load((ONE, [no_other_callers("lonely")]), base=KNOWN)
     assert (found["gaps_lifted"], found["gaps_kept"]) == (1, {})
     [answer] = program.ask("lonely")["lonely"]["builds"]
     assert (answer["result"], answer["path"]) == ("not_reachable", None)
@@ -220,11 +221,11 @@ def test_every_binary_of_the_build_must_say_so(program):
     for files, binaries, reason in (
             ([first], (), "binaries_not_listed"), ([first, second], (), "binaries_not_listed"),
             ([first], (ONE, TWO), "binary_without_row"), ([first, (TWO, [])], (ONE, TWO), "binary_without_row")):
-        found = program.load(*files, binaries=binaries)
+        found = program.load(*files, binaries=binaries, base=KNOWN)
         assert (found["gaps_lifted"], found["gaps_kept"]) == (0, {reason: 1})
         assert program.results("lonely") == ["unknown"]
     assert [TWO in warning for warning in program.load(first, binaries=(ONE, TWO))["warnings"]] == [True]
-    found = program.load(second, first, binaries=(ONE, TWO))
+    found = program.load(second, first, binaries=(ONE, TWO), base=KNOWN)
     assert (found["gaps_lifted"], len(program.ask("lonely")["lonely"]["builds"][0]["callers_known_from"])) == (1, 2)
     assert program.results("lonely") == ["not_reachable"]
 
@@ -266,10 +267,10 @@ def test_a_source_call_that_the_binary_lacks_keeps_the_gap(program):
     ([not_in_binary("helper", ["nobody"])], "unknown_copy", 1)],
     ids=("without_key", "image_gaps", "reference", "copy", "copies_not_known", "call", "call_of_a_set", "possible_call", "only_a_copy"))
 def test_a_caller_without_a_name_keeps_a_function_and_what_it_calls_open(program, rows, reason, shown, binaries):
-    calls = [row("helper", "below")]
-    program.load(binaries=(), calls=calls, names=(*NAMES, "below"))
+    export = program.export([row("helper", "below")], names=(*NAMES, "below"), base=KNOWN)
+    program.load(binaries=(), export=export)
     assert program.results("helper", "below") == ["not_reachable", "not_reachable"]
-    found = program.load((ONE, rows), calls=calls, names=(*NAMES, "below"), binaries=binaries)
+    found = program.load((ONE, rows), export=export, binaries=binaries)
     assert [program.ask(name)[name]["builds"][0]["reasons"] for name in ("helper", "below")] == [[UNNAMED], ["caller_not_covered"]]
     assert program.results("helper", "below") == ["unknown", "unknown"]
     assert f" in build b: {shown}; bin/1 sha256 {ONE} (reader 4): " in program.unnamed()["helper"]
@@ -278,7 +279,7 @@ def test_a_caller_without_a_name_keeps_a_function_and_what_it_calls_open(program
 
 
 def test_a_function_that_nothing_refers_to_stays_ruled_out(program):
-    found = program.load((ONE, [no_other_callers("helper"), call_targets("nobody", ["first"]), not_in_binary("helper")]))
+    found = program.load((ONE, [no_other_callers("helper"), call_targets("nobody", ["first"]), not_in_binary("helper")]), base=KNOWN)
     assert (program.results("helper"), list(program.unnamed())) == (["not_reachable"], ["first"])
     assert found["functions_with_unnamed_callers"] == {"unknown_caller": 1}
 
@@ -286,7 +287,7 @@ def test_a_function_that_nothing_refers_to_stays_ruled_out(program):
 @pytest.mark.parametrize("virtual", [True, None], ids=("virtual", "not_known"))
 def test_a_vtable_is_no_caller_of_a_virtual_function(program, virtual):
     """The sweep keeps such a function open anyway. A caller in code still gets the gap."""
-    options = {"virtual": {"helper": virtual}}
+    options = {"virtual": {"helper": virtual}, "base": KNOWN}
     program.load(binaries=(), **options)
     before = program.ask("helper")["helper"]["builds"][0]
     assert (before["result"], before["reasons"]) == ("unknown", ["unresolved_calls"])
@@ -314,7 +315,7 @@ def test_all_rows_and_binaries_make_one_gap_with_a_count(program):
 @pytest.mark.parametrize("extra", [call_targets("nobody", ["lonely"]), candidates("nobody", ["lonely"])])
 def test_a_call_from_an_unknown_caller_keeps_the_gap(program, extra):
     """The other row says that nothing calls the function, and a lifted function would lose its gaps."""
-    found = program.load((ONE, [no_other_callers("lonely"), extra]))
+    found = program.load((ONE, [no_other_callers("lonely"), extra]), base=KNOWN)
     assert (found["gaps_lifted"], found["gaps_kept"]) == (0, {"unknown_caller": 1})
     assert program.ask("lonely")["lonely"]["builds"][0]["reasons"] == [UNNAMED, "callers_not_recorded"]
 
@@ -359,7 +360,7 @@ def test_a_function_listed_twice_keeps_the_gap(program):
 
 
 def test_a_lifted_gap_leaves_the_other_functions_of_the_file_alone(program):
-    export = program.export(gaps=())
+    export = program.export(gaps=(), base=KNOWN)
     (export / "gaps.jsonl").write_text(json.dumps(["callers_not_recorded", FILE, "error", "", "", 0]) + "\n", encoding="utf-8")
     assert program.load((ONE, [no_other_callers("lonely")]), export=export)["gaps_lifted"] == 1
     assert program.results("lonely", "helper") == ["not_reachable", "unknown"]
@@ -616,14 +617,14 @@ def test_what_input_reaches_is_never_ruled_out(program, seed):
     chance = random.Random(seed)
     names = ["recv", *(f"f{number}" for number in range(11)), "setup"]
     ruled_out = []
-    for _ in range(4):
+    for _ in range(8):
         built = {name: chance.choice([(0,), (1,), (0, 1), (0, 1)]) for name in names}       # the binaries with this caller
         direct = {(chance.choice(names[:-1]), chance.choice(names[1:-1])) for _ in range(7)}
         hidden = {(chance.choice(names[:-1]), chance.choice(names[1:-1])) for _ in range(2)}
-        opened = {(chance.choice(names[:-1]), line): set(chance.sample(names[1:-1], chance.randint(1, 2))) for line in (20, 21)}
+        opened = {(chance.choice(names[:-1]), line): set(chance.sample(names[1:-1], chance.randint(1, 2))) for line in chance.choice([(20, 21), (20,), ()])}
         taken = set().union(*opened.values())
-        seen = {name for name in taken if chance.random() < .6}
-        table = {name for name in taken - seen if chance.random() < .3}          # its address is in data only
+        seen = {name for name in sorted(taken) if chance.random() < .6}
+        table = {name for name in sorted(taken - seen) if chance.random() < .3}          # its address is in data only
         references = direct | hidden | {("setup", name) for name in taken - table}
         files, told = [], set()
         for binary, sha in enumerate((ONE, TWO)):

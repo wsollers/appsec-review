@@ -6,7 +6,7 @@ from itertools import groupby
 
 from .query import View, view_of
 from .store import RETURNED_POSSIBLE, Program, numbers
-from .sweep import HANDED_BACK, NOTHING, POSSIBLE, Sweep
+from .sweep import HANDED_BACK, NOTHING, OPEN_CALLS, POSSIBLE, Sweep
 
 _CALL, _RETURN, _DONE = 1, 2, 4     # what is uncertain on the path to a function; and: this is known
 _PATH_REASONS = {_CALL: "only_through_possible_calls", _RETURN: "input_return_not_proved"}
@@ -24,9 +24,10 @@ def unknown_by_reason(program: Program, found: Sweep) -> dict[str, int]:
     for number, order in enumerate(found.order):
         if order in (POSSIBLE, HANDED_BACK):
             counts.update(reason for flag, reason in _PATH_REASONS.items() if uncertain[number] & flag)
+        elif order == NOTHING and number in bodyless:
+            counts.update({*view.anywhere, "function_without_body"} - {OPEN_CALLS})
         elif order == NOTHING:
             counts.update(view.anywhere)
-            counts["function_without_body"] += number in bodyless
         else:
             counts.update(view.reasons(number, order, view.root(number, order) if found.parent[number] == number else {}))
     return {reason: count for reason, count in sorted(counts.items()) if count}

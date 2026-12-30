@@ -69,6 +69,7 @@ REASONS = {
     "input_facts_missing": "a query about untrusted input is missing or didn't finish",
     "caller_not_covered": "a function that leads here may have callers that aren't recorded",
     "unresolved_calls": "a call without a known target may call this function",
+    "open_calls_in_running_code": "nothing leads here, but code that may run has calls whose targets aren't all known",
     "pointer_targets_missing": "the targets of calls through pointers are missing or partial, and such a call may call this function",
     "caller_files_missing": "functions of this build that may call this function couldn't be exported",
     "callers_not_recorded": "the producer says that calls to this function may be missing",

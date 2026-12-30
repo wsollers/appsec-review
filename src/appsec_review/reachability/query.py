@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
-from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OUTSIDE, POINTED, POSSIBLE, PROGRAM,
-                    UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
+from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OPEN_CALLS, OUTSIDE, POINTED, POSSIBLE,
+                    PROGRAM, UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
 RESULTS = ("reachable", "unknown", "not_reachable")
@@ -157,12 +157,15 @@ class View:
             return sorted({"ruled_out_by_model", *self.kept_open(number)})
         if order == NOTHING:
             has_body, = self.program.store.execute("SELECT has_body FROM functions WHERE id=?", (number,)).fetchone()
-            return sorted({*self.anywhere, *([] if has_body else ["function_without_body"])})
+            return self.anywhere if has_body else sorted({*self.anywhere, "function_without_body"} - {OPEN_CALLS})
         return []
 
     def kept_open(self, number: int) -> set[str]:
-        """Why judgments about single steps can't set this function aside (only with judgments). One about itself can."""
-        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown"}
+        """Why judgments about single steps can't set this function aside (only with judgments). One about itself can.
+
+        The marks tell where an open call can lead if a function was found. If not, nothing does, and it counts as a reason.
+        """
+        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown", OPEN_CALLS}
         if self.order[number] == UNCOVERED or self.marks[number] & (GAP | OUTSIDE | POINTED):
             found.add("caller_not_covered")
         if self.order[number] == NOTHING:
@@ -399,9 +402,10 @@ def _sweep_pairs(graph: Graph, places: list[tuple[Located, Located]], builds: li
             for number in group:
                 if program.store.execute("SELECT 1 FROM functions WHERE id=? AND has_body=0", (number,)).fetchone():
                     found.anywhere.add("function_without_body")
-            if any(graph.open[number] for number in reached):
-                found.anywhere.add("unresolved_calls")          # nobody knows all that these functions call
+            # Nobody knows all that these functions call. A target may be known by now, so without a gap the sweep can stop here.
+            found.count_open_calls("unresolved_calls")
             found.cover(reached)
+            found.count_open_calls("unresolved_calls")
         view = View(program, found.order, found.parent, found.anywhere, found.open_calls, pair=True)
         for index, targets in members:
             answer = _judge_all(view.judge, targets)

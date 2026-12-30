@@ -26,7 +26,7 @@ The binary call graph is a separate change that builds on this page.
 |---|---|
 | `reachable` | An unbroken chain of certain edges leads from a function that handles untrusted input to this function. |
 | `unknown` | Not shown either way. `reasons` says why, and `path` shows the best chain if there is one. |
-| `not_reachable` | Nothing in the program leads here, from any starting point over any edge, and no gap could hide a caller. |
+| `not_reachable` | Nothing in the program leads here, from any starting point over any edge, no gap could hide a caller, and no code that may run has an unresolved call. |
 
 `reachable` means that control gets there from code that handles untrusted input. **It doesn't prove that the bytes
 arrive unchanged**, that no check stops them, or that the finding is right. `basis` says how strong the evidence is:
@@ -53,7 +53,7 @@ keeps the step it came from. A finding is then a lookup.
 | 4 `handed_back` | callers that may run of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
 | 5 `program` | every other root | certain and possible edges | `unknown` |
 | 6 `uncovered` | functions whose callers may be missing | certain and possible edges | `unknown` |
-| - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions or the build doesn't have the code |
+| - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions, code that may run has an unresolved call, or the build doesn't have the code |
 
 **Which path is shown.** The one with the fewest assumed returns, then the fewest possible edges. Among those a short
 one is taken, and ties go to the smaller function key. The order of the rows has no influence.
@@ -204,8 +204,15 @@ export is really incomplete, and there is nothing to show about it:
 
 ### Unresolved calls
 
-An unresolved call in code that may run could call a function that seems unused. It can't call just any function, though.
-What it can call depends on its `kind`:
+An unresolved call in code that may run could call a function that seems unused. **As long as there is one such call, no function of
+the program is `not_reachable`.** What nothing leads to is `unknown` with `open_calls_in_running_code`, whatever the kind of the call.
+"May run" means everything that the pass visits: over certain calls, over possible ones, and through a gap. Nobody knows the target,
+and the facts that would narrow it down can be missing too, such as the place that takes the address of a function. So most real
+programs have no `not_reachable` at all. That costs a question, and never hides a finding.
+
+The core still works out where such a call can lead. That gives a better reason and a path to ask about. It is also what an answer of a
+model is measured against: `open_calls_in_running_code` doesn't count for a function that the pass found, because the edges below show
+if an open call can get there. It depends on the `kind`:
 
 - **`pointer` and `thread`**: only a function whose address is taken: the target of an `address_taken`, `callback`,
   `pointer_call`, `data_table` or `thread_start...` edge, or an `address_in_global_data` root. The core follows those edges
@@ -222,14 +229,14 @@ What it can call depends on its `kind`:
 
 **Numbers of arguments.** A call through a pointer with n arguments fits a function with n parameters, and a variadic one
 with at most n named parameters. If either number isn't known (-1), it fits. The filter is used for what a question shows and for
-the path that a pair shows. It never makes anything `not_reachable`, except for a pair in the one case under [Pairs](#pairs).
+the path that a pair shows. It never makes anything `not_reachable`.
 
 **Code outside the database** can call exported functions, addresses in global data, the targets of `callback` edges, and
 overrides of its own virtual functions. The store can't say whether an override belongs to a class of a prebuilt library,
 so **a virtual function that nothing leads to is `unknown` with `unresolved_calls`, never `not_reachable`**. What it calls
 is `unknown` with `caller_not_covered`.
 
-Unresolved calls in code that never runs don't count.
+Unresolved calls in code that the pass doesn't visit don't count.
 
 ### Missing data flow
 
@@ -1133,13 +1140,10 @@ same fields, except that:
 - `from` and `to` in each build hold the function that was found, or `null`. `root` has the kind `pair_source`.
 - only calls are followed. Input that is handed back isn't a call, so two findings can share data without a call path.
 - the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach.
-- **a pair is never `not_reachable` if known or possible calls lead from the first function to one with an unresolved call**, or if it has
-  one itself. That holds for every kind of call and every second function: nobody knows all that is called there. The
+- **a pair is never `not_reachable` if the first function has an unresolved call, or may lead to a function with one**: over certain or
+  possible calls, or through a gap, such as a function whose callers aren't recorded. That holds for every kind of call and every second function: nobody knows all that is called there. The
   reason is `unresolved_calls`. If the function fits the call, because its address is taken and its number of parameters
   fits, `root` and the path also show it.
-- one case is narrower: an unresolved call in code that the first function reaches only through a gap, such as a function whose
-  callers aren't recorded. It opens the functions that fit it, not all others. Otherwise one such function anywhere in the program
-  would make every pair `unknown`.
 - if the first function reaches code without a body, that code may call back: virtual functions and the targets of
   `callback` edges stay `unknown`.
 
@@ -1160,6 +1164,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `input_facts_missing` | a query about untrusted input is missing or didn't finish |
 | `caller_not_covered` | a function that leads here may have callers that aren't recorded |
 | `unresolved_calls` | a call without a known target may call this function |
+| `open_calls_in_running_code` | nothing leads here, but code that may run has calls whose targets aren't all known |
 | `pointer_targets_missing` | the targets of calls through pointers are missing or partial, and such a call may call this function |
 | `caller_files_missing` | functions of this build that may call this function couldn't be exported |
 | `callers_not_recorded` | the producer says that calls to this function may be missing |

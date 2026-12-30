@@ -494,11 +494,12 @@ def test_every_pointer_call_of_the_binary_leaves_an_open_call(tmp_path, line, ta
     case = with_leaf(tmp_path)
     case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, sha256=TWO))
     assert case.open == {} and case.pair("run", "step") == case.pair("run", "idle") == "not_reachable"
+    assert case.states("step", "leaf", "idle") == ["not_reachable"] * 3
     case.convert(through_pointer(RUN, line, targets))
     assert case.open == {"run": 1} and case.loaded["open_calls_closed"] == 0
     assert case.pair("run", "step") == case.pair("run", "idle") == "unknown"
     assert case.pair("idle", "run") == "not_reachable"          # it calls nothing
-    assert case.states("idle") == ["not_reachable"]             # and nobody takes its address
+    assert case.states("step", "leaf", "idle") == ["unknown"] * 3       # nothing takes the address of idle, but that can be missing too
 
 
 def test_an_open_call_of_the_store_gets_no_second_one(tmp_path):
