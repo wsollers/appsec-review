@@ -343,6 +343,20 @@ def test_a_place_outside_the_builds_that_names_the_function_is_shown_and_the_ans
     assert state == ASIDE                                                       # both noes were given with that in view
 
 
+@pytest.mark.parametrize(("name", "text", "shown"), [
+    ("Parser::lambda_7::operator void (*)(CPacket *)", "void run();\nvoid other(void) {}\n", False),
+    ("Parser::operator bool", "bool ready = false;\n", False),
+    ("Parser::use", "parser.use(packet);\n", True),
+    ("operator delete", "delete packet;\n", True)])
+def test_the_type_that_an_operator_converts_to_is_not_its_name(tmp_path, name, text, shown):
+    model = Model(lambda *_: "no")
+    place = store(tmp_path / "a.sqlite", [HANDED_BACK[0], ("main", name, "direct_call", 4)], "current_sink",
+                  {**FUNCTIONS, name: FUNCTIONS["parse"]})
+    judge(tmp_path, place, model, name, files={**FILES, "tests/other.cpp": text})
+    finding, = (one for one, _ in model.shown[-1:])
+    assert finding["question"] == "item" and ("named_outside_the_build" in finding) == shown
+
+
 def test_no_callers_is_no_ground_for_a_no_without_a_complete_index(tmp_path):
     class Unsure(NoIndex):
         unsure = "parse"

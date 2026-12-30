@@ -70,7 +70,7 @@ from appsec_review.review.lead_first_check_sources import Look, SourceBlock
 from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
                                               estimated_tokens, load_triage_guidance, run_queue)
 from appsec_review.review.line_owners import C_FAMILY, FILE_NOT_PARSED, Function, ParsedFile
-from appsec_review.review.reach_judgment_evidence import (LINE_TOKENS, Place, Places, code_of, declared_names, declared_variables,
+from appsec_review.review.reach_judgment_evidence import (KEYWORDS, LINE_TOKENS, Place, Places, code_of, declared_names, declared_variables,
                                                           identifiers, is_local, may_be_code, whole_word, without_comment, words)
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_text import (MOST_REQUESTS, SIGNATURE_LINES, WHOLE, Evidence, More, Piece, Read, Text, Way,
@@ -133,6 +133,7 @@ PLAIN_NAMES = frozenset(("std", "auto", "unsigned", "signed", "long", "short", "
 BUILT_IN_TYPE = re.compile(r"\w+_t$")
 PURE = re.compile(r"\)[^{;]*=\s*0\s*;")
 NEVER_NAMED = frozenset(("", "main", "wmain", "WinMain", "wWinMain", "operator", "lambda"))      # no call has the function's name
+OPERATOR = re.compile(r"(?:^|::)operator\b")
 HEAD_LINES = 12                             # a declaration is read over so many lines
 
 RELATION = {
@@ -964,7 +965,7 @@ class _Step:
         if kind == ITEM:
             with self.lock:
                 name = self._named(at, self._id(at, *keys))["name"]
-            self._outside_build(short_name(name))           # reads source
+            self._outside_build(name)                       # reads source
         with self.lock:
             return {HAND_BACK: self._hand_back, CALL: self._call, GAP: self._gap, ITEM: self._item}[kind](at, *keys)
 
@@ -1159,7 +1160,7 @@ class _Step:
             ways += [one], through
         content["callers"] = []
         ways.append(self._told_callers(at, number, callers))
-        outside, searched = self._outside_build(short_name(content["function"]["name"]))
+        outside, searched = self._outside_build(content["function"]["name"])
         if outside:
             content["named_outside_the_build"] = []
             content["about_named_outside_the_build"] = OUTSIDE_NOTE
@@ -1197,14 +1198,15 @@ class _Step:
                 (lambda path=path, line=line: self.sources.lines(path, line, CALL_CONTEXT))  # type: ignore[misc]
                 if path and line else _no_source))
 
-    def _outside_build(self, of: str) -> tuple[tuple[tuple[Place, tuple[int, ...]], ...], bool]:
+    def _outside_build(self, function: str) -> tuple[tuple[tuple[Place, tuple[int, ...]], ...], bool]:
         """Where source files that no analysed build has name a function, other than to declare it, with the lines. Such a file
         can have a caller that the program doesn't know. And whether the index of the source could tell of all of them."""
+        of = short_name(function)
+        name = of.removeprefix("~")                       # what makes an object also runs its destructor
+        if name in NEVER_NAMED or name in KEYWORDS - {"new", "delete"} and OPERATOR.search(function):   # ``operator bool``
+            return (), True
         if (known := self.outside.get(of)) is not None:
             return known
-        name = of.removeprefix("~")                       # what makes an object also runs its destructor
-        if name in NEVER_NAMED:
-            return (), True
         files, searched = self.sources.naming(name)
         named = whole_word(name)
         found: dict[Place, list[int]] = {}
@@ -1426,7 +1428,7 @@ class _Step:
         functions = self._named_functions(name)
         if isinstance(functions, str) or not functions:
             return functions or None
-        self._outside_build(short_name(name))               # its search needn't hold the lock
+        self._outside_build(name)                           # its search needn't hold the lock
         whole = True
         with self.lock:
             for at, number, *_ in functions:
