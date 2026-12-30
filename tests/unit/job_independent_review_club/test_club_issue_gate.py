@@ -243,8 +243,9 @@ def test_an_area_whose_lead_withdraws_every_claim_keeps_them_readable(area, boun
 @pytest.mark.parametrize(("claims", "again", "gone"), [
     ([SEVERE, OPEN], [OPEN], SEVERE),
     ([SEVERE, OPEN], [MINOR, OPEN], SEVERE),
+    ([SEVERE, OPEN], [OPEN, TWIN], SEVERE),
     ([SEVERE, TWIN], [TWIN], SEVERE),
-], ids=["dropped", "replaced_by_another_weakness", "one_of_two_with_one_claim_id"])
+], ids=["dropped", "replaced_by_another_weakness", "replaced_by_another_statement", "one_of_two_with_one_claim_id"])
 @pytest.mark.parametrize("bounces", [0, 1, 2])
 def test_a_claim_that_the_lead_drops_from_its_answer_is_listed_as_withdrawn(area, claims, again, gone, bounces) -> None:
     result = _run(area(), Club(claims, again=again, contradicted=[SEVERE]), None, bounces=bounces)
@@ -259,13 +260,6 @@ def test_only_what_was_challenged_is_listed_as_withdrawn(area, bounces) -> None:
     result = _run(area(), Club([SEVERE, MINOR], again=[]), gate, bounces=bounces)
 
     assert set(_withdrawn(result)) == {SEVERE[0]} and set(_outcomes(result)) == {MINOR[0]}
-
-
-@pytest.mark.parametrize("bounces", [0, 1, 2])
-def test_a_claim_that_the_lead_keeps_in_other_words_is_not_withdrawn(area, bounces) -> None:
-    result = _run(area(), Club([SEVERE, OPEN], again=[OPEN, TWIN]), None, bounces=bounces)
-
-    assert _withdrawn(result) == {} and "withdrawn_propositions" not in result.reconciliations[0]
 
 
 def test_a_claim_that_the_lead_makes_again_is_not_withdrawn(area) -> None:
@@ -308,15 +302,14 @@ def test_a_challenge_of_a_dropped_claim_marks_no_other_claim(area, kept, bounces
     assert gap.startswith("club_blue_challenge_without_claim: 1 of 2 ")
 
 
-@pytest.mark.parametrize("bounces", [0, 1])
-def test_a_challenge_stays_with_a_claim_that_the_lead_words_anew(area, bounces) -> None:
-    again = [OPEN, ("raw ends up in the query of exec_sql.", *SEVERE[1:])]
-    result = _run(area(), Club([SEVERE, OPEN], again=again, contradicted=[SEVERE]), None, bounces=bounces)
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_another_statement_about_the_same_place_is_a_new_claim(area, bounces) -> None:
+    result = _run(area(), Club([SEVERE, OPEN], again=[OPEN, TWIN], contradicted=[SEVERE]), None, bounces=bounces)
 
-    assert _blue(result) == {again[1][0]: ("contradicts", True), OPEN[0]: ("unresolved", False)}
-    assert {record.proposition_id for record in result.blue_challenges} == {
-        prop.proposition_id for prop in result.verifier_propositions}
-    assert _without_claim(result) == []
+    assert _withdrawn(result) == {SEVERE[0]: ("contradicts", "A caller checks raw.", "Read twice.")}
+    assert _blue(result) == {TWIN[0]: (None, False), OPEN[0]: ("unresolved", False)}
+    gap, = _without_claim(result)
+    assert gap.startswith("club_blue_challenge_without_claim: 1 of 2 ")
 
 
 def test_a_claim_that_is_new_after_the_challenge_passes_the_gate_too(area) -> None:
