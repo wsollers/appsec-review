@@ -773,14 +773,17 @@ SYSTEM_FAULTS = [
 @pytest.mark.parametrize(("where", "fault"), SYSTEM_FAULTS, ids=["thread", "process", "code", "files"])
 def test_a_system_fault_in_one_package_runs_the_step_again_and_a_lasting_one_stops_the_review(
         prepared, monkeypatch, where, fault, lasting) -> None:
-    hit, asked = Calls(prepared.tmp / "hit"), Calls(prepared.tmp / "asked")
-    healed = prepared.tmp / "healed"
+    hit, tries, asked = (Calls(prepared.tmp / name) for name in ("hit", "tries", "asked"))
+    healed, lock = prepared.tmp / "healed", threading.Lock()
 
     def trip(key: str) -> None:
         """Fail for the first key that comes here: once, or until the cause is gone."""
-        if key not in (hit.all() or [key]) or healed.exists():
-            return
-        if hit.add(key) == 1 or lasting:
+        with lock:                                  # the cells of one package come here at the same time
+            if key not in (hit.all() or [key]) or healed.exists():
+                return
+            first = hit.add(key) == 1
+            tries.add(str(os.getpid()))
+        if first or lasting:
             raise fault()
 
     def infer(request, *, timeout_seconds):
@@ -799,7 +802,7 @@ def test_a_system_fault_in_one_package_runs_the_step_again_and_a_lasting_one_sto
 
     folder, step = _lane_step(prepared, monkeypatch, "first", infer)
     status = run_step(prepared.tmp / "job-first", monkeypatch, JOB, step)
-    assert len(hit.all()) == 2 if lasting else status is not None
+    assert len(set(tries.all())) == 2 if lasting else status is not None
     assert (status is None) == lasting and asked.all()
     if lasting:
         healed.touch()
