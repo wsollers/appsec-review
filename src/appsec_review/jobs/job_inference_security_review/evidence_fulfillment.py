@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 from appsec_review.guidance.compose import bundle_sha256, section_sha256, verify_bundle
 from appsec_review.guidance.fragments import GuidanceError
 from appsec_review.guidance.skills import REVIEW_QUERY_SKILL as EVIDENCE_QUERYING_SKILL_ID, load_runtime_skill
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import sha256_hex
@@ -298,7 +299,8 @@ def _trace_neighbor_ids(core: Any, anchor_id: str, *, limit: int) -> list[str]:
         resp = trace_fn(**kwargs)
     except (RetrievalIntegrityError, IntegrityError):
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError):
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError) as exc:
+        raise_machine_fault(exc)
         return []
     if not isinstance(resp, Mapping) or resp.get("status", "ok") != "ok":
         return []
@@ -341,7 +343,8 @@ def _lookup_index_candidates(
                 resp = find_fn(path=ref_path, indexes=path_indexes, limit=path_limit)
             except (RetrievalIntegrityError, IntegrityError):
                 raise
-            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError):
+            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError) as exc:
+                raise_machine_fault(exc)
                 continue
             if isinstance(resp, Mapping) and resp.get("status", "ok") == "ok":
                 for item in resp.get("results", ()):
@@ -366,7 +369,8 @@ def _lookup_index_candidates(
                     resp = find_fn(name=name_query, indexes=name_indexes, limit=token_limit)
                 except (RetrievalIntegrityError, IntegrityError):
                     raise
-                except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError):
+                except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError) as exc:
+                    raise_machine_fault(exc)
                     continue
                 if isinstance(resp, Mapping) and resp.get("status", "ok") == "ok":
                     for item in resp.get("results", ()):

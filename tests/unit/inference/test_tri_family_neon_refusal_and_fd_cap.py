@@ -418,7 +418,8 @@ def test_isr_review_lane_closes_core_before_it_records_and_raises_emfile_and_on_
     def _fake_review_context(**kwargs: Any) -> Any:
         fc = _FakeCoreWithClose()
         fake_core_box.append(fc)
-        return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"], lookup_gaps=lambda: (), unanswered=set())
+        budget = SimpleNamespace(take_back_launches=lambda lane: events_order.append(f"take_back:{lane.value}"))
+        return SimpleNamespace(core=fc, budget=budget, semaphore=kwargs["semaphore"], lookup_gaps=lambda: (), unanswered=set())
 
     def _fake_retain_failure(action: str, exc: BaseException, **_details: Any) -> None:
         events_order.append(f"retain_failure:{action}:{type(exc).__name__}")
@@ -477,8 +478,9 @@ def test_isr_review_lane_closes_core_before_it_records_and_raises_emfile_and_on_
     lead_unit = next(u for u in built_job.units if u.unit_id == "lead_review.teams")
     with pytest.raises(OSError, match="Too many open files"):
         lead_unit.handler(unit_ctx)
-    # Closed once before the failure is recorded, and again, without effect, on the way out.
-    assert events_order == ["core.close:1", "retain_failure:review.lane.lead:OSError", "core.close:2"]
+    # Closed once before the failure is recorded, and again, without effect, on the way out. The next try may launch
+    # the packages of this one again.
+    assert events_order == ["core.close:1", "retain_failure:review.lane.lead:OSError", "take_back:lead", "core.close:2"]
 
     # Normal completion also closes ctx.core in finally
     events_order.clear()

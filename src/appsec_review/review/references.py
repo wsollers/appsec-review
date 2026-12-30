@@ -23,6 +23,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.storage import file_sha256
 
@@ -107,6 +108,7 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
             try:
                 document = json.loads(item.path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
+                raise_machine_fault(exc)
                 raise RetrievalIntegrityError(
                     f"{INDEXING_JOB} {ACCEPTED_INPUT_SUMMARY.name} artifact is invalid JSON: {exc}"
                 ) from exc
@@ -118,6 +120,7 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
                     if isinstance(pin, Mapping) and pin.get("status") == "pinned":
                         consume_pin(run_root, pin, observe=False)
             except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise_machine_fault(exc)
                 return None, f"pinned reference feed provenance is unavailable ({type(exc).__name__}: {exc})"
             return feeds, None
 
@@ -129,6 +132,7 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
     except RetrievalIntegrityError:
         raise                                     # a corrupted accepted index stops the run
     except (RetrievalGap, OSError, LookupError, ValueError) as exc:  # unavailable is reported, never clean
+        raise_machine_fault(exc)
         return None, f"accepted index pointer is unavailable ({type(exc).__name__})"
     if handoff.get("job_id") != INDEXING_JOB:
         expected_indexing_sha = (handoff.get("upstream_handoff_sha256") or {}).get(INDEXING_JOB)
@@ -164,6 +168,7 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
             if pin.get("status") == "pinned":
                 consume_pin(run_root, pin, observe=False)
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise_machine_fault(exc)
         return None, f"pinned reference feed provenance is unavailable ({type(exc).__name__}: {exc})"
     return feeds, None
 
@@ -201,6 +206,7 @@ def load_cwe_reference(run_root: Path) -> CweReference:
                                     str(abstraction)[:64] if isinstance(abstraction, str) else None,
                                     (consequences or {}).get(str(external_id), ()))
     except sqlite3.Error as exc:
+        raise_machine_fault(exc)
         return _unavailable(f"mitre_identity_mismatch: pinned catalog is unreadable ({type(exc).__name__})",
                             **identity)
     finally:
@@ -209,7 +215,8 @@ def load_cwe_reference(run_root: Path) -> CweReference:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         version = str(((manifest.get("sources") or {}).get("cwe") or {}).get("version") or "") or None
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         version = None
     if not entries:
         return _unavailable("mitre_identity_mismatch: the pinned MITRE snapshot holds no CWE weakness", **identity,

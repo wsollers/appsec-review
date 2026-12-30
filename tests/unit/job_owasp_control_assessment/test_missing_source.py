@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
+import sqlite3
 
 import pytest
 
 from appsec_review.inference import ModelResult
+from appsec_review.machine_faults import MachineFault
 from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection
 from appsec_review.owasp_workbench.assessment import ModelOutputError
+from appsec_review.owasp_workbench.evidence import EvidenceLookupError
 from appsec_review.owasp_workbench.macros import Macros
+from appsec_review.retrieval.source_resolution import SourceUnreadable
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, assessment_package, unknown_turn,
 )
@@ -199,6 +204,53 @@ def test_a_failing_disk_is_not_a_function_that_is_nowhere():
 
     with pytest.raises(OSError, match="doesn't answer"):
         missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9, max_chars=900)
+
+
+def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere():
+    proposal, packages, _ = undecided("The body of Gone::check() is missing.")
+    failed = EvidenceLookupError("citation lookup did not complete")
+
+    def broken(identity):
+        raise failed
+
+    def told():
+        return missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9,
+                                             max_chars=900)["results"][0]["obligations"][0]["limitations"]
+
+    assert told() == [missing_source.NOT_FOUND + "Gone::check"]
+    failed.__cause__ = sqlite3.OperationalError("disk I/O error")
+    with pytest.raises(MachineFault, match="disk I/O error"):
+        told()
+
+
+@pytest.mark.parametrize("fault", [OSError(errno.EMFILE, "too many open files"), OSError(errno.EIO, "disk")], ids=str)
+def test_a_file_is_not_passed_over_through_a_fault_of_the_machine(fault):
+    reached = {"name": "Second::Validate", "identity": "app/a.cpp", "path": "app/a.cpp", "file_sha256": "s", "lines": [4, 6],
+               "readable": False, "through": ["Check"]}
+    errors = []
+
+    def look(name, reached, search, *arguments, **options):
+        proposal, packages, source = undecided(f"The body of {name} is missing.", reached)
+
+        def read(identity):
+            if errors:
+                raise errors[0]
+            return source(identity)
+
+        return search(proposal, packages, *arguments, open_source=read, **options)
+
+    for asked in (
+            ("Third::Validate", [], missing_source.missing_source, (), (), CLASSES),
+            ("Second::Validate", [reached], missing_source.missing_definitions, None)):
+        options = {"most": 2, "max_lines": 100} if len(asked) > 4 else {"listed": ["app/b.cpp"]}
+        errors[:] = []
+        assert look(*asked, **options)
+        errors[:] = [fault]
+        with pytest.raises(OSError) as raised:
+            look(*asked, **options)
+        assert raised.value is fault
+        errors[:] = [SourceUnreadable("indexed source cannot be opened: gone")]
+        assert not look(*asked, **options)
 
 
 def test_the_function_that_an_established_call_leads_to_comes_first():

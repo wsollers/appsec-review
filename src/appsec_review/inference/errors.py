@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from concurrent.futures import BrokenExecutor
 from typing import Any
 
 import asyncio
 from enum import Enum
-import errno
-import sqlite3
 import subprocess
 
+from appsec_review import machine_faults
 from appsec_review.runtime.execution_safety import ReviewStopped
 from appsec_review.start_refusal import shows_start_refusal
 
@@ -216,12 +214,6 @@ def failure_category(error: BaseException) -> FailureCategory:
 
 # This machine or this installation could not make the call or hear the answer. No provider failed.
 _LOCAL_PROVIDER_CODES = frozenset({PROCESS_LIMIT, WORKER_DIED, "cli_io", "cli_unavailable", "sdk_unavailable"})
-# EAGAIN is not here: it also means that a lock is taken. ``shows_start_refusal`` knows when it is a shortage.
-_MACHINE_ERRNOS = frozenset({
-    errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.ESTALE, errno.ENOTCONN,
-    errno.ENOBUFS, errno.ENOLCK,
-})
-_MACHINE_SQLITE_TEXTS = ("disk i/o error", "database or disk is full", "unable to open database file")
 
 
 def error_chain(error: BaseException) -> Iterator[BaseException]:
@@ -241,13 +233,8 @@ def error_chain(error: BaseException) -> Iterator[BaseException]:
 
 def shows_machine_fault(error: BaseException) -> bool:
     """Whether this machine ran out of something (memory, threads, files, disk) or could not make the call at all."""
-    return any(
-        isinstance(item, (MemoryError, ChildProcessError, BrokenExecutor))
-        or (isinstance(item, OSError) and item.errno in _MACHINE_ERRNOS)
-        or (isinstance(item, sqlite3.Error) and str(item).lower().startswith(_MACHINE_SQLITE_TEXTS))
-        or (isinstance(item, ProviderError) and item.code in _LOCAL_PROVIDER_CODES)
-        or shows_start_refusal(item)
-        for item in error_chain(error)
+    return machine_faults.shows_machine_fault(error) or any(
+        isinstance(item, ProviderError) and item.code in _LOCAL_PROVIDER_CODES for item in error_chain(error)
     )
 
 

@@ -53,6 +53,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_tree_sitter_ast.model import is_vendor_source_path
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.machine_faults import raise_machine_fault, suppress_unless_machine_fault
 from appsec_review.owasp_workbench.observations import weakening
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
 
@@ -496,7 +497,7 @@ def lookup_sast_blind_entity_meta(
             if ":" in eid and eid.split(":", 2)[1] in valid_entity_kinds
         ]
         if resolvable:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_label_meta_batch", if_unset=True):
                     batch_resp = blind.resolve_identities(resolvable)
                 for eid in resolvable:
@@ -912,7 +913,7 @@ def _read_blind_source_text(
     loc_end: int | None = None
     row_kind: str | None = None
 
-    with contextlib.suppress(Exception):
+    with suppress_unless_machine_fault():
         with retrieval_caller(job_id=JOB_ID, caller_kind=caller_kind, if_unset=True):
             resp = blind.read_excerpt(identity=eid, context_lines=0)
         rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
@@ -947,7 +948,7 @@ def _read_blind_source_text(
         or len(raw_ex) < 64_000
     )
     if needs_full_lines and hasattr(blind, "read_source_lines"):
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind=caller_kind, if_unset=True):
                 located, err = _read_whole_source(blind, eid)
             if err is None and isinstance(located, Mapping) and isinstance(located.get("lines"), Sequence):
@@ -1201,7 +1202,7 @@ def unshown_source(
 
 
 def _is_empty_source(raw_core: Any, eid: str) -> bool:
-    with contextlib.suppress(Exception):
+    with suppress_unless_machine_fault():
         located, err = _read_whole_source(bind_cell_core(raw_core, scanner_blind=True), eid)
         return err is None and located is not None and not any(located["lines"])
     return False
@@ -1298,7 +1299,7 @@ def build_inline_dfd_threat_context(
             items.append(entry)
 
     def _query(**filters: Any) -> list[Any]:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
                 resp = blind.query_threat_boundaries(**filters)
             return list(resp.get("results", ())) if isinstance(resp, Mapping) else []
@@ -1501,13 +1502,13 @@ def build_inline_doc_drift_context(
     for sp in norm_paths[:8]:
         if len(records) >= max_items or total_chars >= max_total_chars:
             break
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_doc_drift", if_unset=True):
                 resp = blind.query_doc_drift(path=sp, limit=min(6, max_limit))
             _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=False)
 
     if len(records) < max_items and total_chars < max_total_chars and (area_path_variants or area_eid_set):
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_doc_drift", if_unset=True):
                 resp = blind.query_doc_drift(limit=min(20, max_limit))
             _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=True)
@@ -1694,7 +1695,7 @@ def build_inline_owasp_gaps_context(
     def _gap_rows(**filters: Any) -> list[Any]:
         nonlocal more_pages
         rows: list[Any] = []
-        with contextlib.suppress(Exception), retrieval_caller(
+        with suppress_unless_machine_fault(), retrieval_caller(
                 job_id=JOB_ID, caller_kind="club_inline_owasp_gaps", if_unset=True):
             for _ in range(_MAX_CLUB_OWASP_GAP_PAGES):
                 resp = blind.query_owasp_gaps(status="not_satisfied", limit=min(20, max_limit), **filters)
@@ -2160,7 +2161,7 @@ def _lookup_sast_blind_dfd_peer_entities_uncached(
 
     def _probe_peer_route(query_tok: str, record_tok: str) -> bool:
         matched_any = False
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
                 resp = blind.search(query=query_tok, indexes=search_indexes, limit=search_limit)
             rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
@@ -2210,7 +2211,7 @@ def _lookup_sast_blind_dfd_peer_entities_uncached(
     for peer_p in peer_paths[:_MAX_CLUB_PEER_SOURCE_FILES]:
         src_eid = source_id_by_path.get(peer_p)
         if src_eid is None and "source" in search_indexes:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
                     f_resp = blind.find(kind="source_file", path=peer_p, indexes=("source",), limit=min(2, max_limit))
                 for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
@@ -2235,7 +2236,7 @@ def _lookup_sast_blind_dfd_peer_entities_uncached(
     ]
     if construct_indexes:
         for peer_p in peer_paths[:_MAX_CLUB_PEER_SOURCE_FILES]:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
                     c_resp = blind.find(path=peer_p, indexes=construct_indexes, limit=find_limit)
                 for c_row in (c_resp.get("results") or ()) if isinstance(c_resp, Mapping) else ():
@@ -2529,7 +2530,7 @@ def build_inline_contract_excerpts(
     if hasattr(blind, "search"):
         used_search = True
         for prio, q_term in query_terms:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_contracts", if_unset=True):
                     resp = blind.search(query=q_term, indexes=("documents",), limit=search_limit)
                 for row in (resp.get("results") or ()) if isinstance(resp, Mapping) else ():
@@ -2537,7 +2538,7 @@ def build_inline_contract_excerpts(
                         _ingest_doc_row(row, prio, q_term)
 
     if not used_search and hasattr(blind, "find"):
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_contracts", if_unset=True):
                 resp = blind.find(indexes=("documents",), limit=min(32, max_limit))
             for row in (resp.get("results") or ()) if isinstance(resp, Mapping) else ():
@@ -2580,7 +2581,7 @@ def build_inline_contract_excerpts(
 
         ex_text = ""
         ex_trunc = False
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_contracts", if_unset=True):
                 ex_resp = blind.read_excerpt(identity=eid, context_lines=0)
             ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
@@ -2708,7 +2709,7 @@ def _lookup_sast_blind_area_constructs_uncached(
         cursor: str | None = None
         for _ in range(max_pages):
             resp: Any = None
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_constructs", if_unset=True):
                     resp = blind.find(kind=kind_name, path=rel_p, indexes=idx_tuple, limit=page_limit, cursor=cursor)
             if not isinstance(resp, Mapping):
@@ -2818,7 +2819,7 @@ def lookup_sast_blind_area_source_spans(
             cursor: str | None = None
             while True:
                 resp: Any = None
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_source_spans", if_unset=True):
                         resp = blind.find(
                             kind="source_span", path=norm_sp, indexes=idx_tuple, limit=page_limit,
@@ -2983,7 +2984,7 @@ def build_inline_binary_dissection_context(
             rows: Sequence[Any] = ()
             for candidate_path in probe_paths:
                 resp: Any = {}
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_binary_dissection", if_unset=True):
                         resp = blind.find(
                             kind="binary_function",
@@ -3137,6 +3138,7 @@ def build_inline_binary_dissection_context(
                     gaps_out=gaps_out,
                 )
         except _DEBUG_SYMBOL_LOOKUP_ERRORS as exc:
+            raise_machine_fault(exc)
             raw_dwarf_recs = []
             if gaps_out is not None:
                 gaps_out.append(f"debug symbol layout lookup failed ({type(exc).__name__})")
@@ -3233,7 +3235,7 @@ def _cached_owasp_mitre_rows(repo_root_str: str) -> tuple[dict[str, list[dict[st
     from collections import defaultdict
     by_cwe: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_chapter: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    with contextlib.suppress(Exception):
+    with suppress_unless_machine_fault():
         from appsec_review.owasp_workbench.crosswalk import load_crosswalk as load_owasp_cw
         ocw = load_owasp_cw(Path(repo_root_str))
         capec_by_mode: dict[str, set[str]] = defaultdict(set)
@@ -3286,7 +3288,7 @@ def build_inline_asvs_mitre_crosswalk(
     """Return compact ASVS 5.0 -> Failure Mode -> CWE -> CAPEC -> ATT&CK rows for the specialist persona."""
     rows: list[dict[str, Any]] = []
     seen_modes: set[str] = set()
-    with contextlib.suppress(Exception):
+    with suppress_unless_machine_fault():
         by_cwe, by_chapter = _cached_owasp_mitre_rows(str(Path(repository_root).resolve()))
         chapters, prio_cwes = _PERSONA_ASVS_CHAPTERS_AND_CWES.get(persona, ((), ()))
         from appsec_review.guidance import load_persona_covers
@@ -3593,7 +3595,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                 partial.append(list_full)
 
     resolved_rows: dict[str, Mapping[str, Any]] = {}
-    with contextlib.suppress(Exception):
+    with suppress_unless_machine_fault():
         with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
             if hasattr(blind, "resolve_identities"):
                 batch_resp = blind.resolve_identities(clean_targets)
@@ -3654,7 +3656,7 @@ def _lookup_sast_blind_caller_entities_uncached(
             for dbg_mode in ("graph_links", "symbol"):
                 if any(orig == eid for _, orig in cpg_sink_queries) and symbol_targets:
                     break
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                         dbg = blind.query_debug_symbols(mode=dbg_mode, artifact_identity=eid, limit=12)
                     for d_row in (dbg.get("results") or ()) if isinstance(dbg, Mapping) else ():
@@ -3688,7 +3690,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                                 break
             if not any(orig == eid for _, orig in cpg_sink_queries):
                 derived_ir_or_spans: list[str] = []
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                         tr = blind.trace(
                             identity=eid,
@@ -3708,7 +3710,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                             elif ep.startswith(("asr:ir_entity:", "asr:source_span:")) and len(derived_ir_or_spans) < 4 and ep not in derived_ir_or_spans:
                                 derived_ir_or_spans.append(ep)
                 if derived_ir_or_spans and hasattr(blind, "resolve_identities"):
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                             d_batch = blind.resolve_identities(derived_ir_or_spans)
                         for deid in derived_ir_or_spans:
@@ -3730,7 +3732,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                 if norm:
                     _add_cpg_query(norm, eid)
                     short_sym = norm.rsplit("::", 1)[-1]
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                             sym_hits = blind.find(kind="symbol", name=short_sym, limit=2).get("results", ()) or ()
                         for sh in sym_hits:
@@ -3767,7 +3769,7 @@ def _lookup_sast_blind_caller_entities_uncached(
             loc_path = loc.get("path")
             loc_line = loc.get("start_line")
             if isinstance(loc_path, str) and loc_path and isinstance(loc_line, int) and loc_line >= 1:
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                         sl = blind.query_cpg_slice(path=loc_path, line=loc_line, max_depth=1, limit=2)
                     for s_node in (sl.get("results") or ()) if isinstance(sl, Mapping) else ():
@@ -3785,7 +3787,7 @@ def _lookup_sast_blind_caller_entities_uncached(
 
     unresolved_syms = [s for s in symbol_targets[:4] if s not in resolved_rows]
     if unresolved_syms:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                 if hasattr(blind, "resolve_identities"):
                     sym_batch = blind.resolve_identities(unresolved_syms)
@@ -3806,11 +3808,11 @@ def _lookup_sast_blind_caller_entities_uncached(
         partial.append(f"callers of {len(symbol_targets) - 4} further matched symbols were not looked up")
     for sym_eid in symbol_targets[:4]:
         cg_resp: Any = None
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                 cg_resp = blind.query_code_graph(mode="callers", subject=sym_eid, depth=1, limit=6)
         partial.extend(_caller_answer_reasons(cg_resp, _symbol_name(sym_eid)))
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             for row in (cg_resp.get("results") or ()) if isinstance(cg_resp, Mapping) else ():
                 # An unresolved indirect call site may call anything; it is not evidence of a caller.
                 if not isinstance(row, Mapping) or row.get("closure_role"):
@@ -3845,7 +3847,7 @@ def _lookup_sast_blind_caller_entities_uncached(
             return resolved_caller_sym_cache[cache_key]
         found_id: str | None = None
         short_fn = norm_fn.rsplit("::", 1)[-1] if norm_fn else ""
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                 if norm_path and short_fn and "graph" in getattr(blind, "indexes", {}):
                     g_hits = blind.find(kind="symbol", path=norm_path, indexes=("graph",), limit=20).get("results", ()) or ()
@@ -3884,11 +3886,11 @@ def _lookup_sast_blind_caller_entities_uncached(
         partial.append(f"call paths to {len(cpg_sink_queries) - 6} further matched functions were not looked up")
     for sink_query, origin_eid in cpg_sink_queries[:6]:
         resp: Any = None
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                 resp = blind.query_call_paths(sink=sink_query, max_hops=2, limit=6)
         if resp is None:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                     resp = blind.query_call_paths(target=sink_query, max_hops=2, limit=6)
         partial.extend(_caller_answer_reasons(resp, _symbol_name(sink_query)))
@@ -3984,7 +3986,7 @@ def _lookup_sast_blind_caller_entities_uncached(
         ):
             s_ln = max(1, int(r_loc["start_line"]) - 2)
             e_ln = min(s_ln + 28, max(s_ln, int(r_loc.get("end_line") or (s_ln + 24))))
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                     sl_res = blind.read_source_lines(path=r_path, start_line=s_ln, end_line=e_ln)
                 sl_doc = sl_res[0] if isinstance(sl_res, tuple) else sl_res
@@ -4046,7 +4048,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                     {"kind": "symbol", "name": field_tok, "indexes": sast_blind_find_indexes, "limit": 4},
                     {"name": field_tok, "indexes": sast_blind_find_indexes, "limit": 4},
                 ):
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                             f_resp = blind.find(**find_kwargs)
                         for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
@@ -4055,7 +4057,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                     if candidate_rows:
                         break
             if hasattr(blind, "search") and sast_blind_search_indexes:
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                         s_resp = blind.search(query=field_tok, indexes=sast_blind_search_indexes, limit=6)
                     for s_row in (s_resp.get("results") or ()) if isinstance(s_resp, Mapping) else ():
@@ -4100,7 +4102,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                 for w_path in writer_files_seen[:2]:
                     if len(caller_ids) >= max_callers:
                         break
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                             sym_resp = blind.find(kind="symbol", path=w_path, indexes=sym_idxs, limit=6)
                         for srow in (sym_resp.get("results") or ()) if isinstance(sym_resp, Mapping) else ():
@@ -4749,7 +4751,7 @@ def _verify_area_sast_blind_identities(
         return bool(isinstance(scope_id, str) and scope_id in owned_scopes)
 
     resolved_batch: Any = None
-    with contextlib.suppress(Exception):
+    with suppress_unless_machine_fault():
         with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_cite_verify", if_unset=True):
             resolved_batch = blind.resolve_identities(clean_cands)
 
@@ -4766,7 +4768,7 @@ def _verify_area_sast_blind_identities(
             unresolved_after_batch.append(cid)
 
     for cid in unresolved_after_batch:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_cite_verify", if_unset=True):
                 f_rows = blind.find(identity=cid, limit=1).get("results", ()) or ()
             if any(isinstance(r, Mapping) and _row_matches_area(r) for r in f_rows):
@@ -6392,7 +6394,8 @@ class ClubManager:
                     try:
                         resp = self._core.find(kind="binary_function", indexes=("build_security",), limit=1)
                         present = bool((resp or {}).get("results"))
-                    except Exception:
+                    except Exception as exc:
+                        raise_machine_fault(exc)
                         present = False
         with self._lock:
             self._binary_evidence_cached = present
@@ -6497,7 +6500,8 @@ class ClubManager:
                                     best = cand_pair
                         if best is not None:
                             sym = best[1]
-        except Exception:
+        except Exception as exc:
+            raise_machine_fault(exc)
             sym = None
         with self._lock:
             self._symbol_cache[identity] = sym
@@ -7964,7 +7968,7 @@ class ClubManager:
                 if char_budget_left <= 0:
                     break
                 verified_lines = fallback_lines
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     if hasattr(scoped_core, "read_source_lines"):
                         located, err = scoped_core.read_source_lines(identity=src_eid)
                         if err is None and isinstance(located, Mapping) and isinstance(located.get("lines"), Sequence):
@@ -8001,7 +8005,7 @@ class ClubManager:
             for ref_eid in referenced_eids[:6]:
                 if ref_eid.startswith("asr:source_file:") or ref_eid not in origin_eids:
                     continue
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     r_exc = scoped_core.read_excerpt(identity=ref_eid, context_lines=20)
                     for row in r_exc.get("results", ()) or ():
                         if isinstance(row, Mapping) and not _row_has_sast_marker(row):
@@ -8217,7 +8221,8 @@ class ClubManager:
                                     subject=anchor,
                                     limit=dbg_limit,
                                 )
-                            except _DEBUG_SYMBOL_LOOKUP_ERRORS:
+                            except _DEBUG_SYMBOL_LOOKUP_ERRORS as exc:
+                                raise_machine_fault(exc)
                                 dbg_resp = None
                             if isinstance(dbg_resp, Mapping) and not isinstance(dbg_resp, AuthorityDenied):
                                 for row in dbg_resp.get("results", ()) or ():
@@ -8303,18 +8308,18 @@ class ClubManager:
                     self._requested_line_rows(scoped_core, target_area, norm_anchor_path, requested_ranges)
                 )
             if LOGICAL_ID_RE.fullmatch(anchor):
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     r_find = scoped_core.find(identity=anchor, limit=10)
                     retrieved_rows.extend(dict(r) for r in r_find.get("results", ()) or () if isinstance(r, Mapping))
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     r_exc = scoped_core.read_excerpt(identity=anchor, context_lines=8)
                     retrieved_rows.extend(dict(r) for r in r_exc.get("results", ()) or () if isinstance(r, Mapping))
             else:
                 for eid in (*matched_ids[:8], *target_area.entity_ids[:8]):
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         r_find = scoped_core.find(identity=eid, limit=5)
                         retrieved_rows.extend(dict(r) for r in r_find.get("results", ()) or () if isinstance(r, Mapping))
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         r_exc = scoped_core.read_excerpt(identity=eid, context_lines=6)
                         retrieved_rows.extend(dict(r) for r in r_exc.get("results", ()) or () if isinstance(r, Mapping))
 

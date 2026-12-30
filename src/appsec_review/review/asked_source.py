@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.reachability.store import short_name
 from appsec_review.review.models import Predicate
 from appsec_review.review.slicing.spans import language_of
@@ -230,7 +231,8 @@ def _receipt(run: Any) -> Mapping[str, Any]:
     paths = getattr(run, "receipt_paths", None) or ()
     try:
         return json.loads(Path(paths[-1]).read_text(encoding="utf-8")) if paths else {}
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         return {}
 
 

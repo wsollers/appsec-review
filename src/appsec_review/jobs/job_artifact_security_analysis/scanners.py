@@ -30,6 +30,7 @@ from appsec_review.jobs.job_third_party_data_sync.steps.cve_bin_tool_db_build im
     database as cve_bin_tool_feed,
 )
 from appsec_review.jobs.job_third_party_data_sync.steps.grype_db_sync import feed as grype_feed
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.osv_offline import (
     DATABASE_ROOT as OSV_DATABASE_ROOT, ENVIRONMENT as OSV_DB_ENVIRONMENT, offline_database_mounts,
     snapshot_ecosystems,
@@ -478,6 +479,7 @@ class ContainerScannerRunner:
             tool = self.catalog.tool(adapter.tool_id)
             image_id = self.executor.resolve_image(tool)
         except (KeyError, RuntimeError) as exc:
+            raise_machine_fault(exc)
             safety.fail(f"artifact image resolution failed: {exc}", action="artifact.image")
             value = {"scanner": adapter.tool_id, "adapter": adapter.identity,
                      "unavailable": f"pinned scanner image unavailable: {type(exc).__name__}: {exc}"}
@@ -510,6 +512,7 @@ class ContainerScannerRunner:
                 if capability == "cve_bin_tool":
                     value["rules"]["nvd_snapshot_id"] = current["nvd_snapshot_id"]
             except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                raise_machine_fault(exc)
                 # A missing or unverifiable snapshot is a named coverage gap on every artifact of the
                 # capability (the job records the message), never a scanner failure.
                 safety.fail(f"artifact feed integrity failed: {type(exc).__name__}", action="artifact.feed")

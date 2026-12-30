@@ -182,9 +182,12 @@ def test_a_part_that_fails_after_a_paid_call_keeps_the_call_in_its_result(
 
 @pytest.mark.parametrize("error", [
     RetrievalIntegrityError("changed"), MemoryError(), PermissionError("denied"),
-    RuntimeError("can't start new thread"), OSError(errno.EMFILE, "Too many open files"), KeyError("row_id"),
-    TypeError("bad call"), ValueError("unexpected"), RuntimeError("unknown"),
-    ProviderError("refused start", code="process_limit", retryable=True)], ids=lambda error: repr(error)[:40])
+    RuntimeError("can't start new thread"), KeyError("row_id"), TypeError("bad call"), ValueError("unexpected"),
+    RuntimeError("unknown"), ProviderError("refused start", code="process_limit", retryable=True),
+    *(OSError(getattr(errno, name), name) for name in (
+        "EMFILE", "EIO", "ESTALE", "ENOTCONN", "EDQUOT", "ENOLCK", "ENOBUFS")),
+    *(sqlite3.OperationalError(text) for text in (
+        "disk I/O error", "unable to open database file", "database or disk is full"))], ids=lambda error: repr(error)[:40])
 def test_custody_machine_and_code_failures_end_the_batch(case, tmp_path, monkeypatch, error):  # noqa: F811
     failing_part(monkeypatch, error)
     with pytest.raises(type(error)):

@@ -24,6 +24,7 @@ from types import MappingProxyType
 from typing import Any
 
 from appsec_review.inference.cyber_filter import is_refused_answer
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.storage import canonical_json
 
 from . import side_context
@@ -290,7 +291,8 @@ def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     def source_of(identity: str) -> SourceText | None:
         try:
             return open_source(identity)
-        except ValueError:
+        except ValueError as exc:
+            raise_machine_fault(exc)  # A lookup that failed through the disk is such an error too.
             return None
 
     def found(name: str, package: Mapping[str, Any], item: Mapping[str, Any]) -> bool:

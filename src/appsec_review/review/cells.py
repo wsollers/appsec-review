@@ -51,6 +51,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import Usage
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
@@ -2943,6 +2944,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             "leave the cursor out to start the list again" if wrong_cursor else str(exc)[:200],
             decision.filter_sha256), counted=not free)
     except (RetrievalGap, ValueError, LookupError) as exc:
+        raise_machine_fault(exc)
         if not _concerns_one_request(exc):
             raise
         # The ledger retains the failure site; the hunter projection never echoes raw parameters or exceptions.
@@ -3126,7 +3128,8 @@ def _cursor_after(core: Any, tool: str, parameters: Mapping[str, Any], rows: Seq
         again = getattr(core, tool)(**{**dict(parameters), **size})
     except RetrievalIntegrityError as exc:
         raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
-    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error):
+    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
+        raise_machine_fault(exc)
         return None
     if [_plain(row) for row in again.get("results", ()) or ()] != [_plain(row) for row in rows[:count]]:
         return None
@@ -3323,8 +3326,7 @@ def _failure_site(exc: BaseException, frames: int = 4) -> tuple[str, str]:
 
 def _concerns_one_request(error: Exception) -> bool:
     """Whether a lookup failed over what was asked. A plain ``KeyError`` or ``IndexError`` is a mistake in our code."""
-    return ((isinstance(error, (RetrievalGap, ValueError)) or type(error) is LookupError)
-            and not shows_machine_fault(error))
+    return isinstance(error, (RetrievalGap, ValueError)) or type(error) is LookupError
 
 
 def _bounded_parameters(parameters: Mapping[str, Any]) -> dict[str, Any]:
@@ -3389,6 +3391,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         try:
             response = getattr(core, sub.tool)(**dict(sub.parameters), **paged)
         except (RetrievalGap, ValueError, LookupError) as exc:
+            raise_machine_fault(exc)
             if isinstance(exc, RetrievalIntegrityError) or not _concerns_one_request(exc):
                 raise
             if not isinstance(exc, (RetrievalGap, RequestError)):

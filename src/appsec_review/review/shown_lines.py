@@ -29,10 +29,12 @@ _PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 _KEY_EDGE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _KEY_BLOCK = 400                    # more lines than this between BEGIN and END are a program that handles keys
-_KEY_RUN = re.compile(r"(?=[A-Za-z+/]*[0-9])[A-Za-z0-9+/]{40,}={0,2}")
+# These read each line once from its start: a line can hold megabytes.
+_KEY_RUN = re.compile(r"(?<![A-Za-z0-9+/])(?=[A-Za-z+/]*[0-9])[A-Za-z0-9+/]{40,}={0,2}")
 _KEY_HEADER = re.compile(r"(?:Proc-Type|DEK-Info|Version|Comment|Hash): .*")
-_KEY_DATA = re.compile(r"[A-Za-z0-9+/]*={0,3}[A-Za-z0-9+/]*")
-_AROUND_DATA = re.compile(r"^[\s/*#>|;+@-]*(?:b?[\"'`])?|(?:\\[nr]|[\"'`+;,)\\\s])*$")
+_KEY_DATA = re.compile(r"[A-Za-z0-9+/]*(?:={1,3}[A-Za-z0-9+/]*)?")
+_BEFORE_DATA = re.compile(r"[\s/*#>|;+@-]*(?:b?[\"'`])?")
+_AFTER_DATA = re.compile(r"(?:[nr]\\|[\"'`+;,)\\\s])*")             # for the line read backwards
 
 # Comments and strings by language. A missing end takes the rest of the line, or of the file where it can span lines.
 _COMMENTS = r"//(?:[^\n\\]|\\[\s\S])*|/\*[\s\S]*?(?:\*/|\Z)"
@@ -102,7 +104,8 @@ class ShownLines:
             data = False
             for inside in range(number + 1, following):
                 text = self._raw[inside - 1]
-                core = _AROUND_DATA.sub("", text)
+                core = text[_BEFORE_DATA.match(text).end():]
+                core = core[:len(core) - _AFTER_DATA.match(core[::-1]).end()]
                 whole = _KEY_DATA.fullmatch(core) is not None and (data or len(core) >= 16)
                 if not (whole or not core or _KEY_HEADER.match(core) or _KEY_RUN.search(text)):
                     break

@@ -24,8 +24,9 @@ fair-share allocation, and the attempt's :class:`JobBudget`. A team runs:
 
 Every cell runs through ``review.cells.reuse_or_run``; every cited relation is re-resolved through
 ``review.evidence.resolve_relation``; every failure is a typed gap with exactly one terminal cell
-record. Only :class:`IntegrityError` and a stop before vetting is paid for (:class:`VettingStoppedError`)
-propagate. The lane's events are sealed into one ledger shard.
+record. Only :class:`IntegrityError`, a fault of this machine and a stop before vetting is paid for
+(:class:`VettingStoppedError`) propagate; the step then runs once more, unless the error forbids it.
+The lane's events are sealed into one ledger shard.
 """
 from __future__ import annotations
 
@@ -58,11 +59,12 @@ from appsec_review.guidance.routing import unit_sources
 from appsec_review.guidance.routing import rank_personas
 from appsec_review.jobs.job_security_tagging.taxonomy import FACET_NAMESPACES
 from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionContractError, is_system_fault
+from appsec_review.inference.errors import ExecutionContractError, is_system_fault, shows_machine_fault
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.usage import Usage
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import EntityKind
@@ -670,7 +672,8 @@ def has_peelf_dissection_evidence(core: Any) -> bool:
                 response = core.find(kind=EntityKind.BINARY_FUNCTION.value, limit=1)
             except RetrievalIntegrityError as exc:
                 raise IntegrityError("accepted shard failed verification during dissection lookup") from exc
-            except Exception:
+            except Exception as exc:
+                raise_machine_fault(exc)
                 return False
             results = response.get("results") if isinstance(response, Mapping) else ()
             return any(
@@ -679,7 +682,8 @@ def has_peelf_dissection_evidence(core: Any) -> bool:
                 and item.get("kind") in (None, EntityKind.BINARY_FUNCTION.value)
                 for item in (results or ())
             )
-        except Exception:
+        except Exception as exc:
+            raise_machine_fault(exc)
             return False
     results = response.get("results") if isinstance(response, Mapping) else ()
     return bool(results)
@@ -2378,7 +2382,8 @@ def _is_direct_eligible_graph_construct(core: Any, entity_id: str, entity_kind: 
         return False
     try:
         rows = core.find(identity=entity_id, limit=1).get("results", ())
-    except Exception:
+    except Exception as exc:
+        raise_machine_fault(exc)
         return False
     if not rows:
         return False
@@ -2980,7 +2985,8 @@ def _package_has_crypto_signal(
                 for src_id in src_ids:
                     try:
                         located, _ = core.read_source_lines(identity=src_id)
-                    except Exception:
+                    except Exception as exc:
+                        raise_machine_fault(exc)
                         located = None
                     if isinstance(located, Mapping):
                         loc = located.get("location")
@@ -3522,7 +3528,7 @@ def _record_budget_drained_team(result: TeamResult, work: PackageWork, reds: lis
 
 
 def run_team(ctx: ReviewContext, work: PackageWork, *, launch: bool, not_launched_reason: str = "") -> TeamResult:
-    """Run one package's team to terminal records. Only an :class:`IntegrityError` escapes."""
+    """Run one package's team to terminal records. Only an :class:`IntegrityError` or a fault of this machine escapes."""
     from contextlib import nullcontext
     from appsec_review.storage.validation import current_validation, validation_scope
 

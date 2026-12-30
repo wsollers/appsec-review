@@ -289,6 +289,8 @@ class JobBudget:
         self._settlement_sums: dict[str, Any] = empty_settlement_sums()
         self._encoded_settlements: dict[str, str] = {}
         self._archive = BudgetArchive(self.root, check=self._validate_settled, write=_publish_private_bytes)
+        self._launches = dict.fromkeys(Lane, 0)
+        self._launch_lock = threading.Lock()
         self._transact(lambda state, sums, now: (None, False))
 
     @classmethod
@@ -985,7 +987,32 @@ class JobBudget:
             state["team_packages"][selected.value] += 1
             return True, True
 
-        return self._transact(mutate)[0]
+        admitted = self._transact(mutate)[0]
+        if admitted:
+            with self._launch_lock:
+                self._launches[selected] += 1
+        return admitted
+
+    def take_back_launches(self, lane: Lane | str) -> None:
+        """Give back the launches this ledger object counted for ``lane``, whose step failed and starts over.
+
+        Without it the second try finds its own packages already counted and has no answer to pay for left.
+        Call it only when no team of the lane is running any more. Spent calls and tokens stay counted.
+        """
+        selected = Lane(lane)
+        with self._launch_lock:
+            launched, self._launches[selected] = self._launches[selected], 0
+        if not launched:
+            return
+
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
+            del sums, now
+            state["team_packages"][selected.value] -= launched
+            if state["exhausted"] == "budget_team_packages":
+                state["exhausted"] = None
+            return None, True
+
+        self._transact(mutate)
 
     def can_launch(self) -> bool:
         """Whether a new team may start; checked before every team launch."""

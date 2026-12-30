@@ -19,6 +19,7 @@ import struct
 import tempfile
 from typing import Any, Collection, Iterable, Iterator, Mapping, Sequence
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.review.claims import merge_preconditions
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
@@ -539,6 +540,7 @@ class LedgerEvents(DiskRows):
         try:
             return super().raw(index)
         except (OSError, ArtifactIntegrityError) as exc:
+            raise_machine_fault(exc)
             raise IntegrityError(f"a ledger shard changed while it was in use: {exc}") from exc
 
 

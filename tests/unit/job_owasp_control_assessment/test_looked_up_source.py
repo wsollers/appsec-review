@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import json
 import os
+import sys
 
 import pytest
 
@@ -12,7 +14,7 @@ from appsec_review.inference.wire_codec import encode_request_for_wire
 from appsec_review.owasp_workbench import assessment, evidence
 from appsec_review.owasp_workbench.batching import _slice_package_obligations, assemble, estimate_tokens, trim
 from appsec_review.owasp_workbench.looked_up import DID_NOT_FIT, with_gaps, with_looked_up
-from appsec_review.retrieval.source_resolution import read_source_bytes
+from appsec_review.retrieval.source_resolution import SourceUnreadable, read_source_bytes
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, SQL, assessment_package, unknown_turn,
 )
@@ -157,3 +159,26 @@ def test_an_odd_file_gets_a_named_answer_and_the_assessment_goes_on(case, tmp_pa
     told = json.dumps([request.transcript for request in calls if request.role == "control_assessor"])
     assert named in told and len(reviews(calls)) == 1
     assert result["terminal_state"] == "succeeded"
+
+
+@pytest.mark.parametrize("asking, answers", [("_investigate_part", 1), ("with_looked_up", 2)])
+def test_a_fault_of_the_machine_is_not_a_source_that_cannot_be_read(case, tmp_path, monkeypatch, asking, answers):
+    """No further answer is paid for after it, and the reviewer isn't asked without the source."""
+    resolver, calls, errors = case[0].resolver, [], []
+    real = type(resolver).materialize
+
+    def materialize(self, *args, **options):
+        if errors and sys._getframe(1).f_code.co_name == asking:
+            raise errors[0]
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(type(resolver), "materialize", materialize)
+    errors.append(OSError(errno.EMFILE, "too many open files"))
+    with pytest.raises(OSError, match="too many open files"):
+        assess(case, tmp_path / "fault", calls)
+    assert len(calls) == answers and not reviews(calls)
+
+    errors[:] = [SourceUnreadable("indexed source cannot be opened: refused")]
+    calls.clear()
+    assess(case, tmp_path / "refused", calls)
+    assert len(reviews(calls)) == 1

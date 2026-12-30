@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, recording
 from appsec_review.inference.errors import ProviderError
+from appsec_review.machine_faults import MachineFault
 from appsec_review.review.capability import CellCapability
 from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.review.cells import (
@@ -354,7 +355,7 @@ def test_only_a_lookup_that_failed_over_its_request_is_a_gap(tmp_path: Path, too
     if contained:
         assert cell().record.status is CellStatus.SUCCEEDED and len(infer.requests) == 2
     else:
-        with pytest.raises(ValueError if error == "machine" else type(error)):
+        with pytest.raises(MachineFault if error == "machine" else type(error)):
             cell()
 
 

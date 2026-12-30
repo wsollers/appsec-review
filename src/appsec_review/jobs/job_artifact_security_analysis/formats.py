@@ -17,6 +17,7 @@ import zipfile
 import zlib
 
 from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.media_assets import MEDIA_ASSET_FAMILY, recognize as recognize_asset
 from appsec_review.storage.odd_names import storable_path
 
@@ -250,7 +251,8 @@ def _classify_compressed_stream(
     try:
         with opener(path, "rb") as stream:
             raw = stream.read(_DECOMPRESSED_PROBE_BYTES + 1)
-    except _DECOMPRESSION_ERRORS:
+    except _DECOMPRESSION_ERRORS as exc:
+        raise_machine_fault(exc)
         return {
             "format": "compressed-archive",
             "family": "archive",
@@ -743,6 +745,7 @@ def _read_observation_payload(
             truncated = bool(stream.read(1)) if check_truncation else False
         return data, truncated, None
     except _DECOMPRESSION_ERRORS as exc:
+        raise_machine_fault(exc)
         return None, False, f"corrupt compressed stream: {type(exc).__name__}"
 
 

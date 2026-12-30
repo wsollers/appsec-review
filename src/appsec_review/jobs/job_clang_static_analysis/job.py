@@ -56,6 +56,7 @@ from appsec_review.jobs.cpp_index_scopes import (
     tool_identity,
 )
 from appsec_review.jobs.engineering_contracts import CLANG_STATIC_HANDOFF_SCHEMA
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.provenance import common_metadata, json_selector, retain_native_output, select_native, verify_native_reference
 from appsec_review.retrieval import (
     EntityKind,
@@ -302,7 +303,8 @@ def _read_output(path: Path, *, engine: str, max_bytes: int, max_diagnostics: in
         return [], [f"{engine} result exceeded the {max_bytes}-byte output bound"]
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise_machine_fault(exc)
         safety.fail(f"{engine} returned malformed JSON", action="clang.output")
         return [], [f"{engine} result was malformed JSON"]
     if not isinstance(document, Mapping) or document.get("schema") != OUTPUT_SCHEMA or document.get("engine") != engine:
@@ -543,7 +545,8 @@ def _read_units(path: Path, *, max_bytes: int) -> list[dict[str, Any]] | None:
         return None
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise_machine_fault(exc)
         return None
     units = document.get("units") if isinstance(document, Mapping) else None
     if not isinstance(units, list) or len(units) > 250_000 or not all(
@@ -667,6 +670,7 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
                     inputs={"clang-static.py": wrapper} if wrapper is not None else None,
                 )
             except Exception as exc:
+                raise_machine_fault(exc)
                 from appsec_review.runtime import execution_safety as safety
                 safety.fail(f"{engine} failed: {type(exc).__name__}", action="clang.execution")
                 gaps.append(f"{engine} tool/image unavailable: {type(exc).__name__}: {exc}")

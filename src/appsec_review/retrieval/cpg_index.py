@@ -29,6 +29,8 @@ import sqlite3
 import time
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
+from appsec_review.machine_faults import raise_machine_fault
+
 from ._query_work import connect_shard, read_packed
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -462,6 +464,7 @@ def open_lookup(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], kind
             database = stack.enter_context(closing(_connect(path)))
             meta = _read_meta(database, shards, kind)
         except (sqlite3.DatabaseError, ValueError) as exc:
+            raise_machine_fault(exc)
             raise GraphLookupUnavailable(f"{kind.name} is unreadable: {type(exc).__name__}") from exc
         database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, _DEADLINE_STEPS)
         yield database, meta

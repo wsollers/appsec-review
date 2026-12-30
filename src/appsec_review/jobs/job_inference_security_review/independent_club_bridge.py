@@ -66,6 +66,7 @@ from appsec_review.jobs.job_inference_security_review.guard_file_facts import (
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.machine_faults import raise_machine_fault, suppress_unless_machine_fault
 from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retrieval_caller
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.adjudication import DecidingRow, adjudicate
@@ -333,7 +334,8 @@ def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) 
     def read_all(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
         try:
             return read_all_pages(query, **parameters)
-        except Exception:
+        except Exception as exc:
+            raise_machine_fault(exc)
             return None
 
     def read_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> Iterator[list[Mapping[str, Any]]]:
@@ -496,7 +498,7 @@ def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) 
             if not judged and cited_row is not None:
                 judged = [sink for fact, sink in graph_file.sinks if function.contains(fact)]
 
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             if sinks_shown_unguarded(blind, judged):
                 return True
         if graph_file is None or any(function.contains(fact) for fact in graph_file.active_facts):
@@ -637,7 +639,7 @@ def lookup_sast_blind_dfd_peer_entities(
         return norm_p
 
     for route_tok in route_tokens:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                 resp = blind.search(query=route_tok, indexes=("source", "graph"), limit=search_limit)
             rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
@@ -677,7 +679,7 @@ def lookup_sast_blind_dfd_peer_entities(
     for peer_p in peer_paths[:_MAX_PEER_SOURCE_FILES]:
         src_eid = source_id_by_path.get(peer_p)
         if src_eid is None:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                     f_resp = blind.find(kind="source_file", path=peer_p, indexes=("source",), limit=min(2, max_limit))
                 for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
@@ -702,7 +704,7 @@ def lookup_sast_blind_dfd_peer_entities(
     ]
     if construct_indexes:
         for peer_p in peer_paths[:_MAX_PEER_SOURCE_FILES]:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                     c_resp = blind.find(path=peer_p, indexes=construct_indexes, limit=find_limit)
                 for c_row in (c_resp.get("results") or ()) if isinstance(c_resp, Mapping) else ():
@@ -736,7 +738,7 @@ def lookup_sast_blind_dfd_peer_entities(
     for src_eid, peer_p in peer_source_files:
         if total_chars >= _MAX_PEER_EXCERPT_CHARS:
             break
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                 ex_resp = blind.read_excerpt(identity=src_eid, context_lines=0)
             ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
@@ -781,7 +783,7 @@ def _lookup_peer_graph_scopes(
         if not eid.startswith(("asr:source_file:", "asr:ast_node:", TOOL_OBSERVATION_PREFIX))
     ]
     if graph_peer_ids:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                 resolved = blind.resolve_identities(graph_peer_ids, indexes=("graph",))
             if isinstance(resolved, Mapping):
@@ -1568,7 +1570,8 @@ def synthesize_promoted_club_finding(
     if active_catalog is None:
         try:
             active_catalog = ImpactCatalog.from_reference(load_cwe_reference(resolved_run))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            raise_machine_fault(exc)
             active_catalog = UNAVAILABLE_CATALOG
 
     base_overrides: dict[str, Any] = (
@@ -3025,7 +3028,7 @@ def preverify_independent_club_propositions(
                 blind_seed = bind_cell_core(blind_raw_core, scanner_blind=True)
                 extra_sf_ids: list[str] = []
                 for c_path in caller_extra_paths[:3]:
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_callers", if_unset=True):
                             sf_resp = blind_seed.find(kind="source_file", path=c_path, indexes=("source",), limit=2)
                         for sf_row in (sf_resp.get("results") or ()) if isinstance(sf_resp, Mapping) else ():
@@ -3948,7 +3951,7 @@ def preverify_independent_club_propositions(
 
             fulfilled_eids: list[str] = []
             if normalized_requests:
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     fulfillment = fulfill_evidence_requests(
                         blind_core,
                         old_granted,
@@ -3978,7 +3981,7 @@ def preverify_independent_club_propositions(
             for anchor_id in frontier[:8]:
                 if len(traced_neighbor_ids) >= 24:
                     break
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_reanalysis", if_unset=True):
                         tr_resp = blind_core.trace(identity=anchor_id, depth=1, limit=trace_limit)
                     for row in (tr_resp.get("results") or ()) if isinstance(tr_resp, Mapping) else ():
@@ -4031,7 +4034,7 @@ def preverify_independent_club_propositions(
                 # Also attach source_file entities for newly discovered caller files so inline excerpts cover them.
                 find_limit = min(2, trace_limit)
                 for new_p in new_valid_paths[:4]:
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_reanalysis", if_unset=True):
                             sf_resp = blind_core.find(kind="source_file", path=new_p, indexes=("source",), limit=find_limit)
                         for sf_row in (sf_resp.get("results") or ()) if isinstance(sf_resp, Mapping) else ():
@@ -4430,7 +4433,8 @@ def finalize_independent_club_verification(
 
     try:
         club_cwe_catalog = ImpactCatalog.from_reference(load_cwe_reference(run_root))
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        raise_machine_fault(exc)
         club_cwe_catalog = UNAVAILABLE_CATALOG
 
     club_score_core: RetrievalCore | None = None
@@ -4443,7 +4447,7 @@ def finalize_independent_club_verification(
         and scope_manifest_path.is_file()
         and isinstance(scope_run_id, str)
     ):
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             club_score_core = RetrievalCore(
                 run_root.parent,
                 scope_run_id,
