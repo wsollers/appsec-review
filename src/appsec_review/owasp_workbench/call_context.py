@@ -91,7 +91,7 @@ side_context.register(SITES, (
     "are neither listed nor in a linked function; there can be others. Of a line that ends in `" + _NO_SOURCE + "` only the "
     "place is known, not what it passes. One that ends in `" + _ONE_LINE + "` is no written function, mostly an entry of a "
     "macro list: what the macro makes of it, such as a check, is not shown. What the calling function does before the call "
-    "is not shown and can hold a check."))
+    "is not shown and can hold a check."), possible=lambda entry: listed_possible(entry["text"]))
 ROUTE = "input_route"
 _MAX_STEPS, _FIRST_STEPS = 8, 3  # functions of a route that are listed, and how many of them from its start
 _MAX_ABOVE, ROUTE_BYTES = 2, 6_000  # functions further up a route that are sent as plain lines, and their bytes
@@ -102,7 +102,7 @@ side_context.register(ROUTE, (
     "a question without such an entry says nothing about whether input gets there. What a function does before the "
     "call is not shown here and can hold a check. A `caller` with `toward` is further up this way: it calls the function "
     "named first, which calls the next, and the last of them calls the asked function. It is `possible` if any of these "
-    "calls is."))
+    "calls is."), possible=lambda entry: listed_possible(entry["text"]))
 HIDDEN_POSSIBLE = "[{count} function(s) not shown, with a possible step]"
 _IN_PART = "in_part"  # a function sent as plain lines; its file can still be read
 RULE = ("The linked functions call the function a question asks about. They are context for its prerequisites and "
@@ -129,7 +129,8 @@ BEYOND = (" A link or entry of a caller with `toward`, or a listed call with `by
 # Said wherever a caller is only possible; ``relied_on`` applies it to the answer.
 POSSIBLE_CALLER = (" A check in a caller marked `possible`, or above a `possible` step, settles nothing: the asked function can "
                    "run without it. If `satisfied` or `not_applicable` would depend on such a caller, answer `cannot_verify` and "
-                   "name the caller in `assumptions`. Those two answers are not accepted when their rationale names one: "
+                   "name the caller in `assumptions`. Those two answers are not accepted when their rationale names one, or "
+                   "speaks of callers at all while no established one is given: "
                    "mention a caller that the conclusion does not depend on in `limitations` only. For `not_satisfied`, "
                    "call a way through it possible, not established.")
 _WEAKER_BELOW = "a later call on the way to the asked function is only possible: {reason}"
@@ -147,6 +148,13 @@ _FEW_TARGETS = 4  # as in ``cpg_callers``
 # A listed call or a step of a way that is only possible: ``_marks``, ``HIDDEN_POSSIBLE``.
 POSSIBLE_LINE = re.compile(r"(?: \[|, )possible(?:, (?:by way of|in|there can be) [^\n]*)?\]"
                            rf"(?: {re.escape(_NO_SOURCE)}| {re.escape(_ONE_LINE)})?$|, with a possible step\]$", re.MULTILINE)
+
+
+def listed_possible(text: str) -> bool:
+    """If a list of calls or a way of the input, or a line of one, has something only possible."""
+    return POSSIBLE_LINE.search(text) is not None
+
+
 _MARKED = re.compile(r" \[(?:virtual|pointer|binary only|thread start|reference|possible, by way of|(?:possible, )?in )[^\]\n]*\]$", re.MULTILINE)
 
 NEAR_RULE = ("The linked functions call the function a question asks about (`caller`) or are called by it (`callee`). They "
@@ -357,9 +365,8 @@ class CallContext:
                for item in (*links.values(), *(entry for entry in beside if entry["kind"] in {
                    SITES, ROUTE, side_context.CALL}))):
             rule += HOW_CALLED
-        if any(item["relation"] == "caller" and item["match"] == "possible" for item in (
-                *links.values(), *(entry for entry in beside if entry["kind"] == side_context.CALL))) or any(
-                POSSIBLE_LINE.search(entry["text"]) for entry in beside if entry["kind"] in {SITES, ROUTE}):
+        if any(link["relation"] == "caller" and link["match"] == "possible" for link in links.values()) or any(
+                map(side_context.is_possible, beside)):
             rule += POSSIBLE_CALLER
         package["call_context"] = _context(rule, list(links.values()), unknown, side_context.once(beside))
         if not added:
@@ -1195,6 +1202,15 @@ def exact_link(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
                     **({"through": link["through"]} if "through" in link else {}),
                     **({"call_line": link["call_line"]} if "call_line" in link else {})}
     return None
+
+
+def indirect_caller(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
+                    resolved: Mapping[str, Any]) -> str | None:
+    """Why a cited caller is only possible although its source can hold a plain call of that name; None for others."""
+    return next((link["reason"] for link in (context or {}).get("links", ())
+                 if link["relation"] == "caller" and link["match"] == "possible" and {"call", "toward"} & link.keys()
+                 and link["evidence_id"] == resolved.get("evidence_id")
+                 and link["primary_evidence_id"] == primary.get("evidence_id")), None)
 
 
 def keep_links(value: Mapping[str, Any], *, primaries: Iterable[str], records: Iterable[str]) -> dict[str, Any]:
