@@ -3334,13 +3334,20 @@ def _compute_independent_club_summary(
     missing_sources = _int_map(acct.get("missing_sources_by_kind"))
 
     # Downstream claim & keyed attribution
+    ds_ver = run.independent_club_verification_downstream()
+    # The review can give a proposition another claim ID, because its first one belongs to a claim of a review lane.
+    given_ids = {
+        str(row["proposition_id"]): str(row["claim_id"])
+        for key in ("propositions", "not_vetted")
+        for row in ((ds_ver.get(key) or ()) if isinstance(ds_ver, Mapping) else ())
+        if isinstance(row, Mapping) and _string(row.get("proposition_id")) and _string(row.get("claim_id"))
+    }
     club_claim_ids: set[str] = {
-        str(p["claim_id"]) for p in propositions if _string(p.get("claim_id"))
+        given_ids.get(str(p.get("proposition_id")), str(p["claim_id"])) for p in propositions if _string(p.get("claim_id"))
     }
     club_prop_ids: set[str] = {
         str(p["proposition_id"]) for p in propositions if _string(p.get("proposition_id"))
     }
-    ds_ver = run.independent_club_verification_downstream()
     if isinstance(ds_ver, Mapping):
         for rkey in ("propositions", "outcomes", "records", "items", "claims"):
             rval = ds_ver.get(rkey)

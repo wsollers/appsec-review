@@ -19,7 +19,7 @@ from appsec_review.review.models import IntegrityError
 
 LIMITATION_ORDER = (
     "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "gaps_recorded", "coverage_incomplete",
-    "repeated_patterns",
+    "claims_not_scored", "repeated_patterns",
     "pending_distinct_verification", "technical_severity_unrated", "decision_pending", "findings_without_scores",
     "withheld_packages", "possible_duplicates", "reference_feed_unavailable", "reference_feed_stale",
     "remediation_planning_not_run", "remediation_validation_not_run",
@@ -51,6 +51,14 @@ def reference_feed_gaps(gaps: Iterable[ProducerGap]) -> list[dict[str, str]]:
             state = "unavailable" if match[2] == "feed_unavailable" else "stale"
             rows.setdefault((match[1] or _MAIN_FEED[gap.unit_id], state), match[3])
     return [{"feed": feed, "state": state, "reason": reason} for (feed, state), reason in sorted(rows.items())]
+
+
+_UNSCORED_CLAIMS = re.compile(r"(?:club_)?claim_scoring_(?:unrated|unfinished): .+", re.DOTALL)
+
+
+def unscored_claim_gaps(gaps: Iterable[ProducerGap]) -> list[str]:
+    """What the review recorded about claims that it held because they have no severity rating. Several steps repeat it."""
+    return sorted({gap.reason for gap in gaps if _UNSCORED_CLAIMS.fullmatch(gap.reason)})
 
 
 def decision_audit_summary(audit: AcceptedAudit | None, handoff_sha256: str) -> dict[str, Any]:
@@ -212,6 +220,9 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("coverage_incomplete", "gap", f"{uncovered} of {verified['coverage']['rows']} lane B coverage cells are not "
             "reviewed (" + ", ".join(f"{key} {value}" for key, value in sorted(summary.items())) + "). "
             + verified["coverage"]["statement"] + ".", uncovered)
+    if unscored := verified.get("unscored_claim_gaps", ()):
+        add("claims_not_scored", "gap", "Claims without a severity rating were held and not vetted, which is not evidence "
+            "that the target is free of defects. " + "; ".join(unscored) + ".", len(unscored))
     for item in (*repeated_pattern_limitations(verified.get("repeated_patterns", ())),
                  *package_limitations(packages, verified["verification"]["warning"])):
         found[item["limitation_id"]] = item

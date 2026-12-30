@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import time
 from types import SimpleNamespace
 import weakref
 
@@ -884,8 +885,15 @@ def test_builds_share_a_question_and_an_item_must_be_ruled_out_in_each(tmp_path)
     assert states(decisions)["parse0"] == KEPT
 
 
+def stores_are_older(monkeypatch):
+    """What is known about a file that was just written is never kept."""
+    now = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: now() + 60_000_000_000)
+
+
 def count_verified(monkeypatch, wait=lambda: None):
     verified, verify = [], Program.verify
+    stores_are_older(monkeypatch)
 
     def counted(program):
         verified.append(program.path)
@@ -915,7 +923,8 @@ def test_passes_that_share_their_graphs_verify_once_and_find_the_same(tmp_path, 
     assert len(verified) == 1 + 4
 
 
-def test_a_store_that_was_replaced_is_verified_again_and_a_damaged_one_is_never_used(tmp_path):
+def test_a_store_that_was_replaced_is_verified_again_and_a_damaged_one_is_never_used(tmp_path, monkeypatch):
+    stores_are_older(monkeypatch)
     store, graphs = build(tmp_path / "a.sqlite"), VerifiedGraphs()
     given = {"cache": tmp_path / "sweeps", "graphs": graphs}
     decisions, _ = judge(store, Model(lambda *_: "no"), "parse0", **given)

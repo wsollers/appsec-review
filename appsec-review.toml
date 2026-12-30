@@ -3810,8 +3810,13 @@ max_leads = 60
 # max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
 # tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
 # without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
+# The share also holds for the last leads in a row (100 at 0.1, or this share of all leads if that is more), so a model
+# that breaks late stops the job as well.
 # The same share holds for the claims that pre_vetting below rates: in each lane for those rated so far, then for both
-# lanes together.
+# lanes together. One package alone never stops a review that has others.
+# max_questions: the most scoring questions that the whole run may ask, about leads and claims, in all of its jobs together.
+# "all" = no limit. Above a number the job stops before it asks more. It leaves nothing out, and a restart with a higher
+# number asks only the rest.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false
@@ -3819,6 +3824,7 @@ admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
 max_unusable_share = 0.1
+max_questions = "all"
 check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"

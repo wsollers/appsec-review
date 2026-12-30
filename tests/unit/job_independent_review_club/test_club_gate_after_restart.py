@@ -56,7 +56,7 @@ OPENS = tuple(f"area:{area} {text}" for area in FILES for text in (             
     "opens the file that its argument names", "opens a file and never closes it"))
 OUTCOMES = {NET: "passed", TOOL: "set_aside_by_model", **dict.fromkeys(OPENS, "below_severity")}
 # What one review pays for, whether or not it is restarted. An answer that keeps a claim out is asked for twice, and
-# the claim that goes on is challenged, reworded and rated again.
+# the claim that goes on is challenged, replaced by another statement and rated again.
 ONCE = Counter({f"rating: {NET}": 2, f"rating: {TOOL}": 1, **{f"rating: {claim}": 2 for claim in OPENS},
                 "hand_back: reader": 2, "item: start": 2})
 

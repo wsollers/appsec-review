@@ -52,8 +52,10 @@ from appsec_review.review.independent_club import (
     ComponentBoardItem,
     NeutralVerifierProposition,
     SelectionProvenance,
+    claim_ids_by_statement,
     count_places,
     deduplicate_verifier_propositions,
+    ids_beside_lanes,
     primary_construct_entities,
     refine_club_proposition_cwe,
 )
@@ -580,6 +582,21 @@ def test_only_a_second_statement_gets_a_claim_id_of_its_own() -> None:
     for prop in given:
         assert found[prop.proposition_id].verifier_view() == {
             **prop.verifier_view(), "claim_id": claim_ids[prop.proposition_id]}      # no verifier hears of the others
+
+
+def test_a_club_statement_has_the_id_of_a_lane_claim_only_if_it_says_the_same() -> None:
+    first, second = ("claim-1", "It writes too far."), ("claim-1", "It reads too far.")
+    ids = claim_ids_by_statement([first, second])
+    alone = ids_beside_lanes({"claim-2": first[1]})
+    assert {claim: alone(ids[claim], claim[1]) for claim in ids} == ids
+
+    for same, other in ((first, second), (second, first)):
+        own_id = ids_beside_lanes({"claim-1": same[1].replace(" ", "\n ")})
+        assert own_id(ids[same], same[1]) == "claim-1"
+        assert own_id(ids[other], other[1]) not in ("claim-1", ids[same])
+    neither = ids_beside_lanes({"claim-1": "It frees twice."})
+    found = {neither(ids[claim], claim[1]) for claim in ids}
+    assert len(found) == 2 and "claim-1" not in found and found > {ids[claim] for claim in ids} - {"claim-1"}
 
 
 def test_club_manager_end_to_end_refines_cwes_deduplicates_teams_and_validates_schemas(

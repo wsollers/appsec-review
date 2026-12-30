@@ -9,9 +9,10 @@ from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
+import random
 import sys
 import threading
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,14 +31,15 @@ from appsec_review.review.advisories import context_for
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
 from appsec_review.review.lead_first_check import (
-    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, UnusableAnswersError, check_accounting,
-    first_check_states, run_first_check,
+    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, ScoringLimitError, UnusableAnswersError,
+    check_accounting, first_check_states, run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.packages import PackageSettings, admission_reasons
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
+from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.runtime import capacity
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.stall import StallClock
@@ -113,11 +115,12 @@ class _Model:
 
 
 def _run(leads, model, *, admitted=None, would_admit=None, sources=None, batch_size=4, shared=None, at_once=1,
-         profile=PROFILE, vetting=None, reference=None, on_estimate=None, **switches):
+         profile=PROFILE, vetting=None, reference=None, on_estimate=None, total=None, **switches):
     return run_first_check(
         leads, admitted or {}, would_admit=would_admit, settings=FirstCheckSettings(True, batch_size, **switches),
         profile=profile, infer=model, sources=sources or _Sources(), reference=reference, guidance=GUIDANCE,
-        schemas=SCHEMAS, shared=shared, slots=lambda _live, _waiting: at_once, vetting=vetting, on_estimate=on_estimate)
+        schemas=SCHEMAS, shared=shared, slots=lambda _live, _waiting: at_once, vetting=vetting, on_estimate=on_estimate,
+        total=total)
 
 
 def _states(outcome) -> dict[str, str]:
@@ -578,14 +581,77 @@ def test_too_many_refused_answers_end_the_job_and_a_restart_asks_only_the_open_l
     with publication_scope_for_owner(shared):
         with pytest.raises(UnusableAnswersError, match=r"11 of 100 leads have no usable answer .*\(refused: 11\), more "
                                                        r"than the share of 0\.1 that first_check\.max_unusable_share") as stopped:
-            _run(leads, _refusing(model, *range(11)), **settings)
+            _run(leads, _refusing(model, *range(89, 100)), **settings)
         outcome = _run(leads, again, **settings)
 
     assert is_fail_closed_exception(stopped.value)
     assert {stage for stage, _leads in model.asked} == {"first_look"}       # it stops before it pays for more
     assert {lead_id for stage, leads in again.asked if stage == "first_look" for lead_id in leads} == {
-        f"lead-{number:03d}" for number in range(11)}
+        f"lead-{number:03d}" for number in range(89, 100)}
     assert outcome.document["counts"]["score_unscored"] == 0
+
+
+@pytest.mark.parametrize("at_once", [1, 4])
+def test_a_model_that_breaks_late_ends_the_job_and_a_restart_comes_to_the_same_verdict(at_once, tmp_path) -> None:
+    """12 of 120 leads are the share and not more, but it is less than 11 of the last 100."""
+    leads, shared = [_lead(f"lead-{number:03d}") for number in range(120)], _shared(tmp_path)
+    settings = {"shared": shared, "vetting": SEVERE, "max_unusable_share": 0.1, "at_once": at_once, "batch_size": 10}
+    models = [_Model(lambda *_args: "looks_real") for _ in range(3)]
+    late, message = range(108, 120), r"11 of 100 leads in a row have no usable answer .*\(refused: 11\)"
+
+    with publication_scope_for_owner(shared):
+        with pytest.raises(UnusableAnswersError, match=message):
+            _run(leads, _refusing(models[0], *late), **settings)
+        with pytest.raises(UnusableAnswersError, match=message):
+            _run(leads, _refusing(models[1], *late), **settings)
+        outcome = _run(leads, models[2], **settings)
+
+    assert models[1].asked == []                    # all it could answer was stored
+    assert {lead_id for _stage, leads in models[2].asked for lead_id in leads} == {f"lead-{number}" for number in late}
+    assert outcome.document["counts"]["score_unscored"] == 0
+
+
+def test_a_broken_model_is_not_asked_about_all_other_leads_first() -> None:
+    refused: list[Any] = []
+
+    def refusing(request: Any, *, timeout_seconds: int) -> ModelResult:
+        refused.append(request)
+        raise ProviderError("no", code="content_filter")
+
+    with pytest.raises(UnusableAnswersError, match="11 of 100 leads in a row"):
+        _run([_lead(f"lead-{number:03d}") for number in range(300)], refusing, vetting=SEVERE, max_unusable_share=0.1)
+
+    assert len({finding["lead_id"] for request in refused for finding in request.task_input["findings"]}) < 20
+
+
+@pytest.mark.parametrize("count, refused, code", [
+    pytest.param(300, range(0, 300, 10), "content_filter", id="spread evenly"),
+    pytest.param(2000, range(1000, 1020), "content_filter", id="one folder of a large run"),
+    pytest.param(300, range(280, 300), "network", id="no answer at all is the outage rule's"),
+])
+def test_unusable_answers_in_a_row_end_the_job_only_above_the_share_of_a_long_row(count, refused, code) -> None:
+    model, lost = _Model(lambda *_args: "looks_real"), {f"lead-{number:04d}" for number in refused}
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        if any(finding["lead_id"] in lost for finding in request.task_input["findings"]):
+            raise ProviderError("no", code=code)
+        return model(request, timeout_seconds=timeout_seconds)
+
+    outcome = _run([_lead(f"lead-{number:04d}") for number in range(count)], infer, batch_size=20, vetting=SEVERE,
+                   max_unusable_share=0.1)
+
+    assert {row["lead_id"] for row in outcome.document["leads"] if row["state"] == "unchecked"} == lost
+
+
+def test_the_order_of_the_answers_does_not_decide_whether_there_are_too_many_in_a_row() -> None:
+    def ends(turns: list[int]) -> bool:
+        last = lead_first_check._LastAnswers(0.1, 100)
+        return any([last.given_up([SimpleNamespace(cause="refused", turn=turn)]) for turn in turns])
+
+    close, apart = [*range(5), *range(94, 100)], [*range(5), *range(95, 101)]
+    for seed in range(20):
+        order = random.Random(seed)
+        assert ends(order.sample(close, 11)) and not ends(order.sample(apart, 11))
 
 
 @pytest.mark.parametrize("leads, refused, options", [
@@ -602,12 +668,17 @@ def test_fewer_unusable_answers_never_end_the_job(leads, refused, options) -> No
 
 
 def test_answers_without_a_usable_rating_count_as_unusable_too() -> None:
-    """The first look had an answer for every lead; only the second opinions are missing."""
-    model = _Model(lambda *_args: "looks_real", lambda *_args: "low", again=lambda *_args: None)
-    leads = [_lead(f"lead-{number:03d}", "high") for number in range(20)]
+    """All second opinions are missing, or some of them and some first looks: together too many, but not in a row."""
+    def run(count: int, share: float, refused: int, without: int) -> None:
+        model = _Model(lambda *_args: "looks_real", lambda *_args: "low",
+                       again=lambda lead_id, _stage: None if int(lead_id[-3:]) >= without else "looks_real")
+        _run([_lead(f"lead-{number:03d}", "high") for number in range(count)], _refusing(model, *range(refused)),
+             vetting=SEVERE, max_unusable_share=share)
 
-    with pytest.raises(UnusableAnswersError, match=r"20 of 20 leads .*\(second_opinion_missing: 20\)"):
-        _run(leads, model, vetting=SEVERE, max_unusable_share=0.5)
+    with pytest.raises(UnusableAnswersError, match=r"11 of 20 leads in a row .*\(missing_item: 11\)"):
+        run(20, 0.5, refused=0, without=0)
+    with pytest.raises(UnusableAnswersError, match=r"12 of 100 leads have .*\(refused: 6, second_opinion_missing: 6\)"):
+        run(100, 0.1, refused=6, without=94)
 
 
 def test_undecided_leads_are_answered_ones() -> None:
@@ -1514,6 +1585,55 @@ def test_the_size_of_the_work_is_announced_before_the_first_question() -> None:
     assert seen == [(0, {"leads": 3, "rated_by_cvss": 0, "issues": 3, "stored_answers": 0, "second_opinions_at_most": 2,
                          "questions_at_most": 5, "calls": 2, "calls_at_most": 3})]
     assert outcome.document["estimate"] == seen[0][1] and len(model.asked) == 3
+
+
+def test_the_leads_count_with_the_other_questions_of_the_run_and_a_restart_counts_none_twice(tmp_path) -> None:
+    shared = _shared(tmp_path)
+    leads = [_lead("a", "high"), _lead("b", "high", line=3), _lead("c", line=1)]
+    ScoringTotal(tmp_path, "all").add("club", {"a claim": False}, asks=True)
+
+    def check(limit: int) -> tuple[list[tuple[str, tuple[str, ...]]], dict[str, Any]]:
+        model = _Model(YES, lambda *_args: "low")
+        outcome = _run(leads, model, admitted={"a": ["reported_severity"], "b": ["reported_severity"]}, vetting=VETTED,
+                       shared=shared, max_questions=limit, total=ScoringTotal(tmp_path, limit))
+        return model.asked, outcome.document["estimate"]
+
+    with publication_scope_for_owner(shared):
+        with pytest.raises(ScoringLimitError, match=r"up to 6 .*\(claims of the club: 1; leads of the tools: 5\)"):
+            check(5)
+        asked, estimate = check(6)
+        again, later = check(1)         # nothing is left to ask, so no limit is too low
+
+    assert asked == [("first_look", ("a", "b", "c")), ("first_look", ("a", "b"))]
+    assert (again, estimate["run_questions_at_most"], later["run_questions_at_most"]) == ([], 6, 6)
+    with pytest.raises(ValueError, match="needs the count of the whole run"):
+        _run(leads, _Model(YES), max_questions=6)
+
+
+def test_the_leads_are_checked_when_their_questions_cant_be_counted(tmp_path) -> None:
+    total = ScoringTotal(tmp_path, "all", lambda name, **details: logged.append((name, details["file"])))
+    logged: list[tuple[str, str]] = []
+    total.path.parent.mkdir(parents=True)
+    total.path.write_bytes(b"not a database" * 100)
+
+    outcome = _run([_lead("a", line=1)], _Model(YES), total=total)
+
+    assert outcome.document["estimate"]["run_questions_at_most"] is None
+    assert logged == [("SCORING_QUESTION_COUNT_FAILED", total.path.as_posix())]
+
+
+def test_a_second_look_counts_when_it_is_needed_and_the_second_model_counts_nothing_twice(
+        monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(lead_first_check._Check, "_wait", lambda *_args: None)
+    haiku = _Model(lambda _lead_id, stage: "needs_more_context" if stage == "first_look" else "looks_real")
+    leads = [_lead(f"lead-{number:03d}") for number in range(60)]
+
+    with pytest.raises(ScoringLimitError, match="up to 120 scoring questions"):
+        _run(leads, _two_models(_failing(_unreachable), haiku), profile=HYDROGEN, outage_fallback_model=PROFILE.model,
+             max_questions=119, total=ScoringTotal(tmp_path, 119))
+
+    assert sorted((stage, lead_id) for stage, asked in haiku.asked for lead_id in asked) == [
+        ("first_look", f"lead-{number:03d}") for number in range(60)]
 
 
 def test_leads_that_say_the_same_share_one_rating_and_each_keeps_its_own_admission() -> None:

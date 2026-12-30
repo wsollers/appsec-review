@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
@@ -17,14 +18,19 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
 )
 from appsec_review.observability.findings.independent_club import _enrich_propositions
 from appsec_review.review.claims import claim_identity
-from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
+from appsec_review.review.club_gate import ClaimPlaces, check_ratings, gate_propositions
 from appsec_review.review.independent_club import deduplicate_verifier_propositions
-from appsec_review.review.issue_stream import Rating, filtered_issues, gate_records, merge_records, set_aside_issues
-from appsec_review.review.lead_first_check import LeadCheckOutageError
-from appsec_review.review.models import SecurityPredicate
+from appsec_review.review.issue_stream import (
+    IssueGateWriter, Rating, decide, filtered_issues, gate_decisions, gate_records, merge_records, set_aside_issues,
+)
+from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
+from appsec_review.review.ledger import ClaimView
+from appsec_review.review.models import Claim, ClaimState, Lane, SecurityPredicate
 from appsec_review.review.pre_vetting import IssueLocation, scored_with
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
-from tests.issue_stream_support import complete, write_vetted
+from appsec_review.review.ship_block import SEVERITY_PROVIDER
+from appsec_review.storage import atomic_json
+from tests.issue_stream_support import REACHABLE, complete, write_vetted
 from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F401 - _no_fsync is a fixture
     REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
 )
@@ -298,6 +304,100 @@ def test_later_stages_get_each_statement_of_two_areas_with_its_own_record(club, 
     assert [record.statement for record in set_aside_issues(club["run_root"])] == ([names[held]] if held else [])
 
 
+@pytest.mark.parametrize(("lane", "after_vetting", "said"), [
+    ("high", "medium", "high"),
+    ("low", None, "high"),                                  # held by the gate, so it isn't in the ledger
+    ("high", "high", "low"),
+    ("high", "high", "high"),
+])
+def test_a_club_statement_and_a_lane_claim_with_one_id_are_two_issues(club, tmp_path, lane, after_vetting, said) -> None:
+    prop, attempt = club["prop"], Path(club["unit"].job.attempt_root)
+    issue_gate = gate(attempt, PathJudge({}))
+    IssueGateWriter(attempt, "lead").add(decide(
+        issue_id=prop.claim_id, lane="lead", package_id="package-1", weaknesses=("CWE-78",), statement=TWIN,
+        locations=(), rating=Rating(lane, lane), reachability=REACHABLE, vetting=issue_gate.vetting))
+    claims = {} if after_vetting is None else {prop.claim_id: ClaimView(
+        claim=Claim(prop.claim_id, Lane.LEAD, "package-1", prop.affected_entities, prop.cwe_id, prop.security_predicate, (),
+                    TWIN, ClaimState.SUPPORTED), history=(), proposal_sha256s=(), origin_lanes=(Lane.LEAD,))}
+    club["projection"] = replace(club["projection"], claims=claims)
+    model = Model(said, cite="exec_shell_sink")
+    verified, report = _verify(club, model, issue_gate)
+    decisions = gate_decisions(attempt, claims)
+    merge_records(attempt, attempt / "out/issue_gate", vetting=issue_gate.vetting, claims=claims)
+    write_vetted(attempt / "out", [{"claim_id": claim_id, "state": "supported"} for claim_id in claims])
+    atomic_json(attempt / "out/scores_and_findings/scores.json", {"scores": [{
+        "score_id": "score", "claim_id": claim_id, "provider": SEVERITY_PROVIDER, "technical_severity": after_vetting,
+        "severity_assessment": {"rating": after_vetting, "severity_floor": after_vetting, "severity_ceiling": after_vetting},
+    } for claim_id in claims]})
+    complete(attempt)
+
+    row, = (*report["propositions"], *report["not_vetted"])
+    own_id = row["claim_id"]
+    assert own_id != prop.claim_id and row["same_place_lane_claims"] == [{"claim_id": prop.claim_id, "lanes": ["lead"]}]
+    assert decisions == {prop.claim_id: lane == "high", own_id: said == "high"}
+    assert {(record.issue_id, record.statement, record.outcome) for record in gate_records(club["run_root"])} == {
+        (prop.claim_id, TWIN, "passed" if lane == "high" else "below_severity"),
+        (own_id, prop.neutral_predicate, "passed" if said == "high" else "below_severity")}
+    issues = list(filtered_issues(club["run_root"], vetting=issue_gate.vetting))
+    assert {(issue.source, issue.issue_id, issue.record.statement) for issue in issues} == {
+        *([("sast", prop.claim_id, TWIN)] if after_vetting == "high" else []),
+        *([("club", own_id, prop.neutral_predicate)] if said == "high" else [])}
+    assert [(issue.claim["claim_id"], issue.claim["statement"]) for issue in issues if issue.source == "club"] == (
+        [(own_id, prop.neutral_predicate)] if said == "high" else [])
+    assert verified.counts["promoted_findings"] == len(model.verified) == int(said == "high")
+
+
+UNRATED = ("club_claim_scoring_unrated: none of the claims of the club ({}) has a rating: {}. "
+           "They are listed as not scored and were not vetted")
+
+
+class Refusing(Model):
+    """No model rates a claim."""
+
+    def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
+        if request.schema == SCORE:
+            raise ProviderError("Refused.", retryable=False, code="content_filter")
+        return super().__call__(request, timeout_seconds=timeout_seconds)
+
+
+def test_a_review_that_can_rate_no_claim_of_the_club_reports_that(club, tmp_path) -> None:
+    model = Refusing()
+    verified, _report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+    assert not model.verified
+    assert UNRATED.format(1, "refused: 1") in verified.gaps
+
+
+@pytest.mark.parametrize(("areas", "stops", "gap"), [
+    ([{"refused": 12}], True, None),
+    ([{"refused": 6}, {"refused": 6}], True, None),
+    ([{"refused": 12}, {None: 2}], False, None),                                     # one odd area is no broken model
+    ([{"refused": 2}, {"second_opinion_refused": 1}], False, UNRATED.format(3, "refused: 2, second_opinion_refused: 1")),
+    ([{"refused": 2}, {"undecided": 1}], False, UNRATED.format(3, "refused: 2, undecided: 1")),
+    ([{"refused": 2}, {"timeout": 1}], True, None),
+    ([{"undecided": 2, "something new": 1}], True, None),                            # an unknown cause may pass
+    ([{"timeout": 1}, {None: 1}], False, None),
+    ([{"budget": 12}, {"undecided": 1}], False, None),                               # not the model's doing
+    ([{None: 200, "refused": 12}], False, None),
+])
+def test_the_last_look_at_the_ratings_of_the_club(settings, areas, stops, gap) -> None:  # noqa: F811
+    ratings = [(f"area-{number}", LOW if cause is None else Rating(cause=cause))
+               for number, causes in enumerate(areas) for cause, count in causes.items() for _ in range(count)]
+    if stops:
+        with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+            check_ratings(ratings, settings)
+    else:
+        assert check_ratings(ratings, settings) == gap
+
+
+def test_a_club_without_a_rating_goes_on_when_the_share_allows_it(settings) -> None:  # noqa: F811
+    ratings = [("area-1", Rating(cause="refused")), ("area-2", Rating(cause="timeout"))]
+    with pytest.raises(UnusableAnswersError, match=r"none of the claims of the club \(2\) has a rating: refused: 1, timeout: 1"
+                                                   r".*restart asks only about the open claims.*max_unusable_share = 1\.0"):
+        check_ratings(ratings, settings)
+    settings = replace(settings, first_check=replace(settings.first_check, max_unusable_share=1.0))
+    assert check_ratings(ratings, settings) == UNRATED.format(2, "refused: 1, timeout: 1")
+
+
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:
     model = Model()
     outage = LeadCheckOutageError("no model answers")
@@ -424,8 +524,10 @@ def _published_rating(club: dict[str, Any], rating: Rating, **scored: Any) -> No
 def _asked_again(club: dict[str, Any]) -> dict[str, int]:
     """What the review's result and its run log say about ratings of the club that it didn't take over."""
     folder = club["unit"].job.output_dir(INDEPENDENT_CLUB_VERIFICATION)
-    result = json.loads((Path(folder) / "preverified-propositions.json").read_text(encoding="utf-8"))
+    result, report = (json.loads((Path(folder) / name).read_text(encoding="utf-8"))
+                      for name in ("preverified-propositions.json", "report.json"))
     named = result.get("ratings_asked_again")
+    assert report.get("ratings_asked_again") == named
     log = Path(club["unit"].job.attempt_root) / "events.jsonl"
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     logged = [row for row in rows if row["event"] == "INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN"]
