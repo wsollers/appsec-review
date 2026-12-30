@@ -999,6 +999,8 @@ def test_club_reconcile_rescue_suppresses_retryable_gap_and_memoizes_area_scans_
 
         def _fake_infer(req: ReviewModelRequest, *, timeout_seconds: int = 60) -> ModelResult:
             del timeout_seconds
+            if req.role == "provider-health":
+                return ModelResult({"status": "OK"})
             inner = dict(req.task_input.get("input") or {}) if isinstance(req.task_input, Mapping) else {}
             task_name = str(req.task_input.get("task") or "") if isinstance(req.task_input, Mapping) else ""
             area_entities = inner.get("area_entities") or []
