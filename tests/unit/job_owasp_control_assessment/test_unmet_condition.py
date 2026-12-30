@@ -67,6 +67,8 @@ def test_an_ordinary_limitation_leaves_the_pass(limitation):
     ("Assumes that the size is bounded; it is clamped in Copy().", True),
     ("Assumes that the size is bounded; Resize checks it.", False),
     ("Lacks a MAX_SLOTS check; Copy clamps externally.", False),
+    pytest.param(f"Assumes that the size is bounded; it is checked in line {'9' * 5000}.", False, id="endless-line"),
+    pytest.param(f"Assumes that the size is bounded; it is checked in lines 3-{'9' * 5000}.", False, id="endless-range"),
 ])
 def test_a_condition_that_the_cited_code_enforces_is_met(limitation, stands):
     assert (unmet_condition.gap([limitation], lines=[(2, 9)], names=["Store::Copy"]) is None) is stands
