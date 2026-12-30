@@ -547,6 +547,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_nodes_per_file'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_program_reachability', ('settings', 'accepted_empty_tables'), category='coverage', value_type='control_list'),
+    OperationalSetting('job_program_reachability', ('settings', 'clean_full_builds'), category='coverage', value_type='control_list'),
     OperationalSetting('job_program_reachability', ('settings', 'attempts'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'build_memory_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'build_timeout_seconds'), category='execution', value_type='positive_integer'),
@@ -914,6 +915,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_owasp_control_assessment', 'settings', 'first_pass_profile'): '',
     ('jobs', 'job_owasp_control_assessment', 'settings', 'failure_verifier_profile'): '',
     ('jobs', 'job_owasp_control_assessment', 'settings', 'only_batches'): [],
+    ('jobs', 'job_program_reachability', 'settings', 'clean_full_builds'): [],
     ('jobs', 'job_owasp_control_assessment', 'settings', 'only_controls'): [],
     ('jobs', 'job_owasp_control_assessment', 'settings', 'skip_controls'): [],
     ('jobs', 'job_owasp_control_assessment', 'settings', 'macro_facts'): '',
@@ -1145,6 +1147,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "settings": {
                 "enabled": False,
                 "accepted_empty_tables": [],
+                "clean_full_builds": [],
                 "attempts": 2,
                 "max_memory_mb": 16_384,
                 "memory_wait_seconds": 3600,

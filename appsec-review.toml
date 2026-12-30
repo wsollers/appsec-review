@@ -2096,6 +2096,10 @@ enabled = true
 # "<database identity>:<table>" for a table that is rightly empty in a large program: pointer_calls, input_parameters or
 # input_returned. Without this, such a store holds no finding back and the review stops. Set it in data/local-exclusions.toml.
 accepted_empty_tables = []
+# Identities of imported databases that a clean full build made, one that compiled every file. It counts only for a database
+# without the debug symbols (PDB) of its build, which show it better. Without either, no finding is held back because its file
+# isn't built. Set it in data/local-exclusions.toml.
+clean_full_builds = []
 # Tries of a query within one attempt of the job. The next try gets up to max_memory_mb if memory ran out, and twice the time
 # if query_timeout_seconds did. A large query that still can't finish runs in up to 64 parts. On Linux the memory also has
 # to fit into [review_policy.resources], and on Windows into the container host; the job says if that leaves less.
