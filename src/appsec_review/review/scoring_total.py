@@ -7,13 +7,16 @@ under what is asked and not under who asks, so a restart, or another job that as
 A second conversation about an issue is known only once the first rating is there. Until then it counts as one that may
 follow, so the number is what the run asks at most for the leads and claims it knows so far. The claims of a package are
 known only after its hunt. Repeats after an unusable answer, reachability questions and the severity triage don't count.
+
+Without a limit the count is only information. If its file can't be used then, the number is unknown and the work goes on.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
+import threading
 
 from appsec_review.config.limits import ALL, CountLimit
 from appsec_review.review.lead_first_check import SCORE_LANE, ScoringLimitError
@@ -22,21 +25,33 @@ FILE = "data/scoring/questions.sqlite"
 WAIT_SECONDS = 60           # for the other threads and jobs that count at the same moment
 LANES = {SCORE_LANE: "leads of the tools", "hunt": "claims of the hunt", "lead": "claims about leads",
          "club": "claims of the club"}
+FAILED_EVENT = "SCORING_QUESTION_COUNT_FAILED"
+#: The files that failed in this process without a limit. No other thread or package waits for them again.
+_UNUSABLE: set[Path] = set()
+_FIRST_FAILURE = threading.Lock()
 
 
 class ScoringTotal:
-    """The scoring questions of one run. ``limit`` is the setting ``first_check.max_questions``."""
+    """The scoring questions of one run. ``limit`` is the setting ``first_check.max_questions``.
 
-    def __init__(self, run_root: Path, limit: CountLimit) -> None:
+    ``log`` gets the event ``FAILED_EVENT`` with its details when the file can't be used and there is no limit.
+    """
+
+    def __init__(self, run_root: Path, limit: CountLimit, log: Callable[..., None] | None = None) -> None:
         self.path = Path(run_root) / FILE
         self.limit = limit
+        self._log = log
 
-    def add(self, lane: str, questions: Mapping[str, bool], *, asks: bool) -> int:
-        """Count ``questions`` and return how many the run now asks at most.
+    def add(self, lane: str, questions: Mapping[str, bool], *, asks: bool) -> int | None:
+        """Count ``questions`` and return how many the run now asks at most, or None if that is unknown.
 
         ``questions`` says for each whether a second one may follow, ``asks`` whether any of them still has to be asked.
-        Raises ``ScoringLimitError`` when that would go over the limit. Then none of them is counted.
+        Raises ``ScoringLimitError`` when that would go over the limit, or when there is one and the file can't be used.
+        Then none of them is counted.
         """
+        return self._counted(lambda: self._add(lane, questions, asks))
+
+    def _add(self, lane: str, questions: Mapping[str, bool], asks: bool) -> int:
         with self._change() as rows:
             rows.executemany("INSERT OR IGNORE INTO questions VALUES (?, ?, ?)",
                              ((question, lane, int(more)) for question, more in questions.items()))
@@ -52,9 +67,33 @@ class ScoringTotal:
 
     def settle(self, questions: Iterable[str]) -> None:
         """No second question follows any more, except those that ``add`` counts after this."""
-        with self._change() as rows:
-            rows.executemany("UPDATE questions SET may_follow = 0 WHERE question = ?",
-                             ((question,) for question in questions))
+        asked = [(question,) for question in questions]
+
+        def change() -> None:
+            with self._change() as rows:
+                rows.executemany("UPDATE questions SET may_follow = 0 WHERE question = ?", asked)
+
+        self._counted(change)
+
+    def _counted(self, count: Callable[[], int | None]) -> int | None:
+        if self.limit == ALL and self.path in _UNUSABLE:
+            return None
+        try:
+            return count()
+        except (sqlite3.Error, OSError) as error:
+            if self.limit != ALL:
+                raise ScoringLimitError(
+                    f"scoring stopped because the questions of this run can't be counted, and first_check.max_questions allows "
+                    f"only {self.limit:,}: {self.path} can't be used ({error}). Check that it can be written to and that no "
+                    "other process holds it. If it is damaged, delete it. Then restart: no stored answer is asked for again, and "
+                    f"what the restarted jobs ask is counted anew. Or set first_check.max_questions to \"{ALL}\".") from error
+            with _FIRST_FAILURE:
+                first = self.path not in _UNUSABLE
+                _UNUSABLE.add(self.path)
+            if first and self._log is not None:
+                self._log(FAILED_EVENT, file=self.path.as_posix(), error=f"{type(error).__name__}: {error}",
+                          effect="how many scoring questions the run asks is unknown from here on")
+            return None
 
     @contextmanager
     def _change(self) -> Iterator[sqlite3.Connection]:

@@ -1609,6 +1609,18 @@ def test_the_leads_count_with_the_other_questions_of_the_run_and_a_restart_count
         _run(leads, _Model(YES), max_questions=6)
 
 
+def test_the_leads_are_checked_when_their_questions_cant_be_counted(tmp_path) -> None:
+    total = ScoringTotal(tmp_path, "all", lambda name, **details: logged.append((name, details["file"])))
+    logged: list[tuple[str, str]] = []
+    total.path.parent.mkdir(parents=True)
+    total.path.write_bytes(b"not a database" * 100)
+
+    outcome = _run([_lead("a", line=1)], _Model(YES), total=total)
+
+    assert outcome.document["estimate"]["run_questions_at_most"] is None
+    assert logged == [("SCORING_QUESTION_COUNT_FAILED", total.path.as_posix())]
+
+
 def test_a_second_look_counts_when_it_is_needed_and_the_second_model_counts_nothing_twice(
         monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(lead_first_check._Check, "_wait", lambda *_args: None)

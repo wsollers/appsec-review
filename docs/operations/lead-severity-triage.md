@@ -329,8 +329,17 @@ The number is what the run asks at most for the leads and claims it knows at tha
 The claims of a package are known only after its hunt. So a limit that is too low can stop a run whose hunt is already
 paid for. To choose one, read `run_questions_at_most` in the run log of an earlier review of the same target. It is in
 `INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED` for the leads and in `PRE_VETTING_ESTIMATED` for each package of claims, and the
-highest one is the number of the run. One request holds several questions, so this isn't the number of calls. The call
-budgets of the jobs stay as they are, one for each job.
+highest one is the number of the run. `null` there means that the number is unknown. One request holds several questions, so
+this isn't the number of calls. The call budgets of the jobs stay as they are, one for each job.
+
+The questions are counted in `runs/<run-id>/data/scoring/questions.sqlite`. If this file can't be used, because it is
+damaged, read-only or held by another process for more than a minute, it depends on the setting:
+
+- **With `"all"`** the job goes on. The run log has one `SCORING_QUESTION_COUNT_FAILED` with the file and the error, and
+  `run_questions_at_most` is `null` for the rest of that process. Later numbers of the run can then be too low.
+- **With a number** the job stops with `ScoringLimitError`, because nothing else can keep the limit. The message names the file.
+  Make it writable, or delete it if it is damaged, and restart. Stored answers aren't asked for again. A new file counts only
+  what the restarted jobs ask, and not the questions of jobs that are already finished.
 
 ### What the job records
 

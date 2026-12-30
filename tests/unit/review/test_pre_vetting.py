@@ -4,9 +4,11 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 import json
 from pathlib import Path
+import sqlite3
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +21,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.inference.recording import request_key
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.review import pre_vetting
+from appsec_review.review import pre_vetting, scoring_total
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.issue_scores import combined, in_scope, score_counts, settled
 from appsec_review.review.lead_first_check import LeadCheckOutageError, ScoringLimitError, UnusableAnswersError
@@ -421,6 +423,39 @@ def test_packages_that_are_rated_at_the_same_time_share_one_limit(tmp_path, sett
     assert rate("enough", 16) == []
     stopped, = rate("too-few", 15)
     assert isinstance(stopped, ScoringLimitError)
+
+
+@pytest.fixture(params=["damaged", "read_only", "held"])
+def unusable_count(request, tmp_path, monkeypatch) -> Any:
+    """The file with the questions of the run, which nobody can write to."""
+    monkeypatch.setattr(scoring_total, "WAIT_SECONDS", 0)
+    scoring_total.ScoringTotal(tmp_path, "all").add("hunt", {"a claim": False}, asks=True)
+    path = tmp_path / scoring_total.FILE
+    if request.param == "damaged":
+        path.write_bytes(b"not a database" * 100)
+    elif request.param == "read_only":
+        path.chmod(0o400)
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        if request.param == "held":
+            other.execute("BEGIN IMMEDIATE")
+        yield path
+
+
+def test_a_count_that_cant_be_kept_stops_no_run_without_a_limit(tmp_path, settings, unusable_count) -> None:
+    context = _context(tmp_path, settings, _Model())
+    found = {**_score(context, settings, (1, 2)), **_score(context, settings, (3,), "package-2")}
+
+    assert [score.ceiling for score in found.values()] == ["high"] * 3
+    assert [row["run_questions_at_most"] for row in _events(tmp_path, "PRE_VETTING_ESTIMATED")] == [None, None]
+    failed, = _events(tmp_path, "SCORING_QUESTION_COUNT_FAILED")
+    assert failed["file"] == unusable_count.as_posix() and failed["error"]
+
+
+def test_a_count_that_cant_be_kept_stops_a_run_with_a_limit(tmp_path, settings, unusable_count) -> None:
+    model = _Model()
+    with pytest.raises(ScoringLimitError, match="delete it. Then restart") as stopped:
+        _score(_context(tmp_path, settings, model), _limited(settings, 100), (1, 2))
+    assert str(unusable_count) in str(stopped.value) and is_fail_closed_exception(stopped.value) and not model.requests
 
 
 def test_the_limit_counts_the_second_opinions_that_narrow_severities_can_need(tmp_path, settings) -> None:

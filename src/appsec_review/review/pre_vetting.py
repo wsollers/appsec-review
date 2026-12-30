@@ -734,7 +734,8 @@ def _estimate(settings: Any, issues: int, entries: Sequence[_Entry], vetting: Ve
 def _event(context: Any, name: str, scope_id: str, lane: str, **details: Any) -> None:
     PipelineLog(Path(context.run_root)).write(
         name, run_id=context.run_id, job_id=getattr(context, "job_id", JOB), attempt_id=context.attempt_id,
-        task_id=SCORE.task, details={"package_id": scope_id, "lane": lane, **details})
+        task_id=SCORE.task, level="ERROR" if name.endswith("FAILED") else "INFO",
+        details={"package_id": scope_id, "lane": lane, **details})
 
 
 def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issues: Sequence[ScoringIssue],
@@ -774,10 +775,11 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         _event(context, DUPLICATE_EVENT, scope_id, lane, issue_id=issue_id, rows=given[issue_id],
                different_contents=len(rows[issue_id]))
     ask = partial(_ask, context, settings, SCORE, scope_id=scope_id, lane=lane, vetting=vetting, stop=stop)
-    total = ScoringTotal(Path(context.run_root), settings.first_check.max_questions)
+    total = ScoringTotal(Path(context.run_root), settings.first_check.max_questions,
+                         lambda name, **details: _event(context, name, scope_id, lane, **details))
     questions: list[str] = []
 
-    def count(asked: Mapping[str, _Entry], may_follow: Callable[[_Entry], bool] = lambda entry: False) -> int:
+    def count(asked: Mapping[str, _Entry], may_follow: Callable[[_Entry], bool] = lambda entry: False) -> int | None:
         return total.add(lane, {question: may_follow(entry) for question, entry in asked.items()},
                          asks=any(entry.found is None for entry in asked.values()))
 

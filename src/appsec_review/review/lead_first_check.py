@@ -867,7 +867,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                     max_attempts: int = 2, retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
                     backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
                     vetting: VettingSettings | None = None,
-                    on_estimate: Callable[[Mapping[str, int]], None] | None = None,
+                    on_estimate: Callable[[Mapping[str, int | None]], None] | None = None,
                     total: ScoringTotal | None = None) -> FirstCheckOutcome:
     """Check ``leads``; ``admitted`` names those that admission takes, with its reasons.
 
@@ -934,7 +934,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
 
     first: dict[str, _Entry] = {}
     second: dict[str, _Entry] = {}
-    estimate: dict[str, int] = {}
+    estimate: dict[str, int | None] = {}
 
     def question(entry: _Entry) -> str:                     # the same one whichever model answers it
         return check._fingerprint(entry.evidence_sha256, profile)

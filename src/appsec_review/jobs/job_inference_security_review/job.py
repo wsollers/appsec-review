@@ -906,7 +906,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
                                guidance=guidance, vetting=unit.job.config.vetting,
-                               total=ScoringTotal(unit.job.run_root, settings.first_check.max_questions),
+                               total=ScoringTotal(unit.job.run_root, settings.first_check.max_questions, unit.job.events.write),
                                on_estimate=lambda estimate: unit.job.events.write(
                                    "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **turn)
 
