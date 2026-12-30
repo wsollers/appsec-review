@@ -278,13 +278,46 @@ The same limit holds for the claims of the hunt, the lead packages and the club,
 ([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
 beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
 attempt. The hunt and the lead packages are rated in processes of their own, so `merge.claims` looks once more at the
-claims of both together, before anything else is paid for. `job_independent_review_club` rates its claims itself and has a
-count of its own, and so has the review when it rates the ones that the club left open. The message then says "scoring
+claims of both together, before anything else is paid for. One package that no model can answer about doesn't stop the
+job, however many claims it has: at least three packages must have claims without a usable answer, and there must be more
+of them than the share without the package that has the most, too. `merge.claims` also stops a review that has only one or
+two packages in all. The claims without an answer are held as `not_scored` either way. The message then says "scoring
 stopped" and names the claims.
+
+`job_independent_review_club` rates its claims itself and has a count of its own, and so has the review when it rates the
+ones that the club left open. Both look once more when the last area is rated, so a club with one or two areas stops too.
+
+Fewer than 10 claims are too few for the share. But a finished job is never asked again, so the last look also stops when
+not one claim of the hunt, about the leads, or of the club has a rating. Each of these three groups counts for itself:
+
+- **Another try can help.** At least one claim failed for something other than a refusal: a timeout, a provider error, an
+  invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A request that
+  is too large, a model's token limit and a switched-off model profile count here too, although they need a change first. The
+  message gives the number per cause, and a restart asks only about the open claims again.
+- **Every configured model refused every claim.** A restart wouldn't change that, so the job goes on. The claims are held as
+  `not_scored`, and the job records the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating:
+  refused: 3`, or `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`.
+- With `max_unusable_share = 1.0` the job goes on in the first case too, with the same gap.
+
+Claims that a model left undecided or rated without a valid source line, and those that the budget didn't reach, are no
+reason to stop here.
+
+A model that breaks late would stay below that share for a long time, and in a large review until the end. So the share
+also holds for the last issues in a row. There are as many of them as it takes for 10 to be the share, 100 at `0.1`, and
+never fewer than the share of all issues, 5,000 of 50,000 leads. The second part keeps a folder of files that the model
+refuses from ending a large review. The message then says "11 of 100 leads in a row".
+
+- For leads the row goes by the order in which they are asked about, second looks and second opinions included, and it is
+  checked while the first check still asks. The leads that were not asked about yet cost nothing. Because the order
+  doesn't depend on when an answer arrives, a restart with the stored answers comes to the same verdict.
+- For claims it is the claims that were rated last, checked after each package. `merge.claims` looks at all claims only.
+- Timeouts and provider errors don't count here. They count in the share of all leads, and when they come in a row,
+  [the second model takes over](#first-check-of-every-lead) or the job stops.
 
 A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
 ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
-club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
+club. The gap gives the number of claims that were never asked about, the final report names it under
+`claims_not_scored`, and `merge.json` lists those of the hunt and the lead
 packages under `accounting.claim_scoring`. `job_independent_review_club` can end with `club_claim_scoring_unfinished`, too: when
 the budget for its ratings ends, or when its deadline passes before every claim has a score.
 
@@ -294,12 +327,51 @@ it means the same for a small and a large target. Stopping costs little, because
 the same model only about the open leads. To go on without them, raise the share. Another model in `models.first_check`
 is asked about all leads.
 
+### A limit on the questions of a run
+
+`max_questions` limits how many scoring questions a whole run asks: about the leads, the claims of the hunt, the claims
+about leads and the claims of the club, in all jobs together. The default is `"all"`, no limit. With a number, a job stops
+with `ScoringLimitError` before it asks a question that would go over it. No lead or claim is left out or passed on without a
+rating because of it. The message gives the number per part. The answers so far are stored, so a restart with a higher
+number asks only the rest.
+
+The number is what the run asks at most for the leads and claims it knows at that moment:
+
+- A lead or claim counts once. A restart, a second attempt and the switch to the second model don't count it again. A
+  changed lead or claim, and another model in `models.first_check`, are new questions.
+- A second opinion counts from the start wherever it is possible, and is taken off again when the first rating needs none.
+  When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
+- A second look at a lead counts once the first one asked for more source.
+- Questions that are repeated after an unusable answer, reachability questions and the severity triage don't count.
+
+The claims of a package are known only after its hunt. So a limit that is too low can stop a run whose hunt is already
+paid for. To choose one, read `run_questions_at_most` in the run log of an earlier review of the same target. It is in
+`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED` for the leads and in `PRE_VETTING_ESTIMATED` for each package of claims, and the
+highest one is the number of the run. `null` there means that the number is unknown. One request holds several questions, so
+this isn't the number of calls. The call budgets of the jobs stay as they are, one for each job.
+
+The questions are counted in `runs/<run-id>/data/scoring/questions.sqlite`. If this file can't be used, because it is
+damaged, read-only or held by another process for more than a minute, it depends on the setting:
+
+- **With `"all"`** the job goes on. The run log has one `SCORING_QUESTION_COUNT_FAILED` with the file and the error, and
+  `run_questions_at_most` is `null` for the rest of the run, also when the file works again later: the questions that were
+  asked meanwhile are missing in it. `data/scoring/incomplete.json` keeps this for later processes. If that can't be written
+  either, the log says so. Then only this process knows, and later numbers of the run can be too low.
+- **With a number** the job stops with `ScoringLimitError`, because nothing else can keep the limit. The message names the
+  file. If it is read-only or held by another process, repair that and restart. If questions are missing in it, because it is
+  damaged or was `"all"` before and couldn't be used, no limit can be kept in this run any more. Go on with `"all"`, or start a
+  new run with the limit. Stored answers aren't asked for again in either case.
+
+Don't delete the file. A deleted or replaced one counts as incomplete: its name is also in `questions.id` next to it. Only
+if the whole folder `data/scoring` is deleted, the run can't notice it and counts from zero.
+
 ### What the job records
 
 `lead-triage.json` carries the block `first_check` with one row per in-scope lead, the batches and the counts.
 The counts of all states in the table must add up to `in_scope_leads`; otherwise the task fails. Leads without a
 decision, admitted or not, leave the job `COMPLETED_WITH_GAPS`. The block's `estimate` is written before the first
-call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`); `counts` holds the leads per severity
+call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`). Its `run_questions_at_most` is the number of
+[the whole run](#a-limit-on-the-questions-of-a-run) at that moment. `counts` holds the leads per severity
 (`score_*`), the leads without a rating per cause (`score_unscored_<cause>`), the second opinions asked for and the
 outcomes of `not_real` (`not_real_confirmed`, `not_real_disputed`, `not_real_missing`). `sources` has the same per
 scanner: leads, rated, unscored and why, second opinions, how many of them changed what happens, and how many only the
@@ -343,8 +415,11 @@ the check admits:
 - `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
   record. With fewer than all levels vetted, the rating can still set such a lead aside.
 - `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims, that may
-  stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
-  configuration without it, as a run frozen before it existed has.
+  stay without a usable answer, over all of them and over the last ones in a row, see
+  [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a configuration without it, as a
+  run frozen before it existed has. Then a job also goes on when none of its claims has a rating.
+- `max_questions` (default `"all"`): the most scoring questions of the whole run, see
+  [above](#a-limit-on-the-questions-of-a-run).
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.

@@ -20,7 +20,7 @@ from appsec_review.jobs.job_openvex_export import contracts as c, inputs
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
 from appsec_review.interchange import HANDOFF_SCHEMA, decode_handoff
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.artifacts import GapStreamWriter, write_instance_status
+from appsec_review.runtime.artifacts import GapStreamWriter, completed_instances, write_instance_status
 
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.openvex_support import ROOT, enabled_settings
@@ -328,23 +328,31 @@ def test_real_hash_bound_disk_and_exact_classifier_projection(tmp_path, monkeypa
     inputs.reprove_inputs(disk.root, verified, disk.settings, ROOT)
 
 
-def test_a_gate_that_names_a_stale_reference_feed_is_still_exported(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("job_id", "unit_id", "text", "key", "limitation"), [
+    (PRECOMPUTED_PRODUCTS.job, "precompute.dependency_advisories", "epss_stale_feed: the pinned EPSS snapshot is too old",
+     "reference_feed_gaps", "reference_feed_stale"),
+    (inputs.REVIEW_JOB, "review.a", "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3",
+     "unscored_claim_gaps", "claims_not_scored")])
+def test_a_gate_that_names_a_gap_of_an_earlier_job_is_still_exported(
+        tmp_path, monkeypatch, job_id, unit_id, text, key, limitation):
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
-    index = disk.root / "jobs" / PRECOMPUTED_PRODUCTS.job / "default" / "attempt_0001"
+    sealed = tmp_path / "sealed"                                     # the review of the disk has the older layout
+    monkeypatch.setattr(inputs, "completed_instances", lambda _root, job: completed_instances(sealed, job))
+    index = sealed / "jobs" / job_id / "default" / "attempt_0001"
     index.mkdir(parents=True)
-    writer = GapStreamWriter(index / "gaps.jsonl", job_id=PRECOMPUTED_PRODUCTS.job)
-    gap = writer.write("epss_stale_feed: the pinned EPSS snapshot is too old", unit_id="precompute.dependency_advisories")
+    writer = GapStreamWriter(index / "gaps.jsonl", job_id=job_id)
+    gap = writer.write(text, unit_id=unit_id)
     writer.close()
-    write_instance_status(index, run_id=disk.root.name, job_id=PRECOMPUTED_PRODUCTS.job, instance="default",
+    write_instance_status(index, run_id=disk.root.name, job_id=job_id, instance="default",
                           attempt_id="attempt_0001", terminal_status="COMPLETED_WITH_GAPS", gap_count=1, duration_ms=1,
                           started_at="2026-10-28T09:00:00Z", completed_at="2026-10-28T09:01:00Z")
     (index.parent / "current").symlink_to("attempt_0001")
-    disk.authority["reference_feed_gaps"] = classifier.reference_feed_gaps([gap])
+    disk.authority[key] = getattr(classifier, key)([gap])
     disk.publish_gate()
-    del disk.authority["reference_feed_gaps"]                         # the accepted review doesn't carry it
-    assert "reference_feed_stale" in {row["limitation_id"] for row in disk.gate["limitations"]}
+    del disk.authority[key]                                           # the accepted review doesn't carry it
+    assert limitation in {row["limitation_id"] for row in disk.gate["limitations"]}
     assert c.json_body(disk.verify().gate) == disk.gate
-    disk.publish_gate()                                               # a gate that doesn't name the feed
+    disk.publish_gate()                                               # a gate that doesn't name the gap
     assert_failure(disk.verify, c.ExportFailureReason.INPUT_STALE)
 
 

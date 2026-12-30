@@ -95,7 +95,7 @@ from appsec_review.review.package_view import audit_scanner_blind_leakage
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.claim_gate import check_lanes
+from appsec_review.review.claim_gate import SCORING_STAGE as CLAIM_SCORING, check_lanes
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.club_gate import SCORING_STAGE
 from appsec_review.review.finding_links import AcceptedLinks
@@ -137,6 +137,7 @@ from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
+from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.artifacts import completed_instances, unit_step_dir
@@ -904,6 +905,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
                                guidance=guidance, vetting=unit.job.config.vetting,
+                               total=ScoringTotal(unit.job.run_root, settings.first_check.max_questions, unit.job.events.write),
                                on_estimate=lambda estimate: unit.job.events.write(
                                    "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **turn)
 
@@ -1535,7 +1537,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def merge(unit: UnitContext) -> Mapping[str, Any]:
         # Before anything more is paid for.
-        scoring = check_lanes(unit.job.attempt_root, _settings(unit), unit.job.config.vetting)
+        scoring, unrated = check_lanes(unit.job.attempt_root, _settings(unit), unit.job.config.vetting)
         lanes = lane_documents(unit)
         entities = {}
         for lane in ("lead", "hunt"):
@@ -1571,6 +1573,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if scoring is not None:
             merged["accounting"] = {scoring["stage"]: scoring}
             gaps.append(unfinished_gap(scoring))
+        gaps.extend(unrated)
         return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
                 "claim_count": len(merged["claims"]),
                 "duplicate_proposal_count": sum(sum(item.values()) for item in merged["duplicate_proposals"].values()),
@@ -1646,11 +1649,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         started = time.monotonic()
         vetting = unit.job.config.vetting
         require_configured(vetting)
-        decisions = gate_decisions(unit.job.attempt_root) if vetting.filters else None
         ctx = chain_context(unit)
         try:
             stores = published_stores(unit.job.run_root, unit.job.metadata_root)
             projection = project(stages.merge_verified(shard_paths(unit, LEDGER_UNITS[:4])).events)
+            decisions = gate_decisions(unit.job.attempt_root, projection.claims) if vetting.filters else None
             adjudications = _read(unit.job.run_root, unit.output("adjudicate.apply_policy")["artifact"])["adjudications"]
             seeds = [seed for lane in lane_documents(unit) if lane.get("chain_seeds")
                      for seed in _read(unit.job.run_root, lane["chain_seeds"])["seeds"]]
@@ -1960,7 +1963,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             vetted=(row["claim_id"] for row in (*adjudications, *propositions)
                     if row["state"] in (ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value)),
             weakness_titles={entry.cwe_id: entry.name for entry in load_cwe_reference(unit.job.run_root).entries.values()
-                             if entry.name})
+                             if entry.name},
+            claims=projection.claims)
         if issue_gate is None and vetting.filters:
             raise IntegrityError("the issue gate has no records in this attempt: nothing says which issues were set aside")
         if issue_gate is not None:
@@ -2053,8 +2057,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
         unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs, merged_doc)
                       for text in map(unfinished_gap, document.get("accounting", {}).values()) if text]
+        unfinished += [gap for gap in unit.output("merge.claims")["gaps"] if gap.startswith(f"{CLAIM_SCORING}_unrated:")]
         if irc_verification is not None:
-            unfinished += [gap for gap in irc_verification.gaps if gap.startswith(f"{SCORING_STAGE}_unfinished:")]
+            unfinished += [gap for gap in irc_verification.gaps
+                           if gap.startswith((f"{SCORING_STAGE}_unfinished:", f"{SCORING_STAGE}_unrated:"))]
         gaps.extend(unfinished)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(

@@ -715,6 +715,22 @@ def file_state(path: Path) -> tuple[int, ...] | None:
     return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
 
 
+def settled_state(path: Path) -> tuple[int, ...] | None:
+    """The ``file_state`` to remember a check by that starts now, or None if the file was written to only just now.
+
+    A file system dates a write only to its last clock tick. Another write of the same size soon after the first can so leave
+    the state as it is.
+    """
+    state = file_state(path)
+    return None if state is None or max(state[3:]) > time.time_ns() - _TICK_NS else state
+
+
+#: Longer than the clock tick of any file system: FAT has the longest one, two seconds.
+_TICK_NS = 3_000_000_000
+#: The stores that this process has verified, with the state that the file had.
+_VERIFIED: dict[Path, tuple[int, ...]] = {}
+
+
 class Program:
     """A published store, opened read-only. Several threads may use it, one at a time."""
 
@@ -725,6 +741,7 @@ class Program:
         if not self.path.is_file():
             raise StoreError(f"no program store at {self.path}")
         self.file = file_state(self.path)       # the state of the file that this connection reads
+        self.settled = settled_state(self.path)
         self.store = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
                                      check_same_thread=False)
         try:
@@ -743,6 +760,8 @@ class Program:
             raise exc if isinstance(exc, StoreError) else StoreError(f"not a program store: {self.path}") from exc
         if file_state(self.path) != self.file:
             self.file = None                    # replaced or changed while it was opened
+        if self.settled != self.file:
+            self.settled = None
 
     def __enter__(self) -> Program:
         return self
@@ -750,7 +769,16 @@ class Program:
     def __exit__(self, *_: object) -> None:
         self.store.close()
 
+    def verified(self) -> None:
+        """The content is known to match its hash. That holds for this process and until the file changes."""
+        if self.settled is not None:
+            _VERIFIED[self.path] = self.settled
+
     def verify(self) -> None:
+        """Raises ``StoreError`` if the content doesn't match its hash. Only the first call for an unchanged file reads it all,
+        and those in the first seconds after it was written."""
+        if self.settled is not None and _VERIFIED.get(self.path) == self.settled == file_state(self.path):
+            return
         meta = {key: value for key, value in self.meta.items() if key != "content_sha256"}
         try:
             matches = content_hash(self.store, meta) == self.sha256 and (
@@ -759,6 +787,7 @@ class Program:
             raise StoreError(f"damaged program store: {self.path}") from exc
         if not matches:
             raise StoreError(f"the content of {self.path} doesn't match its hash")
+        self.verified()
 
     def function(self, number: int) -> dict[str, Any]:
         row = self.store.execute("SELECT f.key,f.name,p.path,f.start_line,f.end_line FROM functions f JOIN files p ON p.id=f.file "
