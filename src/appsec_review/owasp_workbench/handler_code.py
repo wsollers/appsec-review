@@ -27,7 +27,7 @@ _LIMITS = frozenset({"limit", "limits", "max", "maximum", "budget", "cooldown", 
 _GIVES = frozenset({"add", "give", "grant", "award", "deposit", "refund", "credit", "reward", "create", "spawn"})
 _TAKES = frozenset({"remove", "take", "spend", "consume", "withdraw", "deduct", "charge", "pay", "destroy", "subtract",
                     "debit"})
-_BOTH = frozenset({"trade", "exchange", "purchase", "buy", "sell", "swap", "transfer", "craft", "scrap"})
+_BOTH = frozenset({"trade", "exchange", "purchase", "buy", "sell", "swap", "transfer"})
 _ONCE = frozenset({"claim", "reserve", "purchase", "redeem", "accept", "buy", "collect", "reward", "loot", "pickup"})
 _ASSIGNED = re.compile(r"(?:\b[A-Za-z_]\w*(?:\([^();]*\))?\s*(?:\.|->)\s*)+[A-Za-z_]\w*\s*[-+|&]?=(?!=)\s*([^;{}]*);")
 _LOGS_BADLY = frozenset({"error", "err", "warn", "warning", "infraction", "critical", "fatal", "severe", "alert", "violation",

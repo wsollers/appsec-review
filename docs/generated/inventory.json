@@ -50829,7 +50829,7 @@
     "src/appsec_review/owasp_workbench/follow_up.py": "c634a439438cfe8bb683970829bd636d04c32e1ed5b40aa5ed367341a62a0804",
     "src/appsec_review/owasp_workbench/gap_counts.py": "87761a8b63b3f9a90d353e1d7083f72ed28108f225c7552f4213236e38ab81ae",
     "src/appsec_review/owasp_workbench/guidance.py": "66c3b8cae1a4a31f80011428b0b7b0547d1f04b0982a5b135c3f1db8397dd4fd",
-    "src/appsec_review/owasp_workbench/handler_code.py": "67520e7911029165cc8de9be6885b3d0b704ee250578568b5f997ae997a0d458",
+    "src/appsec_review/owasp_workbench/handler_code.py": "26f5507f1af8b16870f2160491b7286a91be975fef7fde6762621908c9fe17a6",
     "src/appsec_review/owasp_workbench/handler_procedures.py": "94e80864ea3d0d7dc1bef10cac996f2377ff01ad2e8cf90f1ba73f914fc6c3f8",
     "src/appsec_review/owasp_workbench/indexes.py": "baa1aa476c6d1a6ffb827d45a64a09bef8824fe9c9dd15ce25a51a1b1dc7296b",
     "src/appsec_review/owasp_workbench/known_callers.py": "26078f854eebb85469e349b4a910faaae1a5cf4f07b87b445d1d68243901e9e6",
