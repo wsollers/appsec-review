@@ -978,6 +978,28 @@ def test_a_single_target_of_a_pointer_is_never_the_only_one(tmp_path, export, pr
     assert case.loaded["open_calls_closed"] == 0
 
 
+def test_an_exact_address_as_the_only_target_closes_nothing(tmp_path, export):
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("rest", 3)], [("run", 1, "unresolved_pointer")])
+    for start, name, line in ((0x10, "run", 1), (0x20, "step", 2), (0x30, "rest", 3)):
+        export.function(start, name, line)
+    export.call(0x11, "run", 1, target=0x20, pointer=True, proof="address_operand")
+    with PeelfIndex(export.folder) as index:
+        assert case.convert(index) == [("run", 1, ["step"], "proven", False, ADDRESS)]
+    assert case.loaded["open_calls_closed"] == 0 and case.loaded["binaries_of_build"] == [ONE]
+    assert case.pair("run", "rest") == "unknown"
+
+
+def test_the_address_in_an_import_slot_is_not_proven(export):
+    """Another binary can fill the slot when the program is loaded."""
+    export.function(0x10, "run", 1)
+    export.call(0x11, "run", 1, target=0x20, pointer=True, proof="import_binding")
+    export.db.execute("UPDATE call_site SET kind='import'")
+    export.call(0x12, "run", 2, target=0x20, pointer=True, proof="import_binding")
+    export.db.execute("UPDATE call_site SET resolution='import_slot' WHERE kind<>'import'")
+    with PeelfIndex(export.folder) as index:
+        assert [site.results for site in index.sites()] == [(Result(frozenset((0x20,)), SINGLE, False),)] * 2
+
+
 def test_a_list_that_the_index_calls_complete_stays_open(tmp_path, export):
     case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
     export.function(0x10, "run", 1)
@@ -1025,7 +1047,8 @@ def test_a_guard_function_is_no_target(export):
     export.receiver(0x11, 1)
     for target in (0x20, 0x30):
         export.candidate(0x11, target, "data_slot")
-    assert results(export) == [{VIRTUAL: {0x30}, STORED: {0x30}}]
+    export.call(0x12, "run", 1, target=0x20, pointer=True, proof="address_operand")
+    assert results(export) == [{VIRTUAL: {0x30}, STORED: {0x30}}, {NO_TARGET: set()}]
 
 
 @pytest.mark.parametrize(("manifest", "problem"), [
