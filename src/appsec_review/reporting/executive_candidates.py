@@ -1198,6 +1198,7 @@ class _IndependentClubSummary:
     not_vetted: int = 0
     evaluated_places: int | None = None     # None: the review job of that run counted statements only
     confirmed_places: int | None = None
+    places_shared_with_lanes: int = 0
 
     @property
     def places_text(self) -> str:
@@ -1205,7 +1206,9 @@ class _IndependentClubSummary:
         if self.evaluated_places is None or self.evaluated_places == self.evaluated:
             return ""
         return (f"The {self.evaluated} propositions are statements about {self.evaluated_places} places, "
-                f"the {self.confirmed} confirmed ones about {self.confirmed_places}.")
+                f"the {self.confirmed} confirmed ones about {self.confirmed_places}."
+                + (f" The review lanes have claims about {self.places_shared_with_lanes} of these places too. "
+                   "Those are the same places, not further ones." if self.places_shared_with_lanes else ""))
 
     @property
     def not_vetted_text(self) -> str:
@@ -1309,6 +1312,7 @@ def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _Indep
         not_vetted=not_vetted,
         evaluated_places=_int_val("places_evaluated", evaluated) if "places_evaluated" in counts_raw else None,
         confirmed_places=_int_val("places_confirmed", confirmed) if "places_evaluated" in counts_raw else None,
+        places_shared_with_lanes=_int_val("places_shared_with_lanes", 0),
     )
 
 

@@ -15,12 +15,13 @@ from appsec_review.config.independent_club import parse_independent_club_setting
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.jobs.job_independent_review_club import job as club_job
 from appsec_review.jobs.job_independent_review_club.manager import ClubManager
 from appsec_review.jobs.job_independent_review_club.publication import serialize_club_run_result
 from appsec_review.review import cells
 from appsec_review.review.issue_stream import Rating, Reachability, decide
-from appsec_review.review.lead_first_check import ReachabilityMissingError
+from appsec_review.review.lead_first_check import ReachabilityMissingError, UnusableAnswersError
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.pre_vetting import scored_with
 from appsec_review.storage import canonical_json
@@ -243,8 +244,9 @@ def test_an_area_whose_lead_withdraws_every_claim_keeps_them_readable(area, boun
 @pytest.mark.parametrize(("claims", "again", "gone"), [
     ([SEVERE, OPEN], [OPEN], SEVERE),
     ([SEVERE, OPEN], [MINOR, OPEN], SEVERE),
+    ([SEVERE, OPEN], [OPEN, TWIN], SEVERE),
     ([SEVERE, TWIN], [TWIN], SEVERE),
-], ids=["dropped", "replaced_by_another_weakness", "one_of_two_with_one_claim_id"])
+], ids=["dropped", "replaced_by_another_weakness", "replaced_by_another_statement", "one_of_two_with_one_claim_id"])
 @pytest.mark.parametrize("bounces", [0, 1, 2])
 def test_a_claim_that_the_lead_drops_from_its_answer_is_listed_as_withdrawn(area, claims, again, gone, bounces) -> None:
     result = _run(area(), Club(claims, again=again, contradicted=[SEVERE]), None, bounces=bounces)
@@ -259,13 +261,6 @@ def test_only_what_was_challenged_is_listed_as_withdrawn(area, bounces) -> None:
     result = _run(area(), Club([SEVERE, MINOR], again=[]), gate, bounces=bounces)
 
     assert set(_withdrawn(result)) == {SEVERE[0]} and set(_outcomes(result)) == {MINOR[0]}
-
-
-@pytest.mark.parametrize("bounces", [0, 1, 2])
-def test_a_claim_that_the_lead_keeps_in_other_words_is_not_withdrawn(area, bounces) -> None:
-    result = _run(area(), Club([SEVERE, OPEN], again=[OPEN, TWIN]), None, bounces=bounces)
-
-    assert _withdrawn(result) == {} and "withdrawn_propositions" not in result.reconciliations[0]
 
 
 def test_a_claim_that_the_lead_makes_again_is_not_withdrawn(area) -> None:
@@ -308,15 +303,14 @@ def test_a_challenge_of_a_dropped_claim_marks_no_other_claim(area, kept, bounces
     assert gap.startswith("club_blue_challenge_without_claim: 1 of 2 ")
 
 
-@pytest.mark.parametrize("bounces", [0, 1])
-def test_a_challenge_stays_with_a_claim_that_the_lead_words_anew(area, bounces) -> None:
-    again = [OPEN, ("raw ends up in the query of exec_sql.", *SEVERE[1:])]
-    result = _run(area(), Club([SEVERE, OPEN], again=again, contradicted=[SEVERE]), None, bounces=bounces)
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_another_statement_about_the_same_place_is_a_new_claim(area, bounces) -> None:
+    result = _run(area(), Club([SEVERE, OPEN], again=[OPEN, TWIN], contradicted=[SEVERE]), None, bounces=bounces)
 
-    assert _blue(result) == {again[1][0]: ("contradicts", True), OPEN[0]: ("unresolved", False)}
-    assert {record.proposition_id for record in result.blue_challenges} == {
-        prop.proposition_id for prop in result.verifier_propositions}
-    assert _without_claim(result) == []
+    assert _withdrawn(result) == {SEVERE[0]: ("contradicts", "A caller checks raw.", "Read twice.")}
+    assert _blue(result) == {TWIN[0]: (None, False), OPEN[0]: ("unresolved", False)}
+    gap, = _without_claim(result)
+    assert gap.startswith("club_blue_challenge_without_claim: 1 of 2 ")
 
 
 def test_a_claim_that_is_new_after_the_challenge_passes_the_gate_too(area) -> None:
@@ -437,6 +431,13 @@ def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: Ve
             config=SimpleNamespace(job_id=club_job.JOB_ID, vetting=vetting, settings={}, typed_settings=settings)))
 
 
+class Refusing(Club):
+    """No model rates a claim."""
+
+    def _rate(self, task: Any) -> ModelResult:
+        raise ProviderError("Refused.", retryable=False, code="content_filter")
+
+
 def _handler(name: str, infer: Any) -> Callable[[Any], Any]:
     return next(unit.handler for unit in club_job.build_job(infer=infer, repository_root=REPO_ROOT).units
                 if unit.unit_id == name)
@@ -521,3 +522,34 @@ def test_the_club_job_publishes_what_the_lead_withdrew(area, monkeypatch) -> Non
         "no_claim", [SEVERE[0]])
     done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
     assert (done["propositions_withdrawn"], done["verifier_handoffs_emitted"]) == (1, 0)
+
+
+def test_a_club_of_one_area_stops_when_the_model_rates_none_of_its_claims(area, monkeypatch) -> None:
+    claims = [(f"exec_sql builds part {number} of its query from raw.", *SEVERE[1:]) for number in range(12)]
+    target = area()
+    unit = _unit(target, monkeypatch)
+    with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+        _handler("club.run_teams", Refusing(claims))(unit)
+    assert list(unit.unit_root.iterdir()) == []
+
+
+def test_a_club_whose_few_claims_have_no_rating_reports_that(area, monkeypatch) -> None:
+    published = _handler("club.run_teams", Refusing([SEVERE, MINOR]))(_unit(area(), monkeypatch))
+
+    assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap["reason"] for gap in published["gaps"] if gap["scope_id"] == "club_claim_scoring"] == [
+        "club_claim_scoring_unrated: none of the claims of the club (2) has a rating: refused: 2. "
+        "They are listed as not scored and were not vetted"]
+
+
+def test_a_club_whose_few_claims_another_try_can_rate_stops(area, monkeypatch) -> None:
+    class Failing(Club):
+        def _rate(self, task: dict[str, Any]) -> ModelResult:
+            if any(issue["statement"] == MINOR[0] for issue in task["issues"]):
+                raise ModelTimeout("no reply")
+            raise ProviderError("Refused.", retryable=False, code="content_filter")
+
+    unit = _unit(area(), monkeypatch)
+    with pytest.raises(UnusableAnswersError, match=r"claims of the club \(2\) has a rating: refused: 1, timeout: 1"):
+        _handler("club.run_teams", Failing([SEVERE, MINOR]))(unit)
+    assert list(unit.unit_root.iterdir()) == []

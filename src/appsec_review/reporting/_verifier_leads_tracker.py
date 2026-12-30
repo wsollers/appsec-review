@@ -473,7 +473,7 @@ def build_verifier_leads_tracker(
 
     for handoff_idx, prop in enumerate(propositions, start=1):
         prop_id = str(prop.get("proposition_id") or f"prop-{handoff_idx}")
-        claim_id = str(prop.get("claim_id") or "")
+        claim_id = downstream.club_claim_ids.get(prop_id) or str(prop.get("claim_id") or "")
         area_id = str(prop.get("area_id") or "")
         area_label = area_names.get(area_id) or area_id.split(":")[-1] or "unknown"
         sec_pred = str(prop.get("security_predicate") or "other")
@@ -645,6 +645,7 @@ def build_verifier_leads_tracker(
             "question": question,
             "neutral_predicate": neutral_stmt,
             "same_place_as": [str(other) for other in prop.get("same_place_as") or ()],
+            "same_place_lane_claims": downstream.club_lane_claims.get(prop_id, []),
             "club_challenge": challenge_label,
             "blue_rationale": blue_rationale,
             "proposing_team": proposing_team,
@@ -788,14 +789,21 @@ def build_verifier_leads_tracker(
 
 
 def _render_same_place(row: Mapping[str, Any]) -> str:
-    """The other statements about this place, each with its own verdict. No verdict stands for another statement."""
-    if not row["same_place_as"]:
-        return ""
-    others = ", ".join(
+    """The other statements about this place, each with its own verdict, and the claims the lanes have about it.
+
+    No verdict stands for another statement.
+    """
+    others = [
         f'<a href="#lead-{int(other["lead_number"])}">lead {int(other["lead_number"])}</a> ({esc(other["status_label"])})'
         for other in row["same_place_as"]
-    )
-    return f'<br><small class="same-place">Same place and weakness type as {others}. Each was checked by itself.</small>'
+    ] + [
+        f'claim <code>{esc(claim["claim_id"])}</code> of the review lanes ({esc(", ".join(claim["lanes"]))})'
+        for claim in row["same_place_lane_claims"]
+    ]
+    if not others:
+        return ""
+    return (f'<br><small class="same-place">Same place and weakness type as {", ".join(others)}. '
+            "Each was checked by itself.</small>")
 
 
 def _render_withdrawn(areas: Sequence[Mapping[str, Any]]) -> list[str]:

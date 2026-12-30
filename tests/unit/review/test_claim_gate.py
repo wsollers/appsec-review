@@ -231,9 +231,66 @@ def test_too_many_claims_of_both_lanes_together_without_a_usable_answer_stop_the
 
     claim_gate.check_lanes(refused, unlimited, VettingSettings())
     claim_gate.check_lanes(refused, limited, EVERY_SEVERITY)
-    claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings())
+    assert claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings()) == (None, [])
     claim_gate.check_lanes(attempt("budget", "lead", "hunt", cause="budget"), limited, VettingSettings())
     claim_gate.check_lanes(tmp_path / "no-claims", limited, VettingSettings())
+
+
+def _claims(root: Path, **lanes: Mapping[str | None, int]) -> Path:
+    for lane, causes in lanes.items():
+        writer = IssueGateWriter(root, lane)
+        for number, cause in enumerate(cause for cause, count in causes.items() for _ in range(count)):
+            writer.add(gate_record(f"{lane}-{number}", lane=lane, package_id=f"{lane}-package-{number}",
+                                   rating=Rating(cause=cause) if cause else Rating("high", "high")))
+    return root
+
+
+@pytest.mark.parametrize("lane", ["lead", "hunt"])
+def test_a_lane_whose_few_claims_have_no_rating_stops_or_says_so(lane, tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    limited = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+    unlimited = replace(limited, first_check=replace(limited.first_check, max_unusable_share=1.0))
+    other = "hunt" if lane == "lead" else "lead"
+    name = {"lead": "claims about leads", "hunt": "claims of the hunt"}[lane]
+
+    def gaps(folder: str, settings: Any, **lanes: Mapping[str | None, int]) -> list[str]:
+        accounting, found = claim_gate.check_lanes(_claims(tmp_path / folder, **lanes), settings, VettingSettings())
+        assert accounting is None
+        return found
+
+    refused = (f"claim_scoring_unrated: none of the {name} (3) has a rating: refused: 3. "
+               "They are listed as not scored and were not vetted")
+    assert gaps("refused", limited, **{lane: {"refused": 3}}) == [refused]
+    assert gaps("beside", limited, **{lane: {"refused": 3}, other: {None: 2, "timeout": 1}}) == [refused]
+    assert gaps("undecided", limited, **{lane: {"undecided": 3}}) == []
+    assert gaps("some", limited, **{lane: {None: 1, "timeout": 2}}) == []
+    for folder, others in (("mixed", {}), ("mixed-beside", {other: {None: 40}})):
+        mixed = {lane: {"refused": 2, "timeout": 1}, **others}
+        with pytest.raises(UnusableAnswersError, match=rf"none of the {name} \(3\) has a rating: refused: 2, timeout: 1.*"
+                                                       r"restart asks only about the open claims.*max_unusable_share = 1\.0"):
+            gaps(folder, limited, **mixed)
+        without, = gaps(f"{folder}-unlimited", unlimited, **mixed)
+        assert without.startswith(f"claim_scoring_unrated: none of the {name} (3) has a rating: refused: 2, timeout: 1.")
+
+
+def test_one_package_without_a_usable_answer_stops_a_review_only_if_it_is_the_only_one(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    settings = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+
+    def attempt(name: str, *packages: tuple[int, int]) -> Path:
+        writer = IssueGateWriter(tmp_path / name, "hunt")
+        for package, (refused, claims) in enumerate(packages):
+            for number in range(claims):
+                writer.add(gate_record(f"{package}-{number}", lane="hunt", package_id=f"package-{package}",
+                                       rating=Rating(cause="refused") if number < refused else Rating("high", "high")))
+        return tmp_path / name
+
+    claim_gate.check_lanes(attempt("one-odd", (30, 30), (1, 20), (1, 20), (0, 20)), settings, VettingSettings())
+    for name, packages in (("only-one", [(30, 30)]), ("several", [(30, 30), (3, 20), (3, 20), (0, 5)])):
+        with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+            claim_gate.check_lanes(attempt(name, *packages), settings, VettingSettings())
 
 
 def test_a_budget_that_ends_before_every_claim_has_a_score_is_named(tmp_path) -> None:
@@ -243,7 +300,7 @@ def test_a_budget_that_ends_before_every_claim_has_a_score_is_named(tmp_path) ->
     causes = ["budget", "stopped", *["refused"] * 2, *["timeout"] * 2, *["missing_item"] * 2]
 
     def accounting(name: str, vetting: VettingSettings = VettingSettings()) -> dict[str, Any] | None:
-        return claim_gate.check_lanes(tmp_path / name, settings, vetting)
+        return claim_gate.check_lanes(tmp_path / name, settings, vetting)[0]
 
     for name, left in (("ended", causes), ("lasted", causes[1:])):
         writers = [IssueGateWriter(tmp_path / name, lane) for lane in ("lead", "hunt")]

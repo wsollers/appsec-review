@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -43,3 +45,18 @@ def test_collected_rows_are_ordered_by_key_and_a_changed_file_is_noticed(tmp_pat
     assert items[0] == 10
     with pytest.raises(ArtifactIntegrityError):
         items[1]
+
+
+def test_rows_are_read_where_the_system_has_no_positioned_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(os, "pread", raising=False)                     # as on Windows
+    spool = rows.RowSpool(tmp_path)
+    for number in range(50):
+        spool.add(f"{number:03}", {"row": number})
+        assert spool.rows()[number // 2] == {"row": number // 2}       # reading doesn't move the place of the next row
+    collected = spool.rows()
+    path = tmp_path / "document.json"
+    path.write_bytes(json.dumps({"items": ROWS}, indent=1).replace("\n", "\r\n").encode())    # Windows keeps these bytes too
+    items = rows.read_document(path, ("items",))["items"]
+    with ThreadPoolExecutor(8) as readers:
+        assert list(readers.map(collected.__getitem__, [*range(50)] * 20)) == [{"row": number} for number in range(50)] * 20
+        assert list(readers.map(items.__getitem__, [*range(len(ROWS))] * 50)) == ROWS * 50

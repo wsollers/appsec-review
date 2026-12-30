@@ -3101,6 +3101,7 @@ def _read_isr_bundle(
 
     prop_to_claim: dict[str, str] = {}
     red_by_claim: dict[str, str] = {}
+    red_by_prop: dict[str, str] = {}
     club_challenges_by_prop: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
 
     blue_by_claim: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -3130,6 +3131,8 @@ def _read_isr_bundle(
                 if pid and cid:
                     prop_to_claim[pid] = cid
                 stmt = str(prop.get("neutral_predicate") or prop.get("statement") or "").strip()
+                if pid and stmt:
+                    red_by_prop[pid] = stmt
                 if cid and stmt and cid not in red_by_claim:
                     red_by_claim[cid] = stmt
         bc_doc = read_json_ro(c_out / "embedded_blue_challenges" / "blue-challenges.json")
@@ -3230,6 +3233,8 @@ def _read_isr_bundle(
                 if pid and cid:
                     prop_to_claim[pid] = cid
                 if cid:
+                    if red_by_prop.get(pid):        # the review can have given the statement another claim ID
+                        red_by_claim.setdefault(cid, red_by_prop[pid])
                     icv_by_claim[cid] = prop
                     rrels = prop.get("resolved_relations")
                     if isinstance(rrels, list):

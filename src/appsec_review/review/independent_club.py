@@ -9,7 +9,7 @@ propositions to the downstream independent verifier and deterministic adjudicato
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 import hashlib
@@ -1085,6 +1085,11 @@ def stated_claim(prop: NeutralVerifierProposition) -> tuple[str, str]:
     return prop.claim_id, statement_text(prop.neutral_predicate)
 
 
+def _id_of_statement(claim_id: str, statement: str) -> str:
+    """The id of a statement whose claim id belongs to another one."""
+    return make_id("claim", 1, {"same_place_as": claim_id, "statement": statement})
+
+
 def claim_ids_by_statement(claims: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
     """An id for each ``stated_claim``: its claim id, if no other statement has that one too.
 
@@ -1099,8 +1104,27 @@ def claim_ids_by_statement(claims: Iterable[tuple[str, str]]) -> dict[tuple[str,
         first, *others = sorted(several, key=lambda statement: (sha256_hex(statement), statement))
         found[claim_id, first] = claim_id
         for statement in others:
-            found[claim_id, statement] = make_id("claim", 1, {"same_place_as": claim_id, "statement": statement})
+            found[claim_id, statement] = _id_of_statement(claim_id, statement)
     return found
+
+
+def ids_beside_lanes(lane_statements: Mapping[str, str]) -> Callable[[str, str], str]:
+    """The id of a club claim, given its own id and statement, once the claims of the lanes are known.
+
+    The club can't see the lanes, so its claim can have the id of a lane's claim that says something else. A lane's claim
+    keeps its id. The club's gets one of its own if it says something else, and the lane's if it says the same, whichever of
+    its statements the club gave the plain claim id. ``lane_statements`` has the words of each lane claim by its id.
+    """
+    said = {claim_id: statement_text(statement) for claim_id, statement in lane_statements.items()}
+    lane_ids = {_id_of_statement(claim_id, statement): claim_id for claim_id, statement in said.items()}
+
+    def own_id(claim_id: str, statement: str) -> str:
+        words = statement_text(statement)
+        if said.get(claim_id, words) != words:
+            return _id_of_statement(claim_id, words)
+        return lane_ids.get(claim_id, claim_id)
+
+    return own_id
 
 
 def count_places(linked: Iterable[tuple[str, Sequence[str]]]) -> int:

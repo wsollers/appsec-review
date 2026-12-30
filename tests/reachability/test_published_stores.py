@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -11,23 +12,25 @@ import pytest
 
 from appsec_review.config.vetting import VettingSettings, parse_vetting
 from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
-from appsec_review.reachability import Builder, Function, Root, StoreError
+from appsec_review.reachability import Builder, Function, Program, Root, StoreError, published, query, store as core
 from appsec_review.reachability.published import (
     FOLDER, MANIFEST, NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, publish_stores, published_stores,
 )
 from appsec_review.reachability.store import FORMAT
-from appsec_review.review.issue_gate import STORE_JOB, planned_vetting, store_job, stores_of_target
+from appsec_review.review.issue_gate import STORE_JOB, planned_vetting, reachability_limits, store_job, stores_of_target
 from appsec_review.runtime.artifacts import Artifact, INSTANCE_STATUS_SCHEMA
 from appsec_review.storage.atomic import file_sha256
 
 SERVER, CLIENT = "a" * 64, "b" * 64
+LISTENS = Root("main", "untrusted_input", source="network", detail="recv")
 
 
-def _store(path: Path, origin: str = SERVER, *, build: str = "server", function: str = "main") -> Path:
+def _store(path: Path, origin: str = SERVER, *, build: str = "server", function: str = "main", listens: Root | None = LISTENS,
+           complete: bool = True, unusable: dict[str, str] | None = None) -> Path:
     with Builder(path, build=build, producer="test", origin=origin) as builder:
         builder.add_functions([Function(function, function, "main.cpp", 1, 9, True, False)])
-        builder.add_roots([Root(function, "main")])
-        builder.finish()
+        builder.add_roots([Root(function, "main"), *([listens._replace(function=function)] if listens else ())])
+        builder.finish(complete=complete, unusable=unusable)
     return path
 
 
@@ -103,6 +106,96 @@ def test_a_store_with_the_same_content_doesnt_replace_the_file_that_a_run_names(
     stored.write_bytes(b"damaged")
     again = publish_stores([same], database_identity=SERVER, metadata_root=metadata)
     assert file_sha256(stored) == again["stores"][0]["sha256"] == file_sha256(same)
+
+
+@pytest.fixture
+def later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files of the test aren't new any more: what is known about a new one is never kept."""
+    now = core.time.time_ns
+    monkeypatch.setattr(core.time, "time_ns", lambda: now() + 60_000_000_000)
+
+
+def _change(path: Path) -> None:
+    """Another content of the same size, at another time."""
+    before = path.stat()
+    path.chmod(0o600)
+    with sqlite3.connect(path) as database:
+        database.execute("UPDATE functions SET start_line = 2")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1))
+    assert path.stat().st_size == before.st_size
+
+
+def test_a_process_reads_a_store_once_to_check_it_and_again_after_a_change(tmp_path: Path, monkeypatch, later) -> None:
+    metadata, run, read = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER)), []
+    # Another process publishes: this one knows nothing about the file.
+    subprocess.run([sys.executable, "-m", "appsec_review.reachability", "publish", "--database-identity", SERVER,
+                    "--metadata-root", str(metadata), "--store", str(_store(tmp_path / "s"))], check=True, capture_output=True)
+    for module, name in ((published, "file_sha256"), (core, "content_hash")):
+        monkeypatch.setattr(module, name, lambda *found, _name=name, _real=getattr(module, name): (read.append(_name), _real(*found))[1])
+
+    def answer() -> str:
+        found = published_stores(run, metadata)
+        query(found.paths, [{"item": 1, "function": "main"}], tmp_path / "answers")
+        return json.loads((tmp_path / "answers").read_text())["result"]
+
+    assert (answer(), answer(), read) == ("reachable", "reachable", ["file_sha256"])
+    paths = published_stores(run, metadata).paths
+    _change(*paths)
+    (gap,) = published_stores(run, metadata).gaps
+    assert "was changed" in gap and read == ["file_sha256"] * 2
+    with pytest.raises(StoreError, match="doesn't match its hash"):
+        query(paths, [{"item": 1, "function": "main"}], tmp_path / "answers")
+
+
+def test_a_verified_store_that_changes_is_refused(tmp_path: Path, later) -> None:
+    store = _store(tmp_path / "s")
+    for _ in range(2):
+        query([store], [{"item": 1, "function": "main"}], tmp_path / "answers")
+    _change(store)
+    for _ in range(2):
+        with pytest.raises(StoreError, match="doesn't match its hash"):
+            query([store], [{"item": 1, "function": "main"}], tmp_path / "answers")
+
+
+def test_a_change_right_after_a_check_is_noticed(tmp_path: Path) -> None:
+    """The file system often gives both writes the same time, and the size is the same too."""
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=metadata)
+    (store,) = published_stores(run, metadata).paths
+    good = store.read_bytes()
+    _change(store)
+    changed = store.read_bytes()
+
+    def verified() -> bool:
+        with Program(store) as program:
+            try:
+                program.verify()
+            except StoreError:
+                return False
+        return True
+
+    def accepted() -> bool:
+        return not published_stores(run, metadata).gaps
+
+    for check in (verified, accepted):
+        for _ in range(50):
+            store.write_bytes(good)
+            assert check()
+            store.write_bytes(changed)
+            assert not check()
+
+
+def test_a_copy_that_differs_from_the_verified_store_is_not_published(tmp_path: Path, monkeypatch) -> None:
+    def copy(source: Path, target: Path) -> None:
+        target.write_bytes(source.read_bytes())
+        with sqlite3.connect(target) as database:
+            database.execute("PRAGMA user_version = 7")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(published.shutil, "copyfile", copy)
+        with pytest.raises(StoreError, match="was changed while it was published"):
+            publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=tmp_path / "metadata")
+    assert not list((tmp_path / "metadata" / FOLDER / SERVER).glob("manifest*"))
 
 
 def test_stores_that_cannot_be_published(tmp_path: Path) -> None:
@@ -223,6 +316,43 @@ def test_the_plan_of_a_run_says_when_reachability_cannot_be_decided(tmp_path, mo
 
     no_table = planned_vetting(parse_vetting(None), run, metadata, again=again)["reachability_limits"]
     assert "has no [vetting] table" in no_table[0] and no_table[1:] == stops
+
+
+INCOMPLETE = "is incomplete: calls can be missing in it, so it can't show that nothing leads to a function"
+NO_INPUT = "knows no function that gets untrusted input, so it can't show that a finding is reachable"
+
+
+@pytest.mark.parametrize(("store", "says"), [
+    ({"complete": False}, [INCOMPLETE]),
+    ({"listens": None}, [NO_INPUT]),
+    ({"listens": Root("main", "local_input", source="command_line")}, [NO_INPUT]),
+    ({"complete": False, "listens": None}, [INCOMPLETE, NO_INPUT]),
+], ids=["incomplete", "no-input", "only-local-input", "both"])
+def test_a_store_that_cannot_decide_everything_is_named_and_stops_nothing(tmp_path: Path, store, says) -> None:
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    publish_stores([_store(tmp_path / "s"), _store(tmp_path / "t", build="tools", **store)], database_identity=SERVER,
+                   metadata_root=metadata)
+    (_completed(run, TREE_SITTER_AST) / "part-0.sqlite").touch()
+
+    found = published_stores(run, metadata)
+    assert len(found.paths) == 2 and found.gaps == ()
+    names = [f"the program store tools of the C++ database {SERVER[:12]} of unit-1 {text}" for text in says]
+    for vetting in (VettingSettings(), VettingSettings(allow_missing_reachability=True)):
+        assert reachability_limits(vetting, found, parsed=True) == tuple(
+            f"reachability can't decide every C++ finding: {text}" for text in names)
+        assert planned_vetting(vetting, run, metadata, again=())["reachability_limits"] == list(
+            reachability_limits(vetting, found, parsed=True))
+    assert reachability_limits(VettingSettings(reachable_only=False), found, parsed=True) == ()
+    # What stops the review comes alone: it says more than this.
+    assert [text for text in reachability_limits(VettingSettings(), found, parsed=False) if "tools" in text] == []
+
+
+def test_a_store_that_holds_nothing_back_is_named_only_once(tmp_path: Path) -> None:
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    publish_stores([_store(tmp_path / "s", complete=False, listens=None, unusable={"inputs": "it did not finish"})],
+                   database_identity=SERVER, metadata_root=metadata)
+    found = published_stores(run, metadata)
+    assert len(found.gaps) == 1 and "inputs: it did not finish" in found.gaps[0] and found.warnings == ()
 
 
 def test_the_plan_says_what_a_run_without_a_cpp_database_does(tmp_path: Path) -> None:
