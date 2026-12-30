@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.inference.wire_codec import WireCodec, _encode_owasp_prompt
-from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
+from appsec_review.jobs.job_owasp_control_assessment.build_files import BuildTexts, accepted_build_files
 from appsec_review.owasp_workbench import evidence
 from appsec_review.owasp_workbench.build_files import BuildFiles, name_uncompiled_citations
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -114,3 +114,31 @@ def test_the_assessor_and_the_reader_see_that_no_build_compiled_a_cited_file(acc
                                           {"evidence_used": [items[0]["reference"]], "limitations": []}], items)
     assert old["limitations"][0] == "first" and "no recorded build compiled: a_old.c" in old["limitations"][1]
     assert new["limitations"] == []
+
+
+def test_the_text_of_a_build_file_comes_from_the_database_of_that_build(tmp_path, monkeypatch):
+    from appsec_review.jobs.job_owasp_control_assessment import build_files
+
+    staged = stage_run(tmp_path, twin=True, archives={SYNTHETIC: ["scratch/workspace/src/a.h"], TWIN: ["other/src/b.h"]})
+    monkeypatch.setattr(build_files, "cpp_databases", lambda _: ({"1": SYNTHETIC, "2": TWIN}, ()))
+    monkeypatch.setattr(build_files, "command_macros", lambda database, *, source_prefix, extraction: b"#define ON 1\n")
+    texts = build_files.BuildTexts(_job(staged))
+    assert [len(texts(database, path)) for database in "12" for path in ("src/a.h", "src/b.h")] == [1, 0, 0, 1]
+    assert (texts("1", ""), texts("3", "src/a.h"), texts("3", "")) == ([b"#define ON 1\n"], [], [])
+
+    def refused(*_, **__):
+        raise build_files.NotRecorded("its extractor logs are not accepted as complete")
+
+    monkeypatch.setattr(build_files, "command_macros", refused)
+    assert texts("1", "") == [] and build_files.BuildTexts(SimpleNamespace(run_root=tmp_path / "none"))("1", "src/a.h") == []
+
+
+def test_the_job_gives_the_stores_the_texts_of_its_builds(monkeypatch):
+    from appsec_review.jobs.job_owasp_control_assessment import job as assessment_job
+
+    monkeypatch.setattr(assessment_job, "published_stores", lambda *_: None)
+    monkeypatch.setattr(assessment_job, "stores_of_target", lambda *_: SimpleNamespace(paths=(), gaps=()))
+    monkeypatch.setattr(assessment_job, "ProgramCallers", lambda *given: given)
+    unit = SimpleNamespace(job=SimpleNamespace(run_root=None, metadata_root=None))
+    *_, texts = assessment_job._program_callers(unit, [{"reference": {"locator": {"path": "src/a.cpp"}}}])
+    assert isinstance(texts, BuildTexts)

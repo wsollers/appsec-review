@@ -195,11 +195,15 @@ class View:
 
         In the pass over the program that is the call of a virtual function from a library that isn't in the program.
         """
+        return sorted(self.recorded_gaps(number, function)) or (self.open_calls if self.pair else []) or ["unresolved_calls"]
+
+    def recorded_gaps(self, number: int, function: Answer) -> set[str]:
+        """The gaps that the store has for this function, its name or its file."""
         places = number, f"file {function['path']}", f"name {short_name(function['name'])}"
         found = {kind for place in places for kind in self.program.caller_gaps.get(place, ())}
         if number in self.program.lifted:
             found.discard("callers_not_recorded")
-        return sorted(found - {"source_file_not_compiled"}) or (self.open_calls if self.pair else []) or ["unresolved_calls"]
+        return found - {"source_file_not_compiled"}
 
 
 def _of_a_type(program: Program, number: int) -> bool:
