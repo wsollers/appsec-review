@@ -69,7 +69,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, named_code, own_links, relied_on, unmet_condition
+from . import c_subjects, named_code, other_flaws, own_links, relied_on, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -93,7 +93,7 @@ from .stages import (
 )
 from .observations import (
     ALSO_CITES, ASSESSOR_ONLY, EARLIER_TO_CHECK, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of,
-    disputed_observations, missing_reviewer_only, no_failure_found, obligation_observations,
+    besides_observations, disputed_observations, missing_reviewer_only, no_failure_found, obligation_observations,
 )
 from .standards import digest
 
@@ -2841,6 +2841,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     lines for resolved in cited if (lines := resolved["reference"]["locator"].get("lines"))], [
                     str((resolved.get("source_subject") or {}).get("name") or "") for resolved in cited]):
                 value["gaps"].append(unmet)
+            if flaw := other_flaws.gap(package["control"]["id"], item["limitations"],
+                                       str((obligation.get("subject") or {}).get("name") or "").rpartition(" in ")[2]):
+                value["gaps"].append(flaw)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:
@@ -3250,6 +3253,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
+            if besides := other_flaws.of_answers(package["control"]["id"], first["obligation"], {
+                    "assessor": first, "independent_reviewer": second}):
+                first[other_flaws.FIELD] = besides
+                observations.extend(besides_observations(package["row_id"], first))
             states.append(status)
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
             again = first.get(failure_check.NAME) or (first.get(earlier_failures.RECORD) or {}).get("second_verifier") or {}

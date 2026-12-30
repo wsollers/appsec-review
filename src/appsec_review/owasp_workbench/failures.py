@@ -11,6 +11,7 @@ from typing import Any
 
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, REACH_SHOWN, agreed_failures, untrusted_input_reach
 from .observations import dispute_of
+from .other_flaws import finding as besides_the_question
 
 
 def obligation_id(answer: Mapping[str, Any]) -> str:
@@ -18,9 +19,10 @@ def obligation_id(answer: Mapping[str, Any]) -> str:
 
 
 def failed_answers(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """What the result fails, and what only one of assessor and reviewer failed."""
-    return [item for item in record.get("obligations") or ()
-            if item.get("final_outcome") == "not_satisfied" or dispute_of(item)]
+    """What the result fails, what only one of assessor and reviewer failed, and what they mention besides."""
+    answers = record.get("obligations") or ()
+    return [*(item for item in answers if item.get("final_outcome") == "not_satisfied" or dispute_of(item)),
+            *(flaw for item in answers if (flaw := besides_the_question(item)) and place_of(flaw))]
 
 
 def place_of(answer: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -41,7 +43,9 @@ def _site_of(answer: Mapping[str, Any]) -> Any:
 
 
 def reach_of(control: Any, answer: Mapping[str, Any]) -> str | None:
-    """Whether outside input is shown in this one function, whoever failed it."""
+    """Whether outside input is shown in this one function, whoever failed it; not known for another flaw."""
+    if answer.get("besides"):
+        return None
     return untrusted_input_reach({"control_identity": control,
                                   "obligations": [{**answer, "final_outcome": "not_satisfied"}]})
 
@@ -106,7 +110,7 @@ class Failed:
                     **({"confirmed": False} if self.apart else {})}
         site = _site_of(self.answers[0])
         return {"control": control, **self.place, "question": _question(self.answers[0]),
-                **({"site": site} if site else {})}
+                **({"site": site} if site else {}), **({"besides": True} if self.answers[0].get("besides") else {})}
 
     @property
     def rank(self) -> tuple[Any, ...]:

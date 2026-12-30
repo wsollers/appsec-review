@@ -123,7 +123,7 @@ from appsec_review.owasp_workbench.engine import (
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.earlier_failures import Earlier, note_earlier, read_earlier, with_findings
 from appsec_review.owasp_workbench.observations import (
-    ASSESSOR_ONLY, DISPUTED, NO_FAILURE_FOUND, NOT_APPLICABLE, REVIEWER_ONLY, dispute_of,
+    ASSESSOR_ONLY, BESIDES, DISPUTED, NO_FAILURE_FOUND, NOT_APPLICABLE, REVIEWER_ONLY, dispute_of,
 )
 from appsec_review.owasp_workbench.control_groups import (
     asked_beyond_sample, leave_out, leave_out_controls, refuse_unknown_controls,
@@ -2564,6 +2564,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "disputed_observation_count": states.count(DISPUTED),
             "reviewer_only_observation_count": states.count(REVIEWER_ONLY),
             "assessor_only_observation_count": states.count(ASSESSOR_ONLY),
+            "besides_the_question_observation_count": states.count(BESIDES),
             "unreviewed_cannot_verify_count": _unreviewed_cannot_verify(reviewed_batches),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
