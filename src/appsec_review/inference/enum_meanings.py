@@ -214,6 +214,7 @@ CANONICAL_ENUM_MEANINGS: Mapping[str, str] = {
     "cannot_verify": "Evidence is incomplete, clipped, redacted, ambiguous, or missing; decisive judgment is withheld.",
     "cannot_determine": "Applicability of the control cannot be determined from available component metadata.",
     "independently_assessed": "Control gap was re-assessed by a blinded independent reviewer.",
+    "no_failure_found": "One assessor says satisfied, the other that the question does not apply: neither saw a failure. Not a verified pass.",
     "dissent": "Blinded independent reviewer disagreed with the primary assessor's outcome.",
 
     # Independent Review Club vocabularies

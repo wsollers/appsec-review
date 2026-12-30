@@ -23,14 +23,14 @@ from typing import Any, Callable, Mapping, Sequence
 from appsec_review.inference.request import ReviewModelRequest, review_prompt
 from appsec_review.storage import canonical_json
 
-from .call_context import keep_links
+from .call_context import REACHED, keep_links
 from .gap_counts import asked_places, condensed, condensed_reason, with_condensed_gaps
 from .request_code import called_function
 
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
 MAX_NAMED_FILES = 24  # of a row's expansion identities, the most useful first
-_HOISTED = frozenset({"expansion_identities", "expansion_paths", "near_files", "routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
+_HOISTED = frozenset({"expansion_identities", "expansion_paths", "near_files", REACHED, "routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
                       "evidence_references", "proof_obligations", "component", "looked_up"})
 # Per looked-up record the questions it is for, so that a split keeps the record with them.
 SLICED_WITH = "looked_up"
@@ -303,6 +303,10 @@ def _slice_package_obligations(package: Mapping[str, Any],
            if isinstance(record.get("reference"), Mapping) and record["reference"].get("source_identity")}
     )
     sliced.update(proof_obligations=list(obligations), evidence_references=refs)
+    if reached := {identity: items for identity, items in package.get(REACHED, {}).items() if identity in cited}:
+        sliced[REACHED] = reached
+    else:
+        sliced.pop(REACHED, None)
     if looked_up:
         sliced[SLICED_WITH] = looked_up
     else:

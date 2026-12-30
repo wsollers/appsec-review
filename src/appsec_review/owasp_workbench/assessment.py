@@ -70,17 +70,17 @@ from .batching import (
     trim,
 )
 from . import relied_on
-from .call_context import exact_link, is_indirect, possible_links
+from .call_context import REACHED, exact_link, is_indirect, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
-from . import failure_check
+from . import failure_check, follow_up
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
-from .missing_source import Missing, missing_definitions, missing_source
+from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
@@ -90,7 +90,10 @@ from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
 )
-from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only, obligation_observations
+from .observations import (
+    NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only,
+    no_failure_found, obligation_observations,
+)
 from .standards import digest
 
 
@@ -142,6 +145,8 @@ def _round_limit(settings: OwaspSettings, role: str) -> int:
         return min(settings.max_turns, settings.max_assessor_rounds)
     return settings.max_turns
 SOME_NOT_APPLICABLE = "question(s) do not apply to the code they name; the row is not counted as satisfied"
+SOME_WITHOUT_FAILURE = ("question(s) without a failure found: one answer says satisfied, the other that the question does "
+                        "not apply; the row is not counted as satisfied")
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
@@ -599,6 +604,7 @@ def _receipt_key(
         "model_policy": dict(profile),
         "rules": RESULT_RULE,
         "answer_rule": ANSWER_RULE,
+        "follow_up_rule": follow_up.RULE,
         # These only choose the questions and the model, which the packages and the model policy already say.
         "limits": {key: value for key, value in asdict(settings).items()
                    if key not in {"first_pass_profile", "control_groups", "only_controls", "skip_controls",
@@ -756,11 +762,17 @@ def _shared_models(first: Mapping[str, Sequence[str]] | None,
     return sorted(set(first[key]) & set(second[key]))
 
 
-def _answered_by(proposal: Mapping[str, Any],
-                 attempts: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+def _answered_by(proposal: Mapping[str, Any], attempts: Sequence[Mapping[str, Any]],
+                 kept: Mapping[str, Mapping[str, int]] | None = None) -> dict[str, dict[str, Any]]:
+    """``kept`` names the turn that answered a question which a later turn did not decide."""
     models = _answer_models(attempts)
-    return {str(row["row_id"]): {item["obligation_id"]: models for item in row["obligations"]}
-            for row in proposal["results"]}
+
+    def answered(row_id: str, identity: str) -> dict[str, list[str]]:
+        turn = (kept or {}).get(row_id, {}).get(identity)
+        return models if turn is None else _answer_models([item for item in attempts if item.get("turn") == turn])
+
+    return {str(row["row_id"]): {item["obligation_id"]: answered(row["row_id"], item["obligation_id"])
+                                 for item in row["obligations"]} for row in proposal["results"]}
 
 
 def _merge_answered_by(outcomes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -1655,7 +1667,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "status": "reused", "proposal": proposal, "attempts": [],
                 "receipt": _candidate.relative_to(run_root).as_posix(),
                 "retrieval_requests": 0, "reuse_basis": cached["attempts"],
-                "answered_by": _answered_by(proposal, cached["attempts"]),
+                "answered_by": _answered_by(proposal, cached["attempts"], cached.get("answered_in_turn")),
                 "looked_up": cached.get("looked_up", [])}, cached["attempts"])
     staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
@@ -1665,12 +1677,19 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     for package in packages:
         for identity in reading_order(package):
             allowed.setdefault(identity, package["component"]["component_id"])
+        for entries in package.get(REACHED, {}).values():
+            for entry in entries:
+                if entry["readable"]:
+                    allowed.setdefault(entry["identity"], package["component"]["component_id"])
     queries = 0
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
     unread = UnreadSource()
     looked_up: list[dict[str, Any]] = []
-    # An answer that named readable source as missing: kept while that source is read, once per part.
+    # An answer that named readable source as missing: kept while that source is read.
     answered: Mapping[str, Any] | None = None
+    answered_in: dict[str, dict[str, int]] = {}  # The turn of each answer in it, by row and question.
+    follow_ups = 0
+    opened: dict[str, Any] = {}
     before_reading: list[Mapping[str, Any]] = []  # The staged flow's transcript with the assessment it held back.
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
@@ -1782,13 +1801,18 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             requests, answers, cut_only=cut_only, can_read_again=can_read_again,
             max_lines=settings.max_source_lines, open_source=resolver.source_text, read=read)
 
+    def _open(identity: str) -> Any:
+        if identity not in opened:
+            opened[identity] = resolver.source_text(identity)
+        return opened[identity]
+
     def _named_as_missing(final: Mapping[str, Any]) -> Missing:
         return Missing(missing_source(
             final, packages, current_view["evidence"].values(), transcript, allowed,
-            open_source=lambda identity: resolver.source_text(identity), max_lines=settings.max_source_lines,
+            open_source=_open, max_lines=settings.max_source_lines,
             most=min(max_requests, settings.max_queries - queries + refunded)),
             _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
-                                       open_source=lambda identity: resolver.source_text(identity))))
+                                       transcript=transcript, open_source=_open)))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -1807,8 +1831,38 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         terminal = "turn_limit"
         return True
 
+    def _with_earlier(final: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The final with the earlier answer to each question that the reading in between did not open again."""
+        nonlocal answered_in
+        now = {row["row_id"]: {item["obligation_id"]: turn for item in row["obligations"]} for row in final["results"]}
+        if answered is not None:
+            by_row = {package["row_id"]: package for package in packages}
+
+            def stands(row_id: str, item: Mapping[str, Any]) -> bool:
+                asked = _slice_package_obligations(by_row[row_id], [
+                    one for one in by_row[row_id]["proof_obligations"]
+                    if one["obligation_id"] == item["obligation_id"]])
+                accepted, = accept_obligations(asked, {"obligations": [_clean(item)]}, resolver)
+                return accepted["outcome"] == item["outcome"]
+
+            final, kept = follow_up.merged(
+                answered, final, stands=stands, refused=is_refused_answer,
+                max_items=settings.max_list_items, max_chars=settings.max_text_chars)
+            for row_id, identity in kept:
+                now[row_id][identity] = answered_in[row_id][identity]
+        answered_in = now
+        return final
+
     def _accept(final: Mapping[str, Any]) -> dict[str, Any]:
-        safe = _clean(final)
+        if staged and staged.disputed:
+            final = follow_up.with_disputes(final, staged.disputed, max_items=settings.max_list_items,
+                                            max_chars=settings.max_text_chars)
+        last_answer = max((item for items in answered_in.values() for item in items.values()), default=0)
+        kept = {row_id: turns for row_id, items in answered_in.items()
+                if (turns := {identity: made for identity, made in items.items() if made < last_answer})}
+        safe = _clean(with_not_found(final, packages, allowed, transcript, getattr(resolver, "definitions", None),
+                                     open_source=_open, max_items=settings.max_list_items,
+                                     max_chars=settings.max_text_chars))
         if unread:
             safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
                                    max_chars=settings.max_text_chars)
@@ -1822,12 +1876,13 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "review_flow": settings.review_flow.value, **trace,
             "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
             "retrieval_requests": queries, "looked_up": looked_up,
+            **({"answered_in_turn": kept} if kept else {}),
         }), key=key)
         return _ask_refused_again({
             "status": "succeeded", "proposal": safe, "attempts": attempts,
             "receipt": published.relative_to(run_root).as_posix(), "retrieval_requests": queries,
             "unread_sources": len(unread), "looked_up": looked_up,
-            "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}, [*prior_attempts, *attempts])
+            "answered_by": _answered_by(safe, [*prior_attempts, *attempts], kept)}, [*prior_attempts, *attempts])
 
     while turn + 1 < rounds:
         turn += 1
@@ -2278,13 +2333,16 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             break
         named: Missing | None = None
         if proposal["action"] == "final":
-            named = None if staged or answered is not None else _named_as_missing(proposal)
+            if not staged:
+                proposal = _with_earlier(proposal)
+            named = None if staged or follow_ups >= MAX_FOLLOW_UPS else _named_as_missing(proposal)
             if not named:
                 return _accept(proposal)
             answered = proposal
+            follow_ups += 1
             _one_more_turn(turn + 2)
         if staged:
-            staged.advance(_clean(proposal))
+            staged.advance(_clean(proposal), max_chars=settings.max_text_chars)
             product = staged.products[-1]
             if product["action"] == Stage.ASSESS and staged.held is None:
                 named = _named_as_missing(staged.assessed())
@@ -2505,6 +2563,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         admitted = {
             *(record["reference"]["source_identity"] for record in package.get("evidence_references", ())),
             *package.get("expansion_identities", ()),
+            *(entry["identity"] for identity in obligation["evidence_ids"]
+              for entry in package.get(REACHED, {}).get(identity, ()) if entry["readable"]),
         }
         resolved_citations = []
         first_pass_failures: list[tuple[str, str, str | None, bool]] = []
@@ -2557,7 +2617,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     bindings = []
                     reasons = []
                     for subject in primary:
-                        if linked := exact_link(package.get("call_context"), subject, resolved):
+                        if linked := (exact_link(package.get("call_context"), subject, resolved)
+                                      or reached_link(package, subject, resolved)):
                             bindings.append(linked)
                             continue
                         unsure = possible_links(package.get("call_context"), subject, resolved)
@@ -2629,7 +2690,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 context, {record.get("evidence_id"): record for record in package["evidence_references"]},
                 obligation["evidence_ids"], bound=[
                     str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
-                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"])
+                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"],
+                reached=[entry for identity in obligation["evidence_ids"]
+                         for entry in package.get(REACHED, {}).get(identity, ())])
             named = relied_on.only_possible(callers, str(item["rationale"]))
             if named and outcome == "not_satisfied":
                 value["limitations"].append(relied_on.limitation(named))
@@ -2637,6 +2700,11 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 value["gaps"].append(relied_on.gap(named))
             elif outcome != "not_satisfied" and (word := relied_on.of_callers(callers, str(item["rationale"]))):
                 value["gaps"].append(relied_on.unnamed_gap(word))
+            if called := relied_on.only_possibly_called(callers, str(item["rationale"])):
+                if outcome == "not_satisfied":
+                    value["limitations"].append(relied_on.called_limitation(called))
+                else:
+                    value["gaps"].append(relied_on.called_gap(called))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"
@@ -2681,11 +2749,13 @@ def _selected_for_review(packages: Sequence[Mapping[str, Any]], worker: Mapping[
                          share: float) -> tuple[list[Mapping[str, Any]], dict[str, set[str]]]:
     """What the reviewer answers too, and per row the supported obligations it does not.
 
-    Every verdict of the assessor is reviewed, also one whose citations fail later. An obligation without a
-    verdict is reviewed when the digest of its identity falls within the share, whatever the order or batch.
+    Every verdict of the assessor is reviewed, also one whose citations fail later, and every question that it once
+    failed before it read more. Another obligation without a verdict is reviewed when the digest of its identity
+    falls within the share, whatever the order or batch.
     """
     verdicts = {(row["row_id"], item["obligation_id"]) for row in worker["proposal"]["results"]
                 for item in row["obligations"] if item["outcome"] != "cannot_verify"}
+    verdicts |= set(follow_up.disputed_failures(worker["proposal"]))
     selected: list[Mapping[str, Any]] = []
     left_out: dict[str, set[str]] = {}
     for package in packages:
@@ -2858,7 +2928,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                   "first_pass": {key: value for key, value in first_pass.items() if key != "attempts"},
                   "attempts": [*first_pass["attempts"], *worker["attempts"]]}
     # A new request context with the original evidence and the source the assessor looked up, but no worker
-    # answer or transcript.
+    # answer or transcript. Only a failure that its own model later read otherwise comes with both readings.
     reviewer = empty
     left_out: Mapping[str, set[str]] = {}
     to_review: Sequence[Mapping[str, Any]] = []
@@ -2877,6 +2947,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                max_lines=settings.max_source_lines,
                                max_input_tokens=int(profile["max_input_tokens"]),
                                wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
+        items = follow_up.with_readings(items, answers)
         return with_gaps(investigate(
             repository_root=repository_root, run_root=run_root, batch=asked, packages=items,
             role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
@@ -2928,6 +2999,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             disposition = (
                 "independently_assessed"
                 if reviewed and not shared and status == review_status and status != "cannot_verify"
+                else NO_FAILURE_FOUND
+                if reviewed and not shared and no_failure_found(status, review_status)
                 else "dissent"
                 if reviewed and status != review_status and "cannot_verify" not in {status, review_status}
                 else "unresolved"
@@ -2949,7 +3022,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                       **({"second_verifier": again["outcome"],
                                           "second_verifier_rationale": again.get("rationale")}
                                          if (again := first.get(failure_check.NAME)) else {})})
-            if status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
+            if disposition == NO_FAILURE_FOUND:
+                status = NO_FAILURE_FOUND
+            elif status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
@@ -2967,7 +3042,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
         status = ("not_satisfied" if "not_satisfied" in states else states[0]
-                  if states and len(set(states)) == 1 else "cannot_verify")
+                  if len(set(states)) == 1 and states[0] != NO_FAILURE_FOUND else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
         has_verified_violation = (
             status == "not_satisfied"
@@ -2989,7 +3064,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if "cannot_verify" in states or not states:
                 gaps.append(CONTROL_UNRESOLVED)
             else:
-                gaps.append(f"{states.count(NOT_APPLICABLE)} {SOME_NOT_APPLICABLE}")
+                gaps.extend(f"{states.count(state)} {text}" for state, text in (
+                    (NOT_APPLICABLE, SOME_NOT_APPLICABLE), (NO_FAILURE_FOUND, SOME_WITHOUT_FAILURE)) if state in states)
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = _row_completion(row_worker, package["row_id"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
@@ -3025,6 +3101,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             "limitations": sorted(set([*package.get("limitations", ()),
                 *(text for item in assessed for text in item["limitations"]),
                 *(text for item in reviewed_obligations for text in item["limitations"]),
+                *(text for item in assessed for text in (item.get(failure_check.NAME) or {}).get("limitations", ())),
                 *([AGREED_ONLY] if has_verified_violation and untrusted_input_reach(
                     {"control_identity": package["control"]["id"],
                      "obligations": supported_items}) == REACH_NOT_SHOWN else [])])),
