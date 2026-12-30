@@ -33,7 +33,8 @@ from appsec_review.jobs.accepted_review import (
     DEGRADED_REVIEW_HANDOFF_SCHEMA,
     load_accepted_review,
 )
-from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST, VALIDATION_SNAPSHOT
+from appsec_review.jobs.artifacts import CLAIM_LEDGER, REVIEW_INDEX_MANIFEST, SCORES_AND_FINDINGS, VALIDATION_SNAPSHOT
+from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate
 from appsec_review.jobs.job_inference_security_review import (
     evidence_fulfillment as ef,
@@ -994,7 +995,7 @@ def test_cross_job_degraded_review_handoff_completes_all_five_downstream_jobs_wi
     runner = JobRunner(cfg, oom_guard=False)
     _seed_upstream_gather_and_index(runner, run_id, target_root, idx_info)
 
-    # Seal job_inference_security_review via _seal_degraded_attempt (simulating publish_handoff retry fault)
+    # A run of a release from before the review stopped on such a fault: a degraded review is accepted.
     isr_job = job_inference_security_review.build_job()
     isr_claim = runner.begin_attempt(isr_job, run_id=run_id)
     isr_ctx = runner._context(isr_job, isr_claim)
@@ -1013,18 +1014,34 @@ def test_cross_job_degraded_review_handoff_completes_all_five_downstream_jobs_wi
         first_fault=fault,
         second_fault=fault,
     )
+    marked = {"run_id": run_id, "degraded_after_retry_fault": True}
+
+    def write_degraded_review(ctx: Any, result: dict[str, Any]) -> None:
+        files = {
+            "artifact": ctx.write_json(SCORES_AND_FINDINGS, "degraded-inference-review-handoff.json", {
+                **marked, "schema": DEGRADED_REVIEW_HANDOFF_SCHEMA, "job_id": isr_job.job_id, "status": "DEGRADED",
+                "review_incomplete": True, "gaps": [dict(gap_rec)]}),
+            "claim_ledger": ctx.write_jsonl(CLAIM_LEDGER, "claim-ledger.jsonl", ()),
+            "projection": ctx.write_json(CLAIM_LEDGER, "projection.json", {
+                **marked, "claims": [], "relations": {}, "gaps": []}),
+            "coverage_matrix": ctx.write_json(CLAIM_LEDGER, "coverage-matrix.json", {
+                **marked, "rows": [], "summary": {}, "statement": "zero coverage certified"}),
+        }
+        result["outputs"] = {"publication.publish_handoff": {
+            "schema": DEGRADED_REVIEW_HANDOFF_SCHEMA, "job_id": isr_job.job_id, "status": "DEGRADED",
+            "degraded_after_retry_fault": True, "degraded_units": ["publication.publish_handoff"],
+            "review_incomplete": True, "item_count": 0, "gaps": ["publish_handoff failed twice"],
+            **{name: artifact_ref(run_root, path) for name, path in files.items()}}}
+
     degraded_isr = runner._seal_degraded_attempt(
-        isr_job,
+        replace(isr_job, output_validators=(write_degraded_review,)),
         isr_ctx,
         isr_claim,
-        {"schema": isr_job.schema_identity, "outputs": {}},
+        {},
         degraded_units=("publication.publish_handoff",),
         extra_gaps=(gap_rec,),
     )
     assert degraded_isr["status"]["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
-    pub_unit = degraded_isr["result"]["outputs"]["publication.publish_handoff"]
-    assert pub_unit["schema"] == DEGRADED_REVIEW_HANDOFF_SCHEMA
-    assert pub_unit["degraded_after_retry_fault"] is True
 
     # Run all 5 downstream jobs end-to-end and verify each finishes COMPLETED_WITH_GAPS with valid outputs!
     downstream_jobs = [

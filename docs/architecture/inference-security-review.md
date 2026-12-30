@@ -312,7 +312,7 @@ builds the first two; the document hunt package comes only from the separate
 `job_review_package_assembly` and is not yet consumed by this job:
 
 Both reviews wait for both lanes' packages. If accepting the scope, assessing the leads, planning the hunts or
-assembling either lane still fails after its one retry, the job fails with `PackageAssemblyError` instead of
+assembling either lane still fails after its one retry, the job stops on the fault instead of
 reviewing an empty lane: a restart is cheap at that point, a review without its hunts is not. A single
 malformed package fails its step too: we write the packages ourselves, so it is our own fault, not a gap.
 

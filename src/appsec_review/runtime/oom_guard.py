@@ -44,7 +44,6 @@ OOM_WORKER_PID_ENV = "APPSEC_REVIEW_OOM_WORKER_PID"
 OOM_WORKER_START_METHOD_ENV = "APPSEC_REVIEW_OOM_WORKER_START_METHOD"
 OOM_QUIESCE_MAX_SECONDS_ENV = "APPSEC_REVIEW_OOM_QUIESCE_MAX_SECONDS"
 OOM_QUIESCE_POLL_SECONDS_ENV = "APPSEC_REVIEW_OOM_QUIESCE_POLL_SECONDS"
-DEGRADED_REVIEW_HANDOFF_SCHEMA = "appsec-review/degraded-review-handoff/1"
 
 OOM_SCORE_ADJ_TARGET = 500
 DEFAULT_QUIESCE_MAX_WAIT_SECONDS = 12.0
@@ -72,7 +71,6 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "UnitOutputContractError",
     "JobStoppedByFaultError",
     "GraphLookupBuildError",
-    "PackageAssemblyError",
     "LeadCheckOutageError",
     "ReachabilityMissingError",
     "UnusableAnswersError",
@@ -1668,67 +1666,6 @@ def synthesize_degraded_job_artifacts(
             atomic_bytes(dest, raw_bytes)
         synthesized.append(artifact.name)
 
-    if job.job_id == "job_inference_security_review":
-        by_name = {art.name: art for art in job.produces}
-        scores_art = by_name.get("scores_and_findings")
-        ledger_art = by_name.get("claim_ledger")
-        if scores_art is not None:
-            degraded_handoff_path = out_root / scores_art.name / "degraded-inference-review-handoff.json"
-            if not degraded_handoff_path.is_file():
-                context.write_json(
-                    scores_art,
-                    "degraded-inference-review-handoff.json",
-                    {
-                        "schema": DEGRADED_REVIEW_HANDOFF_SCHEMA,
-                        "run_id": context.run_id,
-                        "job_id": job.job_id,
-                        "attempt_id": context.attempt_id,
-                        "status": "DEGRADED",
-                        "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
-                        "degraded_after_retry_fault": True,
-                        "review_incomplete": True,
-                        "gaps": [
-                            dict(g) if isinstance(g, Mapping) else {"reason": str(g)}
-                            for g in gap_records
-                        ],
-                    },
-                )
-        if ledger_art is not None:
-            ledger_jsonl = out_root / ledger_art.name / "claim-ledger.jsonl"
-            if not ledger_jsonl.is_file():
-                context.write_jsonl(ledger_art, "claim-ledger.jsonl", ())
-            proj_path = out_root / ledger_art.name / "projection.json"
-            if not proj_path.is_file():
-                context.write_json(
-                    ledger_art,
-                    "projection.json",
-                    {
-                        "schema": "appsec-review/claim-ledger-projection/1",
-                        "run_id": context.run_id,
-                        "degraded_after_retry_fault": True,
-                        "claims": [],
-                        "relations": {},
-                        "gaps": [],
-                    },
-                )
-            cov_path = out_root / ledger_art.name / "coverage-matrix.json"
-            if not cov_path.is_file():
-                context.write_json(
-                    ledger_art,
-                    "coverage-matrix.json",
-                    {
-                        "schema": "appsec-review/inference-review-coverage-matrix/1",
-                        "run_id": context.run_id,
-                        "degraded_after_retry_fault": True,
-                        "rows": [],
-                        "summary": {},
-                        "statement": (
-                            "upstream inference review degraded after retry fault; "
-                            "zero coverage certified"
-                        ),
-                    },
-                )
-
     # Carry forward verified upstream shards when synthesizing an index_manifest placeholder.
     carried_identities: list[IndexIdentity] = []
     upstream_manifest_refs: list[dict[str, str]] = []
@@ -1821,7 +1758,6 @@ def synthesize_degraded_job_artifacts(
 __all__ = [
     "DEFAULT_QUIESCE_MAX_WAIT_SECONDS",
     "DEFAULT_QUIESCE_POLL_INTERVAL_SECONDS",
-    "DEGRADED_REVIEW_HANDOFF_SCHEMA",
     "EFFECTIVE_MEMORY_MAX_BYTES_ENV",
     "FaultRecord",
     "GuardedExecutionOutcome",

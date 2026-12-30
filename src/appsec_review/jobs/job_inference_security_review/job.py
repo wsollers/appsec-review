@@ -625,20 +625,6 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     return ctx
 
 
-class PackageAssemblyError(RuntimeError):
-    """The reviews have no reliable packages to read, so the job ends before it pays for them."""
-
-
-def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
-    """Fail the job when this unit's retry fails too; a degraded receipt would let the reviews run on an empty lane."""
-    def fail(unit: UnitContext, *, reason: str = "", gap_record: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
-        del gap_record
-        raise PackageAssemblyError(f"{unit.unit_id} failed twice and the reviews need it: {reason}")
-
-    handler.salvage_degraded = fail  # type: ignore[attr-defined]
-    return handler
-
-
 def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None,
               lead_slots: Slots = model_slots, slots: Slots = model_slots) -> Job:
     """Build the job; ``infer`` and ``repository_root`` are injectable for acceptance tests.
@@ -2141,12 +2127,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     # Neither review starts paying before both lanes have their packages.
     assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
-        Unit("scope.accept_manifest", _required(accept)),
-        Unit("scope.assemble_scope", _required(assemble_scope), ("scope.accept_manifest",)),
-        Unit("triage.lead_severity", _required(triage_leads), ("scope.assemble_scope",)),
-        Unit("packages.plan_hunt_campaign", _required(plan_hunt_campaign), ("triage.lead_severity",)),
-        Unit("packages.assemble_lead_packages", _required(assemble(Lane.LEAD)), ("packages.plan_hunt_campaign",)),
-        Unit("packages.assemble_hunt_packages", _required(assemble(Lane.HUNT)), ("packages.plan_hunt_campaign",)),
+        Unit("scope.accept_manifest", accept),
+        Unit("scope.assemble_scope", assemble_scope, ("scope.accept_manifest",)),
+        Unit("triage.lead_severity", triage_leads, ("scope.assemble_scope",)),
+        Unit("packages.plan_hunt_campaign", plan_hunt_campaign, ("triage.lead_severity",)),
+        Unit("packages.assemble_lead_packages", assemble(Lane.LEAD), ("packages.plan_hunt_campaign",)),
+        Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
         Unit("lead_review.teams", review(Lane.LEAD), assembled),
         Unit("hunt_review.teams", review(Lane.HUNT), assembled),
         Unit("club_verification.verify_propositions", verify_club_propositions, ("scope.accept_manifest",)),

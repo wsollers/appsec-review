@@ -39,7 +39,6 @@ from appsec_review.review.scope import accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.runtime.job import JobContext
-from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
 from appsec_review.storage.shared import publication_scope
@@ -261,20 +260,6 @@ def _direct_reference_assembly(job_ctx: JobContext, settings: Any, pre_outputs: 
         )
         ref_manifest = real_publish_packages(assembly, ref_dir, run_root=job_ctx.run_root)
     return assembly, ref_manifest, reference
-
-
-@pytest.mark.parametrize("unit_id", [
-    "scope.accept_manifest", "scope.assemble_scope", "triage.lead_severity", "packages.plan_hunt_campaign",
-    "packages.assemble_lead_packages", "packages.assemble_hunt_packages",
-])
-def test_unit_the_reviews_need_fails_the_job_when_its_retry_fails_too(unit_id: str) -> None:
-    job = build_job(infer=ScriptedInfer({"ids": {}}), repository_root=ROOT)
-    unit = next(item for item in job.units if item.unit_id == unit_id)
-
-    with pytest.raises(job_mod.PackageAssemblyError, match=f"{unit_id}.*disk full") as raised:
-        unit.handler.salvage_degraded(SimpleNamespace(unit_id=unit_id), reason="disk full")
-
-    assert is_fail_closed_exception(raised.value)
 
 
 def test_neither_review_starts_before_both_lanes_have_their_packages() -> None:
