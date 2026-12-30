@@ -23,6 +23,9 @@ KNOWN_EXPLOITED_MINIMUM = "high"
 # Why an issue is unscored, next to the short causes of a failed conversation such as ``refused``.
 UNDECIDED, INVALID, NO_LINE = "undecided", "invalid_output", "no_source_line"
 NO_SECOND_OPINION, NO_CVSS = "second_opinion_missing", "no_usable_cvss"
+REFUSED_SECOND_OPINION = "second_opinion_refused"
+#: Every configured model refused. Any other failed conversation can go better the next time.
+REFUSALS = frozenset({"refused", REFUSED_SECOND_OPINION})
 #: Goes into a second conversation, so that it is a request of its own and not answered from the recorded first one.
 SECOND_COPY = {"copy": "B"}
 

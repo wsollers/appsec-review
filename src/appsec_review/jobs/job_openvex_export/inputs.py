@@ -29,7 +29,7 @@ from appsec_review.jobs.accepted_review import (
     load_accepted_review,
     project_score,
 )
-from appsec_review.jobs.artifacts import PRECOMPUTED_PRODUCTS
+from appsec_review.jobs.artifacts import PRECOMPUTED_PRODUCTS, SCORES_AND_FINDINGS
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
@@ -1224,10 +1224,13 @@ def verify_inputs(
                     "attachments": gate["attachments"], "bindings": gate["bindings"]}
         document["_decision_audit"] = classifier.decision_audit_summary(
             authoritative.decision_audit, document["inputs"]["job_handoff"]["sha256"])
-        # The gate names a missing or stale reference feed as a limitation, so the projection needs the same gaps.
-        document["reference_feed_gaps"] = classifier.reference_feed_gaps(
-            gap for _instance, attempt, _status in completed_instances(reader.root, PRECOMPUTED_PRODUCTS.job)
-            for gap in iter_instance_gaps(attempt))
+        # The gate names a missing or stale reference feed, and claims without a rating, as limitations, so the projection
+        # needs the same gaps.
+        for name, found_in, producer in (
+                ("reference_feed_gaps", classifier.reference_feed_gaps, PRECOMPUTED_PRODUCTS.job),
+                ("unscored_claim_gaps", classifier.unscored_claim_gaps, SCORES_AND_FINDINGS.job)):
+            document[name] = found_in(gap for _instance, attempt, _status in completed_instances(reader.root, producer)
+                                      for gap in iter_instance_gaps(attempt))
         expected = classifier.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, document, classifier.classify(document))
         _require(canonical_bytes(gate) == canonical_bytes(expected),
                  "accepted gate does not exactly equal its authoritative classifier projection", Reason.INPUT_STALE)

@@ -8,6 +8,7 @@ from appsec_review.jobs.accepted_review import VerifiedReview
 from appsec_review.jobs.job_final_publication_gate import attachments, classify, job
 from appsec_review.jobs.job_final_publication_gate.verify import verify_gate_snapshot
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.artifacts import GapStreamWriter, write_instance_status
 
 from .helpers import HASH, REVIEW_JOB, gate_fixture, put
 
@@ -35,6 +36,24 @@ def test_gate_verification_explicitly_opts_in_and_retains_every_certified_read(t
     assert result["binding_count"] == len(document["bindings"])
     assert "private" not in json.dumps(document) and "records" not in document["_decision_audit"]
     assert result["terminal_status"] == "SUCCEEDED"
+
+
+def test_gate_takes_over_what_the_review_says_about_claims_without_a_rating(tmp_path, monkeypatch):
+    f = gate_fixture(tmp_path)
+    text = "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3"
+    review = f.root / "jobs" / REVIEW_JOB / "other" / "attempt_0001"
+    review.mkdir(parents=True)
+    writer = GapStreamWriter(review / "gaps.jsonl", job_id=REVIEW_JOB)
+    for reason in (text, "claim scope: something else"):
+        writer.write(reason, unit_id="merge.claims")
+    writer.close()
+    write_instance_status(review, run_id=f.root.name, job_id=REVIEW_JOB, instance="other", attempt_id="attempt_0001",
+                          terminal_status="COMPLETED_WITH_GAPS", gap_count=2, duration_ms=1,
+                          started_at="2026-10-28T09:00:00Z", completed_at="2026-10-28T09:01:00Z")
+    (review.parent / "current").symlink_to("attempt_0001")
+    monkeypatch.setattr(job, "load_accepted_review", lambda *args, **kwargs: VerifiedReview(f.document, f.audit))
+    result = job.build_job().units[0].handler(f.unit("load.verify_review"))
+    assert json.loads((f.root / result["artifact"]["path"]).read_bytes())["unscored_claim_gaps"] == [text]
 
 
 @pytest.mark.parametrize("reason", [None, "disabled", "legacy_unrecorded", "capacity_exceeded", "input_unavailable"])

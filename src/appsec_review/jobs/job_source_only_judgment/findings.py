@@ -174,6 +174,7 @@ def _read_ledger(job: JobContext, drafts: dict[str, _Draft], gap: Callable[[str]
 
 def _read_club(job: JobContext, drafts: dict[str, _Draft], gap: Callable[[str], None]) -> None:
     states: dict[str, str] = {}
+    ids: dict[str, str] = {}             # the report's claim id of each proposition; the club's own can belong to a lane's claim
     texts: list[Mapping[str, Any]] = []
     for _name, value in _documents(job, INDEPENDENT_CLUB_VERIFICATION, gap):
         if not isinstance(value, Mapping):
@@ -181,14 +182,17 @@ def _read_club(job: JobContext, drafts: dict[str, _Draft], gap: Callable[[str], 
         for row in _rows(value.get("propositions")):
             if row.get("claim_id"):
                 states[str(row["claim_id"])] = str(row.get("state") or "proposed")
+                if row.get("proposition_id"):
+                    ids[str(row["proposition_id"])] = str(row["claim_id"])
                 texts.append({**row, "weakness_cwe": row.get("weakness_cwe") or row.get("cwe_id"),
                               "relations": row.get("resolved_relations")})
         for row in _rows(value.get("items")):
             claim = row.get("claim") if isinstance(row.get("claim"), Mapping) else row
             if claim.get("claim_id"):
-                texts.append({**claim, "relations": row.get("relations")})
+                proposition = row.get("proposition") if isinstance(row.get("proposition"), Mapping) else row
+                texts.append({**claim, "proposition_id": proposition.get("proposition_id"), "relations": row.get("relations")})
     for row in texts:
-        claim_id = str(row["claim_id"])
+        claim_id = ids.get(str(row.get("proposition_id") or ""), str(row["claim_id"]))
         if claim_id not in drafts and claim_id not in states:
             continue
         draft = drafts.setdefault(claim_id, _Draft())

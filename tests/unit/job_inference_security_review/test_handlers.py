@@ -26,6 +26,7 @@ from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Builder, Function, Gap, Root
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
+from appsec_review.review import scoring_total
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_first_check import (
@@ -478,11 +479,29 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     merged = json.loads((job_ctx.run_root / ended["artifact"]["path"]).read_text(encoding="utf-8"))
     assert merged["accounting"]["claim_scoring"]["waiting"] == 4        # what the published result repeats
 
-    # Claims of both lanes that no model rated: few in each lane, too many together
+    # No claim about a lead has a rating, although the hunt's have one: a gap if every model refused, else no result
+    def few(attempt: str, *causes: str) -> JobContext:
+        context = replace(job_ctx, attempt_root=job_ctx.attempt_root.with_name(attempt))
+        for lane, ratings in (("lead", [Rating(cause=cause) for cause in causes]), ("hunt", [Rating("high", "high")] * 3)):
+            writer = IssueGateWriter(context.attempt_root, lane)
+            for number, rating in enumerate(ratings):
+                writer.add(gate_record(f"{lane}-{number}", lane=lane, package_id=f"{lane}-package-0", rating=rating))
+        return context
+
+    unrated = _run_unit(job, few("attempt-u2", "refused", "second_opinion_refused"), "merge.claims", outputs)
+    assert unrated["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap for gap in unrated["gaps"] if gap.startswith("claim_scoring")] == [
+        "claim_scoring_unrated: none of the claims about leads (2) has a rating: refused: 1, second_opinion_refused: 1. "
+        "They are listed as not scored and were not vetted"]
+    with pytest.raises(UnusableAnswersError, match="none of the claims about leads \\(2\\) has a rating: "):
+        _run_unit(job, few("attempt-u3", "refused", "timeout"), "merge.claims", outputs)
+
+    # Claims of both lanes that no model rated: few in each lane and package, too many together
     for lane in ("lead", "hunt"):
         writer = IssueGateWriter(job_ctx.attempt_root, lane)
         for number in range(6):
-            writer.add(gate_record(f"{lane}-{number}", lane=lane, rating=Rating(cause="refused")))
+            writer.add(gate_record(f"{lane}-{number}", lane=lane, package_id=f"{lane}-package-{number % 2}",
+                                   rating=Rating(cause="refused")))
     with pytest.raises(UnusableAnswersError, match="scoring stopped: 12 of"):
         _run_unit(job, job_ctx, "merge.claims", outputs)
 
@@ -943,10 +962,15 @@ def test_an_admitted_lead_is_checked_first_and_stays_out_only_after_a_no(_index_
 
     job = build_job(infer=infer, repository_root=ROOT)
     job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings)
+    questions = run_root / scoring_total.FILE               # a count that nobody can read, which the log has to say
+    questions.parent.mkdir(parents=True, exist_ok=True)
+    questions.write_bytes(b"not a database" * 100)
     outputs: dict[str, dict] = {}
     for uid in EARLY_UNITS[:5]:
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
 
+    logged = map(json.loads, (job_ctx.attempt_root / "events.jsonl").read_text().splitlines())
+    assert [event["file"] for event in logged if event["event"] == scoring_total.FAILED_EVENT] == [questions.as_posix()]
     packages = outputs["packages.assemble_lead_packages"]
     admission = {entry["lead_id"]: entry for entry in _read(job_ctx.run_root, packages["artifact"])["admission"]}
     assert (admission[ids["codeql_high"]]["status"], admission[ids["codeql_high"]]["reasons"]) == (
@@ -970,6 +994,8 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
 
     # The call budget ended before every claim of the club had a score
     unscored = "club_claim_scoring_unfinished: 0 failed and 2 waiting of 5: the review's call budget is used up (2)"
+    unrated = "club_claim_scoring_unrated: none of the claims of the club (3) has a rating: refused: 3"
+    lane_unrated = "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3"
     written = {}
     for name, document in (("preverified", {}), ("report", {"propositions": []})):
         path = job_ctx.output_dir(INDEPENDENT_CLUB_VERIFICATION) / f"{name}.json"
@@ -980,18 +1006,21 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
     monkeypatch.setattr(
         independent_club_bridge, "finalize_independent_club_verification",
         lambda **_options: independent_club_bridge.IndependentClubVerificationResult(
-            report_ref=written["report"], counts={}, gaps=(unscored, "independent_club_verifier:prop-1:REFUSED")))
+            report_ref=written["report"], counts={}, gaps=(unscored, unrated, "independent_club_verifier:prop-1:REFUSED")))
 
     outputs: dict[str, dict] = {
         **_early_units_template.outputs,
         "club_verification.verify_propositions": {"enabled": True, "preverified": written["preverified"]}}
+    merged = outputs["merge.claims"]
+    outputs["merge.claims"] = {**merged, "gaps": [*merged["gaps"], lane_unrated, "claim scope: something else"]}
     for uid in LATE_UNITS:
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
 
     handoff_out = outputs["publication.publish_handoff"]
     assert handoff_out["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert [gap for gap in handoff_out["gaps"] if "club" in gap] == [
-        "independent_review_club: blind verification or upstream club reported coverage gaps", unscored]
+        "independent_review_club: blind verification or upstream club reported coverage gaps", unscored, unrated]
+    assert [gap for gap in handoff_out["gaps"] if gap.startswith("claim")] == [lane_unrated]
     handoff_doc = _read(job_ctx.run_root, handoff_out["artifact"])
     assert handoff_doc["schema"] == "appsec-review/inference-review-handoff/3"
 
