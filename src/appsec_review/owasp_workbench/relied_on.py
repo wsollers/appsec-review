@@ -432,7 +432,8 @@ def _places(text: str, own: str, known: Iterable[str]) -> set[Place]:
             continue
         waiting = []
         for part in re.findall(_LINES, token["lines"]):
-            first, *last = (int(number) for number in re.findall(r"\d+", part))
+            # int() refuses thousands of digits; no file has a line number of more than twelve.
+            first, *last = (int(number[:12]) for number in re.findall(r"\d+", part))
             waiting.append((first, last[0] if last else first))
             found.add((path, waiting[-1]))
     return found

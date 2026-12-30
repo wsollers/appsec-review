@@ -165,6 +165,13 @@ def test_a_debug_macro_is_off_only_where_the_records_settle_it(tmp_path, host):
     assert off([build(tmp_path / "d", host, {"app/main.cpp": text})], "app/main.cpp", text) == ()
 
 
+@pytest.mark.parametrize("number", ["08", "0x'", "9" * 5000], ids=["octal", "no-digits", "endless"])
+def test_a_number_that_is_none_settles_nothing_and_is_no_error(tmp_path, number):
+    text = f"#if LEVEL >= {number}\nint a();\n#endif\n#ifdef TOOL_BUILD\nint tool();\n#endif\n"
+    recorded = build(tmp_path, LINUX, {"app/main.cpp": text}, options="-DLEVEL=3")
+    assert off([recorded], "app/main.cpp", text) == ((5, 5),)
+
+
 @pytest.mark.parametrize("extraction", [
     None, {"status": "partial", "logs_read": 1}, {**COMPLETE, "stopped_early": 1}, {**COMPLETE, "logs_read": 2},
     {**COMPLETE, "failures_without_source_file": 1}, {**COMPLETE, "not_checked_reasons": ["x"]}])
