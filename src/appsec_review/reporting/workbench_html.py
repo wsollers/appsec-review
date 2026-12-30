@@ -40,7 +40,7 @@ from .executive_candidates import (
     _SHIP_BLOCK_RANK,
     _classify_poc,
 )
-from appsec_review.review.secret_redaction import redact_code_secrets
+from appsec_review.review.secret_redaction import redact_source_for_people
 from .executive_posture import build_attack_chain_cards, build_executive_posture
 from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
 from .model import Box, Para, RadarAxis, RadarChart, RadarLegendRow, RadarSeries
@@ -377,11 +377,11 @@ def _redact_exact_patch(patch: Mapping[str, Any]) -> dict[str, Any]:
             old_txt = str(ed.get("old") or "")
             new_txt = str(ed.get("new") or "")
             old_red = "\n".join(
-                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_code_secrets(ln))
+                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_source_for_people(ln))
                 for ln in old_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             )
             new_red = "\n".join(
-                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_code_secrets(ln))
+                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_source_for_people(ln))
                 for ln in new_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             )
             edits_out.append({**dict(ed), "old": old_red, "new": new_red})

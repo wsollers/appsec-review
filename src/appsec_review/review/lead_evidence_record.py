@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 from appsec_review.review.lead_families import Lead
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_request
 
 RECORD_CHARS = 6_000                # of one record as JSON
 TEXT_CHARS = 1_500
@@ -33,7 +33,7 @@ _RANGE = re.compile(r"version|range|fixed", re.IGNORECASE)
 
 def _bounded(value: Any, depth: int = 0) -> Any:
     if isinstance(value, str):
-        return redact_message(value, bound=TEXT_CHARS)
+        return redact_message_for_request(value, bound=TEXT_CHARS)
     if isinstance(value, Mapping):
         if depth >= MAX_DEPTH:
             return None

@@ -64,6 +64,7 @@ from appsec_review.runtime.artifacts import Artifact
 from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime.job import claimed_upstream_handoffs
 from appsec_review.storage import atomic_bytes, atomic_json
 
 from .contracts import FINAL_REPORT_SCHEMA_SHA256
@@ -760,7 +761,7 @@ def build_job(*, repository_root: Path | None = None,
     def load(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
         accepted, gate = load_accepted_gate(
-            run_root, _schemas(unit), expected_handoff_sha256=unit.job.upstream_handoffs.get(GATE_JOB))
+            run_root, _schemas(unit), expected_handoff_sha256=claimed_upstream_handoffs(unit.job).get(GATE_JOB))
         published = accepted.handoff["outputs"]["acceptance.publish_handoff"]
         reference = published["artifact"]
         counts = gate["package_counts"]

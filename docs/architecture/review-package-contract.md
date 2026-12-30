@@ -440,11 +440,18 @@ The three view bounds live next to the package bounds:
    **Secret-lead view redaction (`secret-redaction/1`, `review/secret_redaction.py`).** Secret scanners run
    with `--redact` and the intake keeps no match, secret or entropy field: a `secret` lead carries only scanner,
    rule id, location, `location_exact` and the stable observation id, and its scanner message is passed through
-   `redact_message`. The one remaining path is the source text of the model-facing view: for a `secret` lead the
+   `redact_message_for_request`. The one remaining path is the source text of the model-facing view: for a `secret` lead the
    flagged line(s) are shown with every quoted literal, unquoted value after `=` or `:`, and long mixed token
    replaced by `<redacted:n chars>`, indentation, names and call structure kept (a multi-line span is replaced line
    by line), so the model can reason about where the credential is used but never sees it. Residual: the typed
    retrieval tools (`read_excerpt`, locators) read the file themselves and are not redacted by this rule.
+   Narrative text has one entry point per reader over the same core: `redact_prose_for_request` (and
+   `redact_message_for_request`) for text that can reach a model request, whose output stays byte-identical because a
+   paid answer is found again by its request, and `redact_prose_for_people` (with `redact_message_for_people`,
+   `redact_code_for_people`, `redact_source_for_people` for target source and patches and, for log records,
+   `redact_assignments_for_people`) for logs, reports, dossiers and exported results. The second also hides a short or
+   plain password after its name (`password=x`) and keeps code that only names one (`password = get_password()`).
+   T-180 brings the same rule to requests.
    Outside a flagged line, in messages, reports and agent text, a source path or a code symbol is not a credential
    just because it is long and holds digits. A path with a known file suffix keeps its readable segments (either
    separator, with or without a line number), and only a segment that reads as random characters or matches a known

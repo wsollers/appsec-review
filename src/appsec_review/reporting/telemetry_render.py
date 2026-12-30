@@ -26,7 +26,7 @@ import uuid
 from appsec_review.config.telemetry_report import TelemetryReportSettings
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.storage import atomic_bytes, canonical_json, platform_file_sha256
 from .dossier_render import TOOL_ID, template_identity
 from .latex import render_latex
@@ -103,7 +103,7 @@ def _render_pdf(run_dir: Path, staging: Path, tex: bytes, epoch: int, settings: 
         return data, [], execution
     except (OSError, RuntimeError, ValueError) as exc:
         # Image absent or pin mismatch: an end-of-run report records the gap instead of failing the run.
-        detail = redact_message(f"{type(exc).__name__}: {exc}", bound=240) or type(exc).__name__
+        detail = redact_message_for_people(f"{type(exc).__name__}: {exc}", bound=240) or type(exc).__name__
         return None, ["telemetry_report_renderer_unavailable"], {"error": detail}
     finally:
         # Only these two freshly created staging directories are disposable.

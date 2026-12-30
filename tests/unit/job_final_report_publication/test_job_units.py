@@ -31,19 +31,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.ledger import LedgerWriter, merge_shards, project
 from appsec_review.review.models import GapClass, IntegrityError, make_gap
 from appsec_review.runtime import JobContext, UnitContext
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from appsec_review.runtime.artifacts import iter_instance_gaps, unit_step_dir
-
-
-class _PinnedJobContext(JobContext):
-    def __init__(self, *args: Any, upstream_handoffs: Mapping[str, str] | None = None, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        object.__setattr__(self, "_pinned_upstream_handoffs", dict(upstream_handoffs or {}))
-
-    @property
-    def upstream_handoffs(self) -> Mapping[str, str]:
-        return getattr(self, "_pinned_upstream_handoffs", {})
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from tests.dossier_fixture import settings as dossier_settings
 from tests.unit.review_decision_audit_wiring.helpers import events, put, verified_document
@@ -189,9 +177,10 @@ def _setup_run(
     config = JobConfig(JOB_ID, "final_report_publication", 1, None, settings, {})
     ev = events()
     (root / ATTEMPT).mkdir(parents=True, exist_ok=True)
-    job_ctx = _PinnedJobContext(
+    atomic_json(root / ATTEMPT / "claim.json", {"upstream_handoffs": {GATE_JOB: accepted.sha256}})
+    job_ctx = JobContext(
         root.name, "attempt_0001", "unit-fixture", ROOT, root, root / ATTEMPT, root / "metadata", {}, config, ev,
-        produces=report_job.PRODUCES, consumes=report_job.CONSUMES, upstream_handoffs={GATE_JOB: accepted.sha256},
+        produces=report_job.PRODUCES, consumes=report_job.CONSUMES,
     )
 
     def unit(unit_id: str, outputs: dict[str, Any] | None = None) -> UnitContext:

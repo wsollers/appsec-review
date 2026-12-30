@@ -46,8 +46,9 @@ def gate_case(tmp_path, request):
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    atomic_json(attempt / "claim.json", {"upstream_handoffs": {REVIEW_JOB: case.accepted_review.sha256}})
     context = SimpleNamespace(
-        run_root=case.root, repository_root=ROOT, config=case.config.job(GATE),
+        run_root=case.root, attempt_root=attempt, repository_root=ROOT, config=case.config.job(GATE),
         events=EventLog(attempt / "events.jsonl"), upstream_handoffs={REVIEW_JOB: case.accepted_review.sha256},
         resolved_config_sha256=None, output_dir=_out_dir, iter_upstream_gaps=lambda _job_id: iter(()))
     outputs = {}

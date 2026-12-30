@@ -27,7 +27,7 @@ import uuid
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.storage import atomic_bytes, canonical_json, platform_file_sha256
 from .digest import bullets, field, table
@@ -612,7 +612,7 @@ def _render_pdf(run: Path, out: Path, tex: bytes, epoch: int, template: Path, ro
     except (OSError, RuntimeError, ValueError, SignatureVerificationError) as exc:
         # Image absent, pin mismatch, no container runtime or no signing policy on this host: the scorecard
         # records the gap; the scoring stands.
-        detail = redact_message(f"{type(exc).__name__}: {exc}", bound=240) or type(exc).__name__
+        detail = redact_message_for_people(f"{type(exc).__name__}: {exc}", bound=240) or type(exc).__name__
         return None, ["smoke_scorecard_renderer_unavailable"], {"error": detail}, extras
     finally:
         shutil.rmtree(staging, ignore_errors=True)

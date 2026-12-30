@@ -1,6 +1,7 @@
 """One failed lookup, request or batch leaves named gaps; it does not end the assessment."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -84,7 +85,6 @@ def test_changed_evidence_is_never_asked_again(case, monkeypatch):  # noqa: F811
 
 
 def one_question_per_part(case):  # noqa: F811
-    from dataclasses import replace
     return case[0], case[1], replace(case[2], max_obligations_per_part=1)
 
 
@@ -116,6 +116,32 @@ def test_a_failing_part_leaves_its_siblings_answered_and_names_its_reason(case, 
     assert result["terminal_state"] == "failed"
     [logged] = events(tmp_path, "OWASP_PART_FAILED")
     assert logged["details"]["error_class"] == "EvidenceLookupError"
+
+
+@pytest.mark.parametrize("during_call", [False, True], ids=["after-the-call", "during-the-call"])
+def test_a_part_that_fails_after_a_paid_call_keeps_the_call_in_its_result(
+        case, tmp_path, monkeypatch, during_call):  # noqa: F811
+    name = "_strip_unsupported_obligations" if during_call else "_answered_by"
+    real, failures = getattr(assessment, name), [LookupError("no such row")]
+
+    def failing_once(*arguments):
+        if failures:
+            raise failures.pop()
+        return real(*arguments)
+
+    def infer(request, **_):
+        return replace(answer(request, served=request.model), input_tokens=1000, output_tokens=70)
+
+    monkeypatch.setattr(assessment, name, failing_once)
+    result = run(one_question_per_part(case), tmp_path, infer, independent=False)
+    [failed] = [part for part in result["worker"]["parts"] if part["status"] == "part_failed"]
+    assert (failed["input_tokens"], failed["output_tokens"]) == (1000, 70)
+    metrics = result["metrics"]
+    assert (metrics["input_tokens"], metrics["output_tokens"], metrics["model_calls"]) == (4000, 280, 4)
+    # The outcome of the call itself is kept; a call that never got one says that its part failed.
+    assert sorted(attempt["outcome"] for attempt in metrics["attempts"]) == [
+        "part_failed" if during_call else "succeeded", *["succeeded"] * 3]
+    assert result["terminal_state"] == "failed"
 
 
 @pytest.mark.parametrize("error", [

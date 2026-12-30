@@ -87,7 +87,7 @@ from appsec_review.reporting.executive_latex import template_identity
 from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERER, with_attached_records
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.risk_exceptions import ExceptionView, pruned, shown_gate
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.configuration import configuration_snapshot
@@ -1038,7 +1038,7 @@ def _render_detailed_pdf(
                 "detailed_finding_report_pdf_renderer_unavailable: "
                 + type(exc).__name__
                 + ": "
-                + (redact_message(str(exc), bound=240) or "No diagnostic supplied.").replace("<redacted:", "[redacted:")
+                + (redact_message_for_people(str(exc), bound=240) or "No diagnostic supplied.").replace("<redacted:", "[redacted:")
             )
         finally:
             shutil.rmtree(inputs, ignore_errors=True)

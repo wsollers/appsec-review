@@ -25,6 +25,16 @@ is the password that a well-known command takes as an option (:mod:`.command_sec
 A caller that shows source to a model without a scanner lead beside it can ask for ``named_credentials``: a literal
 written beside a credential name (:mod:`.named_credentials`) is then hidden however short or plain it is, and a code
 symbol of several words stays readable even when it mixes digits and letter cases.
+
+Narrative text has two readers and one entry point for each, over the same core:
+
+* :func:`redact_prose_for_request` and :func:`redact_message_for_request` write text that can reach a model request. A
+  paid answer is found again by the exact bytes of its request, so their output must not change while a run can resume.
+* :func:`redact_prose_for_people`, :func:`redact_message_for_people` and :func:`redact_code_for_people` write logs,
+  reports, dossiers and exported results. They also hide a short or plain password after its name (``password=x``) and
+  keep code that only names one (``password = get_password()``).
+
+They differ in one rule, :class:`_ProseRules`: which unquoted value after a credential name stays readable.
 """
 from __future__ import annotations
 
@@ -69,9 +79,32 @@ _NON_SECRET_LHS_SUFFIX = re.compile(
     r"regex|pattern|format|prefix|suffix|scope|scopes|issuer|audience|error|msg|message|"
     r"validator|handler|provider|service|store|cache|bucket|table_name))$"
 )
-_SECRET_NAME_ASSIGNED = re.compile(
-    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?auth(?:[_.-][A-Za-z0-9_.-]+)?)\s*(?P<op>=|:|=>|:=)\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
+_NAME_BEFORE_ASSIGNED = (
+    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?auth(?:[_.-][A-Za-z0-9_.-]+)?)\s*"""
 )
+_ASSIGNED_VALUE = (
+    r"""\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
+)
+_SECRET_NAME_ASSIGNED = re.compile(_NAME_BEFORE_ASSIGNED + r"(?P<op>=|:|=>|:=)" + _ASSIGNED_VALUE)
+# Also reads ``:=`` and ``==`` as one sign, and no scope (``secret::name``) as an assignment.
+_SHOWN_SECRET_ASSIGNED = re.compile(_NAME_BEFORE_ASSIGNED + r"(?P<op>:=|=>|===?|=|:(?!:))" + _ASSIGNED_VALUE)
+_CREDENTIAL_NAME = re.compile(r"(?i)secret|passw|pwd|passphrase|token|key|credential|auth|bearer|cookie")
+# Names whose value a person can choose. A plain word after ``token`` or ``auth`` is a state or a symbol.
+_CHOSEN_SECRET_NAME = re.compile(r"(?i)secret|passw|pwd|passphrase|credential|key")
+_PASSWORD_NAME = re.compile(r"(?i)passw|pwd|passphrase")
+# Names of errors and of counts of model tokens, such as ``ModelTokenCapExceeded`` or ``max_output_tokens``.
+_DIAGNOSTIC_NAME = re.compile(
+    r"(?:Error|Exception|Exceeded|Failure|Timeout|Gap|Rejected|Blocked|Aborted)$"
+    r"|(?i:(?:^|[_.-])tokens$|(?:^|[_.-])tokens?_(?:cap|limit|budget|count|usage|ceiling|quota)(?:$|_))"
+)
+_NOT_A_VALUE = re.compile(r"&[A-Za-z_][A-Za-z0-9_]*|\$(?:[A-Za-z_][A-Za-z0-9_]*)?|%[A-Za-z_][A-Za-z0-9_]*%?|\*+|[xX]{3,}|=+|//.*")
+_SHOWN_NUMBER = re.compile(r"[+-]?(?:0[xX][0-9A-Fa-f]{1,16}|[0-9]+(?:\.[0-9]+)?)")
+_MEMBER_CHAIN = re.compile(r"[&*]*[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|->|::)[A-Za-z_][A-Za-z0-9_]*)+")
+_SENTENCE_WORD = re.compile(r"[A-Za-z][a-z]*(?:-[a-z]+)?")
+_TYPE_NAMES = frozenset({
+    "any", "bool", "boolean", "byte", "bytes", "char", "int", "integer", "long", "number", "object", "optional", "str",
+    "string", "text", "varchar", "void",
+})
 _CODE_SECRET_ASSIGNED = re.compile(
     r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])["']?(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|bearer|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|hmac[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?(?:auth[_-]?key|auth[_-]?token|auth[_-]?secret))["']?\s*(?P<op>=|:|=>|:=)\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
 )
@@ -120,6 +153,7 @@ _PATH_SEPARATORS = re.compile(r"([/\\]+)")
 _PATH_OPTION = re.compile(r"(?P<key>-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,63})=(?P<path>[^=]+)")
 _PATH_SEGMENT = re.compile(r"@?[A-Za-z0-9._~-]+(?:\+\+[A-Za-z0-9._-]*)?")
 _LINE_SUFFIX = re.compile(r"(?::[0-9]+){0,2}(?:-[0-9]+(?::[0-9]+)?)?$")
+_LINES = re.compile(r"L?[0-9]+(?::[0-9]+)?(?:-L?[0-9]+(?::[0-9]+)?)?")
 _NUMBERED_STANDARD = re.compile(r"(?i)(?:rfc|cwe|cve|iso|iec|fips)[-_]?[0-9]+(?:[-_][0-9]+)?")
 _CANONICAL_ID_TOKEN = re.compile(
     r"^(?:(?:gap|claim|finding|finding_package|finding_lead|hunt|dossier|score|evrel|adjudication|decision|"
@@ -1006,7 +1040,138 @@ def redact_code_secrets(
     )[0]
 
 
-def _redact_prose_segment(segment: str, around: _Around) -> str:
+def _request_keeps_value(match: re.Match[str], core: str) -> bool:
+    text, op, start = match.string, match.group("op"), match.start("uval")
+    if _is_unquoted_code_expression(text, start, start + len(core), core):
+        if len(core) < 16 or _is_safe_code_identifier(core):
+            return True
+    if op == ":" and (core.lower() in _PROSE_COLON_STOPWORDS or _is_plain_source_path(core)):
+        return True
+    if op == ":" and core.isalpha() and core == core.lower() and len(core) < 12 and not _PROSE_SECRET_INNER.search(core):
+        return match.group("head").split(":", 1)[0].strip().lower() in {"token", "cookie", "auth"}
+    return False
+
+
+def _is_reference(match: re.Match[str], core: str) -> bool:
+    """Whether the value is a call, a member, a template, a type or a mask, so it shows no literal."""
+    after = match.string[match.end():match.end() + 2]
+    return (
+        after.startswith(("(", "["))
+        or (core.endswith("-") and after.startswith(">"))
+        or (core.endswith("$") and after.startswith("{"))
+        or _NOT_A_VALUE.fullmatch(core) is not None
+        or (_MEMBER_CHAIN.fullmatch(core) is not None and _is_safe_code_identifier(core.lstrip("&*")))
+        or core.lower() in _TYPE_NAMES
+    )
+
+
+def _is_line_reference(match: re.Match[str], core: str) -> bool:
+    """Whether the value is the line or line range written directly after a file name, as in ``auth.c:120-134``."""
+    lhs = match.group("lhs")
+    if match.group("head") != lhs + ":" or _LINES.fullmatch(core) is None:
+        return False
+    suffix = split_known_suffix(lhs)[1]
+    return bool(suffix) and _CREDENTIAL_NAME.search(suffix) is None  # ``secret.key:`` is a setting
+
+
+def _person_keeps_value(match: re.Match[str], core: str) -> bool:
+    lhs, op = match.group("lhs"), match.group("op")
+    if _is_line_reference(match, core):
+        return True
+    if _DIAGNOSTIC_NAME.search(lhs):
+        return _request_keeps_value(match, core)
+    if _is_reference(match, core):
+        return True
+    if _SHOWN_NUMBER.fullmatch(core):
+        return len(core) < 4 or _PASSWORD_NAME.search(lhs) is None
+    if op == ":" and _is_plain_source_path(core):
+        return True
+    if op.startswith("==") or not _CHOSEN_SECRET_NAME.search(lhs):
+        return _is_safe_code_identifier(core)
+    return (
+        op == ":"
+        and len(core) <= 16
+        and _SENTENCE_WORD.fullmatch(core) is not None
+        and not _PROSE_SECRET_INNER.search(core)
+    )
+
+
+def _hide_literals_in_code(line: str) -> str:
+    """Code for a person: also hide a short literal after a credential name; a plain identifier stays readable."""
+
+    def assigned(match: re.Match[str]) -> str:
+        if _NON_SECRET_LHS_SUFFIX.search(match.group("lhs")):
+            return match.group(0)
+        if match.group("q") is not None:
+            value = match.group("qval")
+            if (
+                _already(value)
+                or _is_non_secret_protocol_or_alg(value)
+                or value.lower() in _TYPE_NAMES
+                or _TEMPLATE_VALUE.fullmatch(value)
+                or _is_plain_source_path(value)
+                or _is_quoted_lookup_or_key_context(line, match.start("q"), match.end(), value)
+            ):
+                return match.group(0)
+            return f"{match.group('head')}{match.group('q')}{placeholder(len(value))}{match.group('q')}"
+        core = match.group("uval").rstrip(".,;:")
+        if (
+            not core
+            or _already(core)
+            or _is_non_secret_protocol_or_alg(core)
+            or _is_reference(match, core)
+            or _is_line_reference(match, core)
+            or _is_plain_source_path(core)
+            or _SHOWN_NUMBER.fullmatch(core)
+        ):
+            return match.group(0)
+        value = core.lstrip("&*!~+-")
+        mixed = any(char.isdigit() for char in value) and any(char.isalpha() for char in value)
+        if re.search(r"[!@#?^~]", value) or (len(value) >= 8 and mixed and not _is_safe_code_identifier(value)):
+            return f"{match.group('head')}{placeholder(len(core))}{match.group('uval')[len(core):]}"
+        return match.group(0)
+
+    return _SHOWN_SECRET_ASSIGNED.sub(assigned, line)
+
+
+@dataclass(frozen=True)
+class _ProseRules:
+    """Where text for a model request and text for a person differ; everything else in the core is shared."""
+
+    assigned: re.Pattern[str]
+    keeps_value: Callable[[re.Match[str], str], bool]
+    inline_code: Callable[[str], str] | None = None
+
+
+_REQUEST_RULES = _ProseRules(_SECRET_NAME_ASSIGNED, _request_keeps_value)
+_PEOPLE_RULES = _ProseRules(_SHOWN_SECRET_ASSIGNED, _person_keeps_value, _hide_literals_in_code)
+
+
+def _redact_assigned(text: str, rules: _ProseRules) -> str:
+    def assigned(match: re.Match[str]) -> str:
+        head = match.group("head")
+        if _NON_SECRET_LHS_SUFFIX.search(match.group("lhs")):
+            return match.group(0)
+        if match.group("q") is not None:
+            q = match.group("q")
+            qval = match.group("qval")
+            if _already(qval) or _is_non_secret_protocol_or_alg(qval):
+                return match.group(0)
+            if _is_quoted_lookup_or_key_context(text, match.start("q"), match.end(), qval):
+                return match.group(0)
+            if match.group("op") == ":" and _is_plain_source_path(qval):
+                return match.group(0)
+            return f"{head}{q}{placeholder(len(qval))}{q}"
+        uval = match.group("uval")
+        core = uval.rstrip(".,;:")
+        if not core or _already(core) or _is_non_secret_protocol_or_alg(core) or rules.keeps_value(match, core):
+            return match.group(0)
+        return f"{head}{placeholder(len(core))}{uval[len(core):]}"
+
+    return rules.assigned.sub(assigned, text)
+
+
+def _redact_prose_segment(segment: str, around: _Around, rules: _ProseRules) -> str:
     if not segment:
         return segment
     out = _redact_url_logins(segment)
@@ -1050,39 +1215,7 @@ def _redact_prose_segment(segment: str, around: _Around) -> str:
 
     out = _PROSE_BEARER.sub(prose_bearer, out)
 
-    def prose_secret_assign(match: re.Match[str]) -> str:
-        head = match.group("head")
-        lhs = match.group("lhs")
-        op = match.group("op")
-        if _NON_SECRET_LHS_SUFFIX.search(lhs):
-            return match.group(0)
-        if match.group("q") is not None:
-            q = match.group("q")
-            qval = match.group("qval")
-            if _already(qval) or _is_non_secret_protocol_or_alg(qval):
-                return match.group(0)
-            if _is_quoted_lookup_or_key_context(out, match.start("q"), match.end(), qval):
-                return match.group(0)
-            if op == ":" and _is_plain_source_path(qval):
-                return match.group(0)
-            return f"{head}{q}{placeholder(len(qval))}{q}"
-        uval = match.group("uval")
-        core = uval.rstrip(".,;:")
-        trailing = uval[len(core):]
-        if not core or _already(core) or _is_non_secret_protocol_or_alg(core):
-            return match.group(0)
-        if _is_unquoted_code_expression(out, match.start("uval"), match.end("uval") - len(trailing), core):
-            if len(core) < 16 or _is_safe_code_identifier(core):
-                return match.group(0)
-        if op == ":" and (core.lower() in _PROSE_COLON_STOPWORDS or _is_plain_source_path(core)):
-            return match.group(0)
-        if op == ":" and core.isalpha() and core == core.lower() and len(core) < 12 and not _PROSE_SECRET_INNER.search(core):
-            lhs_clean = head.split(":", 1)[0].strip().lower()
-            if lhs_clean in {"token", "cookie", "auth"}:
-                return match.group(0)
-        return f"{head}{placeholder(len(core))}{trailing}"
-
-    out = _SECRET_NAME_ASSIGNED.sub(prose_secret_assign, out)
+    out = _redact_assigned(out, rules)
 
     def prose_quoted(match: re.Match[str]) -> str:
         if match.group("dq") is not None:
@@ -1146,8 +1279,7 @@ def _redact_prose_segment(segment: str, around: _Around) -> str:
     return _hide_tokens(out, prose_bare_token, around)
 
 
-def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
-    """Redact credential literals in narrative prose without corrupting apostrophes, char literals, or IDs."""
+def _redact_prose(text: str, *, secret_context: bool, rules: _ProseRules) -> str:
     if not text:
         return text
     raw_lines = _redact_command_options(text).splitlines(keepends=True)
@@ -1173,7 +1305,7 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
         above = _previous(raw_lines, index)
         for match in _INLINE_BACKTICK.finditer(body):
             parts.append(_redact_prose_segment(
-                body[cursor:match.start()], _around(above, body, cursor, match.start())
+                body[cursor:match.start()], _around(above, body, cursor, match.start()), rules
             ))
             code = match.group("code")
             around = _around(above, body, match.start("code"), match.end("code"))
@@ -1182,11 +1314,46 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
                 code = f"{code_indent}{_redact_single_code_line(code_body, secrets=(), around=around)}{code_suffix}"
             else:
                 code = redact_code_secrets(code)
+            if rules.inline_code is not None:
+                code = rules.inline_code(code)
             parts.append(f"`{code}`")
             cursor = match.end()
-        parts.append(_redact_prose_segment(body[cursor:], _around(above, body, cursor, len(body))))
+        parts.append(_redact_prose_segment(body[cursor:], _around(above, body, cursor, len(body)), rules))
         out_lines.append(f"{indent}{''.join(parts)}{suffix}")
     return "".join(out_lines)
+
+
+def redact_prose_for_request(text: str, *, secret_context: bool = False) -> str:
+    """Narrative text that can reach a model request, without credential literals.
+
+    The same input must keep giving the same bytes: a paid answer is stored under the bytes of its request. Text that
+    only people read goes through :func:`redact_prose_for_people`, which hides more.
+    """
+    return _redact_prose(text, secret_context=secret_context, rules=_REQUEST_RULES)
+
+
+def redact_prose_for_people(text: str, *, secret_context: bool = False) -> str:
+    """Narrative text for a log, report, dossier or export: also without short or plain passwords after their name."""
+    return _redact_prose(text, secret_context=secret_context, rules=_PEOPLE_RULES)
+
+
+def redact_code_for_people(text: str) -> str:
+    """Code or a configuration line in a report: literals are hidden, expressions and plain identifiers stay."""
+    shown = _redact_prose(redact_code_secrets(text), secret_context=False, rules=_REQUEST_RULES)
+    return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+
+
+def redact_source_for_people(text: str, *, secret_context: bool = False) -> str:
+    """Target source or a patch in a report: only literals after a credential name go on top of the shared code rule."""
+    shown = redact_code_secrets(text, secret_context=secret_context)
+    return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+
+
+def redact_assignments_for_people(text: str) -> str:
+    """A log text with only the values after credential names hidden, so hashes and identities in it stay whole."""
+    if ("=" not in text and ":" not in text) or not _CREDENTIAL_NAME.search(text):
+        return text
+    return "".join(_redact_assigned(line, _PEOPLE_RULES) for line in text.splitlines(keepends=True))
 
 
 def redact_path_field(path: str) -> str:
@@ -1213,7 +1380,7 @@ def redact_keeping_technology_names(text: str, redact: Callable[[str], str]) -> 
     ``redact`` as a plain name without digits, so every rule about its surroundings still applies: when the plain name
     is hidden, so is the real one. A long segment whose rest is not made of words goes through as a random one and is
     hidden, technology word or not.
-    ``redact_prose_secrets`` itself does not do this, because its output is part of model requests.
+    The prose functions do not do this themselves, because their core also writes text for model requests.
     """
     base = "report_file_name"
     while base in text:
@@ -1257,22 +1424,30 @@ def redact_keeping_technology_names(text: str, redact: Callable[[str], str]) -> 
     return redacted
 
 
-def redact_message(text: str | None, *, bound: int = 240) -> str | None:
-    """A scanner or audit message with any credential literal removed; bounded."""
-    if text is None:
-        return None
-    return redact_prose_secrets(text, secret_context=False).replace("\n", " ")[:bound]
+def redact_message_for_request(text: str | None, *, bound: int = 240) -> str | None:
+    """A scanner message on one line, bounded, through :func:`redact_prose_for_request`."""
+    return None if text is None else redact_prose_for_request(text).replace("\n", " ")[:bound]
+
+
+def redact_message_for_people(text: str | None, *, bound: int = 240) -> str | None:
+    """A diagnostic or audit message on one line, bounded, through :func:`redact_prose_for_people`."""
+    return None if text is None else redact_prose_for_people(text).replace("\n", " ")[:bound]
 
 
 __all__ = [
     "REDACTION_RULE",
     "assignments_safe_prose_token",
     "placeholder",
+    "redact_assignments_for_people",
+    "redact_code_for_people",
     "redact_code_secrets",
     "redact_keeping_technology_names",
-    "redact_message",
+    "redact_message_for_people",
+    "redact_message_for_request",
     "redact_path_field",
-    "redact_prose_secrets",
+    "redact_prose_for_people",
+    "redact_prose_for_request",
+    "redact_source_for_people",
     "redact_source_line",
     "redact_source_text",
 ]

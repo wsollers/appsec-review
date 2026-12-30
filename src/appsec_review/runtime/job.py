@@ -46,6 +46,15 @@ def _validate_relative_filename(filename: str) -> PurePosixPath:
     return pure
 
 
+def claimed_upstream_handoffs(job: JobContext) -> Mapping[str, str]:
+    """:attr:`JobContext.upstream_handoffs` for a job that must not go on without its claim."""
+    from appsec_review.review.models import IntegrityError
+
+    if not (Path(job.attempt_root) / "claim.json").is_file():
+        raise IntegrityError(f"{job.config.job_id} has no attempt claim to check its upstream identities against")
+    return job.upstream_handoffs
+
+
 @dataclass(frozen=True, slots=True)
 class JobContext:
     run_id: str
@@ -116,26 +125,34 @@ class JobContext:
 
     @property
     def upstream_handoffs(self) -> Mapping[str, str]:
-        from appsec_review.indexing.store import accepted_handoff_sha256
+        """The upstream identities this attempt was admitted with.
 
-        claim_file = Path(self.attempt_root) / "claim.json"
-        if claim_file.is_file():
-            try:
-                c_doc = json.loads(claim_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                c_doc = {}
-            if isinstance(c_doc, Mapping):
-                explicit = c_doc.get("upstream_handoffs")
-                if isinstance(explicit, Mapping):
-                    return MappingProxyType({str(k): str(v) for k, v in explicit.items()})
-                result: dict[str, str] = {}
-                for up_job, inst_map in dict(c_doc.get("upstream_attempts") or {}).items():
-                    if inst_map:
-                        sha256 = accepted_handoff_sha256(Path(self.run_root), str(up_job))
-                        if sha256 is not None:
-                            result[str(up_job)] = sha256
-                return MappingProxyType(result)
-        return MappingProxyType({})
+        Without a claim there are none: only a context that no runner began has no claim. A claim that is there and
+        cannot be read is an error, because an empty answer would switch the caller's identity check off.
+        """
+        from appsec_review.indexing.store import accepted_handoff_sha256
+        from appsec_review.review.models import IntegrityError
+
+        try:
+            claim = json.loads((Path(self.attempt_root) / "claim.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return MappingProxyType({})
+        except (OSError, ValueError) as exc:
+            raise IntegrityError(f"attempt claim is unreadable: {type(exc).__name__}") from exc
+        if not isinstance(claim, Mapping):
+            raise IntegrityError("attempt claim is not a mapping")
+        explicit, attempts = claim.get("upstream_handoffs"), claim.get("upstream_attempts") or {}
+        if not isinstance(attempts, Mapping) or not (explicit is None or isinstance(explicit, Mapping)):
+            raise IntegrityError("attempt claim does not name its upstream jobs as a mapping")
+        if explicit is not None:
+            return MappingProxyType({str(k): str(v) for k, v in explicit.items()})
+        result: dict[str, str] = {}
+        for up_job, inst_map in attempts.items():
+            if inst_map:
+                sha256 = accepted_handoff_sha256(Path(self.run_root), str(up_job))
+                if sha256 is not None:
+                    result[str(up_job)] = sha256
+        return MappingProxyType(result)
 
     def instance_attempt_dir(self, instance: str | None = "default") -> Path:
         if instance is None:

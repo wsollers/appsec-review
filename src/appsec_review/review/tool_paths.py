@@ -16,7 +16,7 @@ from itertools import zip_longest
 from pathlib import PurePosixPath
 from typing import Any
 
-from appsec_review.review.secret_redaction import redact_message, redact_path_field
+from appsec_review.review.secret_redaction import redact_message_for_request, redact_path_field
 
 TOOL_PATH_RULE = "appsec-review/package-tool-path/1"
 MAX_PATHS_PER_LEAD = 2
@@ -132,7 +132,7 @@ def compact_tool_path(observation_id: str, tool: str, payload: Mapping[str, Any]
                 "step": index + 1,
                 "role": "sink" if index == len(steps) - 1 else "source" if index == 0 else "step",
                 "path": place[0] if place else None, "line": place[1] if place else None,
-                "message": redact_message(message, bound=MAX_STEP_MESSAGE) if isinstance(message, str) else None,
+                "message": redact_message_for_request(message, bound=MAX_STEP_MESSAGE) if isinstance(message, str) else None,
             }
             if place is None:
                 name = _unconfirmed_name(location)
@@ -241,7 +241,7 @@ def bounded_evidence_rows(row: Any) -> Iterable[tuple[Any, str]]:
                 message = step.get("message")
                 item: dict[str, Any] = {
                     "ordinal": step.get("ordinal"), "code_flow": code_flow, "thread_flow": thread_flow,
-                    "message": redact_message(message, bound=MAX_STEP_MESSAGE) if isinstance(message, str) else None,
+                    "message": redact_message_for_request(message, bound=MAX_STEP_MESSAGE) if isinstance(message, str) else None,
                     "location": {"path": place[0] if place else None, "start_line": place[1] if place else None}}
                 name = _unconfirmed_name(location) if place is None else None
                 if name:

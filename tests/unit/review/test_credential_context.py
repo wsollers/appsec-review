@@ -4,7 +4,17 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.review.credential_context import names_credential
-from appsec_review.review.secret_redaction import redact_code_secrets, redact_prose_secrets, redact_source_line
+from appsec_review.review.secret_redaction import (
+    redact_code_secrets, redact_message_for_people, redact_message_for_request, redact_prose_for_people,
+    redact_prose_for_request, redact_source_line,
+)
+
+@pytest.fixture(params=[(redact_prose_for_request, redact_message_for_request),
+                        (redact_prose_for_people, redact_message_for_people)], ids=["request", "people"])
+def redactors(request):
+    """What holds for text in a model request holds for text for people too."""
+    return request.param
+
 
 PASSPHRASES = tuple(
     """
@@ -124,10 +134,11 @@ READABLE = (
 
 
 @pytest.mark.parametrize("context", CODE_CONTEXTS + OTHER_CONTEXTS, ids=lambda text: ascii(text)[1:29])
-def test_word_like_passphrase_is_hidden_where_it_is_presented_as_a_credential(context):
+def test_word_like_passphrase_is_hidden_where_it_is_presented_as_a_credential(context, redactors):
+    redact_prose, _ = redactors
     for passphrase in PASSPHRASES:
         text = context.format(passphrase)
-        assert passphrase not in redact_prose_secrets(text)
+        assert passphrase not in redact_prose(text)
     for passphrase in PASSPHRASES + WITH_UNDERSCORES:
         assert passphrase not in redact_source_line(context.format(passphrase), assignments=False)
 
@@ -139,10 +150,11 @@ def test_word_like_passphrase_is_hidden_in_code(context):
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=lambda text: ascii(text)[1:29])
-def test_password_option_of_a_known_command_is_hidden(command):
+def test_password_option_of_a_known_command_is_hidden(command, redactors):
+    redact_prose, _ = redactors
     for value in PASSPHRASES + WITH_UNDERSCORES + ("Winter_24", "correct_horse_battery_staple42"):
         text = command.replace("{}", value)
-        for redact in (redact_prose_secrets, redact_code_secrets):
+        for redact in (redact_prose, redact_code_secrets):
             redacted = redact(text)
             assert value not in redacted
             assert redacted.count("<redacted:") == 1
@@ -150,15 +162,17 @@ def test_password_option_of_a_known_command_is_hidden(command):
 
 
 @pytest.mark.parametrize("text", NO_COMMAND_SECRET, ids=lambda text: ascii(text)[1:29])
-def test_same_option_without_a_password_stays_readable(text):
-    assert redact_prose_secrets(text) == text
+def test_same_option_without_a_password_stays_readable(text, redactors):
+    redact_prose, _ = redactors
+    assert redact_prose(text) == text
     assert redact_code_secrets(text) == text
 
 
 @pytest.mark.parametrize("context", SNAKE_CONTEXTS, ids=lambda text: ascii(text)[1:29])
-def test_snake_case_passphrase_right_after_a_credential_word_is_hidden_in_prose(context):
+def test_snake_case_passphrase_right_after_a_credential_word_is_hidden_in_prose(context, redactors):
+    redact_prose, _ = redactors
     for value in ("correct_horse_battery_staple42", "winter_server_backup_24", "Golden_Eagle_Flies_2_High"):
-        assert value not in redact_prose_secrets(context.format(value))
+        assert value not in redact_prose(context.format(value))
         assert value not in redact_source_line(context.format(value), assignments=False)
 
 
@@ -167,28 +181,32 @@ def test_snake_case_passphrase_right_after_a_credential_word_is_hidden_in_prose(
     "mongodb+srv://app:{}@cluster.example/db",
 ])
 @pytest.mark.parametrize("value", ["WinterServerBackup24Main", "winter", "src/net/login_v2.cpp"])
-def test_url_login_is_hidden_whatever_it_looks_like(url, value):
+def test_url_login_is_hidden_whatever_it_looks_like(url, value, redactors):
+    redact_prose, _ = redactors
     text = url.format(value)
-    for redacted in (redact_prose_secrets(text), redact_code_secrets(text), redact_source_line(text, assignments=False)):
+    for redacted in (redact_prose(text), redact_code_secrets(text), redact_source_line(text, assignments=False)):
         assert value not in redacted
         assert redacted.endswith(url.rsplit("@", 1)[1])
-    assert redact_prose_secrets("postgres://winter@db/app") == "postgres://<redacted:6 chars>@db/app"
+    assert redact_prose("postgres://winter@db/app") == "postgres://<redacted:6 chars>@db/app"
 
 
-def test_url_port_and_template_are_not_a_login():
+def test_url_port_and_template_are_not_a_login(redactors):
+    redact_prose, _ = redactors
     for text in ("see http://host.example:8080/pkg/name@2", "postgres://{user}:{password}@{host}/app"):
-        assert redact_prose_secrets(text) == text
+        assert redact_prose(text) == text
 
 
 @pytest.mark.parametrize("text", READABLE, ids=lambda text: text[:28])
-def test_symbol_or_path_near_a_credential_word_stays_readable(text):
-    assert redact_prose_secrets(text) == text
+def test_symbol_or_path_near_a_credential_word_stays_readable(text, redactors):
+    redact_prose, _ = redactors
+    assert redact_prose(text) == text
     assert redact_code_secrets(text) == text
 
 
-def test_source_path_presented_as_a_credential_stays_readable():
+def test_source_path_presented_as_a_credential_stays_readable(redactors):
+    redact_prose, _ = redactors
     text = 'api_key: "configs/ServerMasterLogin2.key"'
-    assert redact_prose_secrets(text) == text
+    assert redact_prose(text) == text
 
 
 def test_short_credential_names():

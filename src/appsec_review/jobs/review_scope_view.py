@@ -26,7 +26,7 @@ from appsec_review.review.issue_stream import (
     FilteredIssue, IssueRecord, Outcome, Rating, artifact_files, read_records, vetted_issues,
 )
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.review.without_input import MISSING_FACT_KEPT
 from appsec_review.storage.rows import read_document
 
@@ -314,7 +314,7 @@ def _columns(lanes: Iterable[str]) -> set[str]:
 
 def _text(value: Any, bound: int = TEXT) -> str:
     # Cut only after the markers are replaced, so that none is left in half.
-    clean = _MARKER.sub("[REDACTED]", redact_message(str(value or ""), bound=4 * bound) or "")
+    clean = _MARKER.sub("[REDACTED]", redact_message_for_people(str(value or ""), bound=4 * bound) or "")
     return clean if len(clean) <= bound else clean[:bound - 1].rstrip() + "…"
 
 

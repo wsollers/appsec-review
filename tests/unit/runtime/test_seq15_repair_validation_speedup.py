@@ -103,6 +103,29 @@ def test_resume_planner_detects_missing_status_and_retry_required(tmp_path: Path
     assert reused_retry == "attempt_0001"
 
 
+@pytest.mark.parametrize(
+    "content, reason", (("[]", "not a mapping"), ('{"upstream_attempts": {', "JSONDecodeError")), ids=("list", "torn"),
+)
+def test_an_unreadable_attempt_claim_means_a_new_attempt(tmp_path: Path, content: str, reason: str) -> None:
+    artifact_spec = Artifact(job="job_target_catalog", name="catalog_documents", pattern="*.json", kind="json")
+    runner = _make_runner(tmp_path)
+    target = tmp_path / "target"
+    target.mkdir()
+    job = Job(
+        "job_target_catalog",
+        "target_catalog",
+        lambda ctx: {"ok": str(ctx.write_json(artifact_spec, "catalog.json", {"ok": True}))},
+        produces=(artifact_spec,),
+    )
+    out = runner.run(job, target_root=target, source_fingerprint="a" * 64)
+    attempt_root = Path(out["attempt_root"])
+    unseal_tree(attempt_root)
+    (attempt_root / "claim.json").write_text(content, encoding="utf-8")
+
+    planner = ResumePlanner(runner.config, runner.runs.resolve(out["run_id"]), (job,), "a" * 64, target_root=target)
+    assert planner.accepted(job) == ((f"attempt claim.json is unreadable: {reason}",), "attempt_0001")
+
+
 def test_validation_scope_caches_inode_digests_within_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

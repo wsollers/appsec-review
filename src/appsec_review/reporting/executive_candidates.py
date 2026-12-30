@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_prose_secrets
+from appsec_review.review.secret_redaction import redact_prose_for_people
 
 from .code_flow import to_mermaid
 from .html import render_html
@@ -177,7 +177,7 @@ def _scrub_text(value: Any, *, max_len: int = 160) -> str:
     raw = " ".join(str(value).replace("\x00", " ").split())
     if not raw:
         return ""
-    redacted = redact_prose_secrets(raw, secret_context=False)
+    redacted = redact_prose_for_people(raw, secret_context=False)
     scrubbed = _REDACTED_MARKER_RE.sub("[redacted]", redacted)
     scrubbed = _PREFIXED_SHA_RE.sub(lambda m: f"{m.group(1)}-{m.group(2)[:8]}", scrubbed)
     scrubbed = _BARE_SHA_RE.sub(lambda m: f"{m.group(1)[:12]}", scrubbed)
