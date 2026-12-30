@@ -7,7 +7,11 @@ import threading
 
 import pytest
 
+from appsec_review.jobs.job_independent_review_club import manager
+from appsec_review.jobs.job_inference_security_review import evidence_fulfillment
+from appsec_review.jobs.job_remediation_validation.static_validator import UnifiedDiffApplyError, apply_unified_diff_in_memory
 from appsec_review.review.models import Lane
+from appsec_review.review.numeric_reasoning import normalize_cwe
 from tests.malformed_answers import malformed_result
 from tests.review import test_team_handler as lanes
 from tests.review.test_team_handler import _prepared_template, prepared  # noqa: F401 - fixtures
@@ -20,6 +24,27 @@ from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
 from tests.unit.review import test_parallel_lead_triage as triage
 
 SEEDS = pytest.mark.parametrize("seed", range(6))
+
+
+ENDLESS = "9" * 5000
+
+
+def _bad_diff(diff: str) -> bool:
+    with pytest.raises(UnifiedDiffApplyError):
+        apply_unified_diff_in_memory("a\n", diff)
+    return True
+
+
+@pytest.mark.parametrize("read", [
+    lambda: manager._requested_line_ranges(f"Is it bounded in lines 3-{ENDLESS}?", f"See line {ENDLESS}."),
+    lambda: evidence_fulfillment._extract_query_terms(f"What does src/a.c:{ENDLESS} write?"),
+    lambda: manager._compute_omitted_line_intervals(
+        f"/* ... [lines 2-{ENDLESS} omitted] ... */", ["a", "b", "c"], was_truncated=True),
+    lambda: _bad_diff(f"@@ -1,{ENDLESS} +1 @@\n-a\n+b\n"),
+    lambda: [normalize_cwe(f"CWE-{ENDLESS}")] == [None],
+], ids=["club-question", "evidence-request", "omitted-lines", "diff", "weakness"])
+def test_a_number_with_thousands_of_digits_is_no_error(read) -> None:
+    assert read()
 
 
 def _odd(model: Callable, seed: int, share: float) -> Callable:

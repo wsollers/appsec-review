@@ -47,8 +47,8 @@ def cwe_candidates(value: Any, *, allow_bare_int: bool = False) -> list[str]:
     text = value.strip()
     if not text:
         return []
-    if allow_bare_int and text.isdigit() and int(text) > 0:
-        tag = normalize_cwe(f"CWE-{int(text)}")
+    if allow_bare_int and text.isdecimal() and text.strip("0"):
+        tag = normalize_cwe(f"CWE-{text}")
         return [tag] if tag else []
     lowered = text.lower()
     if lowered.startswith(("external/cwe/", "cwe")):

@@ -13,7 +13,10 @@ from types import SimpleNamespace
 import zipfile
 
 import pytest
+import yaml
 
+from appsec_review import document_issues
+from appsec_review.indexing import document_interfaces
 from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.jobs.cataloging import inventory, raw_snapshot
 from appsec_review.jobs.job_artifact_security_analysis import formats
@@ -22,8 +25,12 @@ from appsec_review.jobs.job_language_build import python
 from appsec_review.jobs.job_post_build_security_assessment import job as post_build
 from appsec_review.jobs.job_project_build import job as project_build
 from appsec_review.jobs.job_remediation_validation.static_validator import extract_declared_functions, verify_patched_syntax
+from appsec_review.jobs.job_source_only_judgment.findings import _weakness
+from appsec_review.library_reachability import names
 from appsec_review.python_source import parse_python, python_literal
+from appsec_review.retrieval.rule_tags import cwe_candidates
 from appsec_review.retrieval.source_resolution import SourceUnreadable, _read_exact, read_source_bytes
+from appsec_review.review import evidence
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.odd_names import decode_path, storable_path
 
@@ -191,3 +198,39 @@ def test_a_target_file_that_cannot_be_opened_is_unavailable_but_a_file_of_the_ru
             _read_exact(tmp_path, reference, 100)
     finally:
         blocked.chmod(mode)
+
+
+@pytest.mark.parametrize(("declared", "size"), [
+    ("char buf[64];", 64), ("char buf[0x20];", 32), ("char buf[010];", 8), ("char buf[08];", None), ("char buf[0];", None),
+    (f"char buf[{'9' * 5000}];", None),
+], ids=["decimal", "hexadecimal", "octal", "no-octal", "none", "endless"])
+def test_the_size_of_a_target_array_is_read_as_c_reads_it(declared: str, size: int | None) -> None:
+    source = [{"identity": "asr:source_file:x"}]
+    core = SimpleNamespace(
+        limits=SimpleNamespace(max_results=100),
+        find=lambda **query: {"status": "ok", "results": [] if query.get("kind") == "guard_fact" else source},
+        read_source_lines=lambda **_query: ({"lines": ["void f(char *s) {", declared, "strcpy(buf, s); }"]}, None))
+    assert evidence._infer_callee_capacity(core, {"location": {"path": "a.c", "start_line": 1}}) == size
+
+
+@pytest.mark.parametrize(("number", "bounds"), [("0x0f", True), ("017", True), ("077", False), ("08", False),
+                                                ("9" * 5000, False)], ids=["hexadecimal", "octal", "wide", "no-octal", "endless"])
+@pytest.mark.parametrize("code", [("copy(buf, n & {});",), ("n = n & {};", "copy(buf, n);"), ("n = min(n, {});", "copy(buf, n);"),
+                                  ("if (n > {}) return;", "copy(buf, n);")], ids=["argument", "assigned", "clamp", "return"])
+def test_a_bound_in_target_code_is_read_as_c_reads_it(code: tuple[str, ...], number: str, bounds: bool) -> None:
+    lines = ("void f(int n) {", *(line.format(number) for line in code))
+    core = SimpleNamespace(find=lambda **_query: {"results": [{"location": {"start_line": 1}}]})
+    call = {"location": {"path": "a.c", "start_line": len(lines)},
+            "payload": {"result": {"caller": {"symbol": "asr:symbol:f"}, "callee": {"name": "copy"}}}}
+    assert evidence._single_call_site_masks_or_bounds_arg(core, call, callee_capacity=32, files={"a.c": lines}) is bounds
+
+
+@pytest.mark.parametrize("digits", ["9" * 5000, "\u00b2"], ids=["endless", "superscript"])
+def test_a_number_that_is_none_in_target_text_is_no_error(digits: str) -> None:
+    document = yaml.compose("a: [1, 2]")
+    assert document_interfaces._step_json_pointer(document, f"#/a/{digits}") is None
+    assert document_issues._resolve_openapi_pointer(document, f"#/a/{digits}") is None
+    assert cwe_candidates(digits, allow_bare_int=True) == []
+    assert _weakness(f"CWE-{digits}") == ""
+    for name in (f"_Z{digits}f", f"_ZN{digits}fE", f"_Z1fI{digits}aE", f"_Z1fILi{digits}EE"):
+        assert names.qualified(name)

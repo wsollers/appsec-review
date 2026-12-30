@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
+from appsec_review.line_numbers import line_number
+
 # Said to the models. An answer that names a condition in `assumptions` is not accepted as a pass.
 RULE = (
     "If satisfied holds only when something you were not shown is true, such as a limit that other code enforces, answer "
@@ -82,8 +84,7 @@ def _shown_as_met(text: str, lines: Iterable[Sequence[int]], names: Iterable[str
     if _NOT_HERE.search(text):
         return False
     for found in _AT_LINES.finditer(text):
-        # int() refuses thousands of digits; no file has a line number of more than twelve.
-        first, last = int(found["first"][:12]), int((found["last"] or found["first"])[:12])
+        first, last = line_number(found["first"]), line_number(found["last"] or found["first"])
         if not _DENIED.search(text[:found.start()]) and any(start <= first and last <= end for start, end in lines):
             return True
     for name in {name.rpartition("::")[2] for name in names} - {""}:

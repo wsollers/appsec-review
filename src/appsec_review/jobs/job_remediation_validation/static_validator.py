@@ -23,7 +23,7 @@ from appsec_review.python_source import parse_python
 STATIC_PATCH_VALIDATION_SCHEMA = "appsec-review/remediation-static-patch-validation/2"
 SUPPORTED_REMEDIATION_LANGUAGES = SUPPORTED_POC_LANGUAGES
 
-_HUNK_HEADER_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
+_HUNK_HEADER_RE = re.compile(r"^@@\s+-(\d{1,9})(?:,(\d{1,9}))?\s+\+(\d{1,9})(?:,(\d{1,9}))?\s+@@")
 
 _CONTROL_KEYWORDS = frozenset({
     "if", "for", "while", "switch", "catch", "else", "return", "sizeof", "typeof", "match", "synchronized", "lock",

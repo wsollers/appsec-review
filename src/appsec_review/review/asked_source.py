@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.line_numbers import line_number
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.reachability.store import short_name
 from appsec_review.review.models import Predicate
@@ -110,7 +111,7 @@ def wants_in(text: str, reader: SourceReads, near: Sequence[str] = ()) -> list[W
         if meant is None:
             meant = files[0][2] if files else [_only_file(names, reader, near)]
         for spec in _SPEC.finditer(numbers):
-            first, last = _line_number(spec[1]), _line_number(spec[2]) if spec[2] else None
+            first, last = line_number(spec[1]), line_number(spec[2]) if spec[2] else None
             for file in meant:
                 if file is None:
                     continue
@@ -148,11 +149,6 @@ def wants_in(text: str, reader: SourceReads, near: Sequence[str] = ()) -> list[W
     if not placed and not names and len(mentioned) == 1 and len(files) == 1:
         wants.append(Want("lines", next(iter(mentioned)), 1, 1_000_000))
     return list(dict.fromkeys(wants))
-
-
-def _line_number(digits: str) -> int:
-    """The number, cut to more digits than the lines of any file need: ``int`` refuses thousands of them."""
-    return int(digits[:12])
 
 
 def _names(text: str) -> Iterator[tuple[str, bool]]:

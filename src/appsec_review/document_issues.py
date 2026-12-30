@@ -811,7 +811,7 @@ def _resolve_openapi_pointer(root: Any, ref_value: str, *, max_hops: int = 64) -
                     return None
                 node = entries[token][1]
             elif isinstance(node, SequenceNode):
-                if not token.isdigit() or (len(token) > 1 and token.startswith("0")):
+                if not re.fullmatch("0|[1-9][0-9]{0,8}", token):
                     return None
                 idx = int(token)
                 if idx >= len(node.value):

@@ -53,6 +53,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_tree_sitter_ast.model import is_vendor_source_path
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.line_numbers import line_number
 from appsec_review.machine_faults import raise_machine_fault, suppress_unless_machine_fault
 from appsec_review.owasp_workbench.observations import weakening
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
@@ -645,8 +646,8 @@ def _requested_line_ranges(*texts: str) -> list[tuple[int, int]]:
     """The line ranges a follow-up names, e.g. "lines 120-180"."""
     ranges: list[tuple[int, int]] = []
     for match in _FOLLOWUP_LINE_RANGE_RE.finditer(" ".join(texts)):
-        first = int(match.group(1))
-        last = int(match.group(2)) if match.group(2) else first
+        first = line_number(match.group(1))
+        last = line_number(match.group(2)) if match.group(2) else first
         if first >= 1 and last >= 1:
             ranges.append((min(first, last), max(first, last)))
     return ranges
@@ -726,11 +727,11 @@ def _compute_omitted_line_intervals(
         intervals: list[tuple[int, int]] = []
         last_covered = 0
         for m in matches:
-            om_s, om_e = int(m.group(1)), int(m.group(2))
+            om_s, om_e = line_number(m.group(1)), line_number(m.group(2))
             if om_s <= om_e:
                 intervals.append((max(1, om_s), min(total_lines, om_e)))
             if m.group(4) is not None:
-                last_covered = max(last_covered, int(m.group(4)))
+                last_covered = max(last_covered, line_number(m.group(4)))
             else:
                 last_covered = max(last_covered, om_e)
         if last_covered < total_lines:
