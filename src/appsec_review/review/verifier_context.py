@@ -18,9 +18,11 @@ from appsec_review.reachability.store import short_name
 from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, outgoing_calls
 from appsec_review.retrieval.cpg_index import alternate_cpg_shards
-from appsec_review.review.asked_source import SOURCE_LINES, Lines, NextSource, facing, wants_in
-from appsec_review.review.source_reads import DEFAULT_ROOM, SourceReads
+from appsec_review.review.asked_source import SOURCE_LINES, Lines, NextSource, facing, lines_shown, together, wants_in
+from appsec_review.review.issue_gate import FINDER
+from appsec_review.review.source_reads import DEFAULT_ROOM, SourceReads, initializes
 from appsec_review.review.source_windows import never_shown
+from appsec_review.review.value_checks import ValueChecks, find_checks, with_source
 
 SOURCE_NOTES = "source_notes"
 CALLS = "calls_around_the_claim"
@@ -51,11 +53,14 @@ _COMMON = 40                    # a name in more files than this is not searched
 _AROUND = 40                    # lines before and after a claimed place that is in no function
 _NOT_CALLED = frozenset("if for while switch return sizeof catch alignof decltype typeof noexcept static_assert defined "
                         "new delete throw and or not assert".split())
+_MAX_AIMED = 6                   # functions that a claim about a whole file names
+_SHORT_LINES = re.compile(r"\bL(?=\d)")
 _NO_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'', re.DOTALL)
 _CALLED = re.compile(r"(?<![\w$])([A-Za-z_]\w*)\s*(?:<[^<>;(){}]*>)?\s*\(")
 _NONE_RECORDED = "none recorded; that does not mean that there are none"
 _ROUTE_LIMIT = ("The route shows how outside input can get to this function. It does not show that the value in the claim "
                 "comes from outside.")
+_RESERVED = 28 * 1024           # bytes that stay free for source that is asked for, when checks elsewhere are shown
 _NO_ROUTE = "The analysis has no route from untrusted input to this place. This does not rule one out."
 
 
@@ -66,10 +71,12 @@ class VerifierContext:
     notes: tuple[str, ...] = ()
     calls: tuple[Mapping[str, Any], ...] = ()
     route: Mapping[str, Any] | None = None
+    checks: ValueChecks = ValueChecks()             # what checks the claimed values outside the claimed functions
+    check_rows: tuple[Mapping[str, Any], ...] = ()  # and its source
 
     @property
     def rows(self) -> tuple[Mapping[str, Any], ...]:
-        return (*self.claimed, *self.asked)
+        return (*self.claimed, *self.check_rows, *self.asked)
 
     @property
     def identities(self) -> tuple[str, ...]:
@@ -80,38 +87,55 @@ class VerifierContext:
         return _bytes(self.rows) if self.rows else 0
 
     @property
-    def claimed_bytes(self) -> int:
-        return _bytes(self.claimed) if self.claimed else 0
+    def kept(self) -> tuple[Mapping[str, Any], ...]:
+        """The source that stays in the request of every round."""
+        return (*self.claimed, *self.check_rows)
+
+    @property
+    def kept_bytes(self) -> int:
+        return (_bytes(self.kept) if self.kept else 0) + self.checks.size
 
     def with_source(self, source: NextSource | None) -> VerifierContext:
         """For the next round: beside the claimed functions, the source that was asked for."""
-        return self if source is None else replace(self, asked=source.rows, notes=source.notes)
+        return self if source is None else replace(
+            self, asked=source.rows, notes=source.notes, checks=self.checks.after(source.rows))
 
     def task_input(self, labels: Mapping[str, str]) -> dict[str, Any]:
         """The parts of a request that have something to say. ``labels`` are what the verifier can cite, by entity."""
         return {**({SOURCE_LINES: facing(self.rows, labels)} if self.rows else {}),
+                **self.checks.task_input(),
                 **({SOURCE_NOTES: list(self.notes)} if self.notes else {}),
                 **({CALLS: [dict(item) for item in self.calls]} if self.calls else {}),
                 **({ROUTE: dict(self.route)} if self.route else {})}
 
 
 def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Place], texts: Sequence[str] = (),
-                  known_callers: KnownCallers | None = None, known_callees: KnownCallees | None = None,
-                  reachability: Any = None, given: Lines | None = None, indexes: Sequence[str] = (),
-                  room: int = DEFAULT_ROOM) -> VerifierContext:
+                  aims: Sequence[str] = (), known_callers: KnownCallers | None = None, known_callees: KnownCallees | None = None,
+                  reachability: Any = None, judged: Sequence[Mapping[str, Any]] = (), given: Lines | None = None,
+                  indexes: Sequence[str] = (), room: int = DEFAULT_ROOM) -> VerifierContext:
     """The context of a claim's first round.
 
     ``places`` are the claimed source ranges, the most important first. ``given`` are the lines that the request holds
-    already: a claimed function that is in it as a whole is not repeated.
+    already: a claimed function that is in it as a whole is not repeated. ``judged`` are the places of the gate's record; those
+    that the finder doesn't name come after ``places``. A claim about a whole file has no place; then
+    ``aims`` are texts that may name one. Nothing of them gets into the request but what is found from there.
     """
     route = _route(reachability)
     if reader is None:
         return VerifierContext(route=route)
+    before = reader.ran_out()
+    places = [*places, *((item["path"], item["line"], item["line"]) for item in judged
+                         if item.get("path") and item.get("line") and FINDER not in (item.get("from") or ()))]
     functions, bare = _claimed(reader, places, texts)
     held = given or {}
     rows: list[Mapping[str, Any]] = []
     notes: list[str] = []
-    left = room
+    graph = _Graph(core)
+    checks = _checks(reader, functions or _aimed(reader, places, aims), places if functions else (), notes,
+                     lambda file, first, last, word: _callers(reader, graph, known_callers, file, first, last, word)[1])
+    # Without checks elsewhere the claimed functions have all of the room.
+    asked_for = min(_RESERVED, room * 2 // 5) if checks.spots else 0
+    left = room - asked_for - ((room // 6 if checks.required else room // 12) if checks.spots else checks.size)
     wanted = [(file, first, last, focus) for file, first, last, _name, focus in functions]
     wanted += [(file, max(1, first - _AROUND), min(len(file.lines), last + _AROUND), first) for file, first, last in bare]
     for file, first, last, focus in wanted:
@@ -124,7 +148,14 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
         row = reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM), focus=focus)
         rows.append(row)
         left -= _bytes(row)
-    graph = _Graph(core)
+    check_rows: tuple[Mapping[str, Any], ...] = ()
+    if checks.spots:
+        # Each request of a conversation holds this again, and what a verifier reads must fit beside it. So only the deciding
+        # places have a real share; of the others mostly the line is shown, in the lists.
+        available = max(0, min(room // 4, room - asked_for - sum(map(_bytes, rows))))
+        checks = checks.fitted(available * 2 // 5)
+        checks, check_rows = with_source(reader, checks, together(held, lines_shown(rows)), indexes=indexes,
+                                         room=max(0, available - checks.size), others=room // 20)
     calls: list[Mapping[str, Any]] = []
     left = _CALLS_ROOM
     for file, first, last, name, _focus in functions:
@@ -136,7 +167,35 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
         entry = _calls_of(reader, graph, known_callers, known_callees, file, first, last, name, left)
         calls.append(entry)
         left -= _bytes(entry)
-    return VerifierContext(tuple(rows), (), tuple(notes), tuple(calls), route)
+    if reader.ran_out() > before:
+        checks = checks.cut_short()
+    return VerifierContext(tuple(rows), (), tuple(notes), tuple(calls), route, checks, check_rows)
+
+
+def _checks(reader: SourceReads, functions: Sequence[Any], places: Sequence[Place], notes: list[str],
+            callers: Callable[..., int]) -> ValueChecks:
+    focus: dict[str, set[int]] = {}
+    for path, first, last in places:
+        focus.setdefault(path, set()).update(range(first, last + 1))
+    try:
+        return find_checks(reader, functions, focus, callers)
+    except RecursionError:
+        notes.append("the search for checks outside the claimed code stopped: the code is nested too deeply")
+        return ValueChecks()
+
+
+def _aimed(reader: SourceReads, places: Sequence[Place], aims: Sequence[str]) -> list[Any]:
+    """The functions of a claimed file that a text names, by their name or by a line in them."""
+    near = sorted({path for path, _first, _last in places})
+    found: dict[tuple[str, int], Any] = {}
+    for text in aims:
+        for want in wants_in(_SHORT_LINES.sub("lines ", text), reader, near):
+            file, _problem = reader.file(want.path) if want.kind in ("lines", "function") and want.path in near else (None, "")
+            if file is None:
+                continue
+            for item in _claimed(reader, [(file.path, want.first, want.last or want.first)], ())[0]:
+                found.setdefault((file.path, item[1]), item)
+    return list(found.values())[:_MAX_AIMED]
 
 
 def _claimed(reader: SourceReads, places: Sequence[Place], texts: Sequence[str]) -> tuple[list[Any], list[Any]]:
@@ -150,9 +209,10 @@ def _claimed(reader: SourceReads, places: Sequence[Place], texts: Sequence[str])
         last = min(max(first, last), len(file.lines))
         if first == 1 and last == len(file.lines):
             continue                                    # the whole file is no place
-        inner = reader.enclosing(file, first)
-        found = [inner] if inner is not None and inner[1] >= last else [
-            item for item in reader.functions(file) if item[0] <= last and item[1] >= first]
+        around = [item for item in reader.functions(file) if item[0] <= last and item[1] >= first
+                  and not (item[2] and initializes(file.lines, item[0], short_name(item[2])))]
+        inner = max((item for item in around if item[0] <= first and item[1] >= last), key=lambda item: item[0], default=None)
+        found = [inner] if inner is not None else around
         for item in found:
             functions.setdefault((file.path, item[0]), (file, *item, first if item[0] <= first <= item[1] else None))
         if not found:
@@ -173,8 +233,11 @@ def _claimed(reader: SourceReads, places: Sequence[Place], texts: Sequence[str])
 def _calls_of(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | None, known_callees: KnownCallees | None,
               file: Any, first: int, last: int, name: str, room: int) -> dict[str, Any]:
     word = short_name(name)
+    before = reader.ran_out()
     callers, more = _callers(reader, graph, known_callers, file, first, last, word)
     callees, unfinished = _callees(reader, graph, known_callees, file, first, last, word)
+    if reader.ran_out() > before:
+        more, unfinished = more or -1, unfinished or -1
     entry: dict[str, Any] = {"function": name, "path": file.path, "first_line": first, "last_line": last}
     for key, found, extra, share in (("callers", callers, more, room * 2 // 3), ("callees", callees, unfinished, room)):
         kept: list[dict[str, Any]] = []

@@ -563,6 +563,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5325 | [Close the open points of the OWASP rule for passes that rest on callers](#t-5325-close-the-open-points-of-the-owasp-rule-for-passes-that-rest-on-callers) | review | open |
 | T-5326 | [Refute findings about code that no input can reach](#t-5326-refute-findings-about-code-that-no-input-can-reach) | native | open |
 | T-5327 | [Complete memory introspection after its first runs](#t-5327-complete-memory-introspection-after-its-first-runs) | scanners | open |
+| T-5328 | [Close the open points of the search for checks far from the claimed code](#t-5328-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
 
 ## Active entries
 
@@ -7368,6 +7369,20 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Follow slot numbers from the allocator to their uses and their release; recognise allocators that return through an argument; let `job_lean_finding_verification` look up the operation, its roles and the allocator of a memory finding through `memory_introspection/lookup.py`; ask the user whether fills and comparisons get a tag; add a reader for MSVC evidence that fills the same records once T-041 to T-043 have delivered the build capture; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`.
 - **Done when:** A test program shows allocation and release of a slot number and of an allocator with an out parameter as operations, a Lean finding check uses the lookup, the user has decided on the tag, MSVC evidence gives the same records for the same code, and the job has its dossier.
 - **Refs:** `docs/operations/job_memory_introspection.md`, `src/appsec_review/memory_introspection/allocators.py`, `src/appsec_review/memory_introspection/records.py`, `src/appsec_review/memory_introspection/lookup.py`, `scripts/generate-job-dossiers.py`, T-041, T-042, T-043.
+
+### T-5328 — Close the open points of the search for checks far from the claimed code
+
+- **State:** open
+- **Area:** review
+- **Why:** The search for the checks of a claim's values covers only C and C++; for other languages the section only says that. A member that no code sets, or
+  that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
+  construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
+  A claim whose hand-over round for left-out checks fails or never runs stays open, also after a restart.
+- **Scope:** Give the search the other languages that the syntax index has. Decide whether a single verifier may refute a claim with lines that need reading.
+  Decide whether a restart repeats a hand-over round that could not run.
+- **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.
+- **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
+  `review/value_checks.py`, `review/verifier_facts.py`
 
 ## Legacy backlog
 

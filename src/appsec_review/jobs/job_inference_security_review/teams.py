@@ -77,7 +77,7 @@ BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
     EntityKind.BINARY_FUNCTION, EntityKind.BINARY_CALL_SITE, EntityKind.BINARY_IMPORT, EntityKind.BINARY_STRING))
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.adjudication import adjudicate
+from appsec_review.review.adjudication import Adjudication, adjudicate
 from appsec_review.review.capability import (
     EXPAND_TOOL,
     NAVIGATION_TOOLS,
@@ -246,6 +246,7 @@ from appsec_review.review.streaming_pipeline import (
     SpoolTicketRef,
     StageTransitionEvent,
     _StageWorkEnvelope,
+    checks_owed,
     compute_claim_evidence_digest,
     evaluate_reanalysis_eligibility,
     sanitize_reanalysis_questions,
@@ -262,7 +263,9 @@ from appsec_review.review.teams import (
 )
 from appsec_review.review.asked_source import Lines, lines_shown, next_source, reads_of, texts_of, together
 from appsec_review.review.source_reads import source_reads
+from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import HANDED_SOURCE, VerifierContext, claim_context
+from appsec_review.review.verifier_facts import SOLE_VERIFIER, VerifierFacts, checks_row, sole_answer
 from appsec_review.review.verifier_models import (
     VerifierSlot, models_beside, panel_slots, stand_in_allowed, stand_ins_for,
 )
@@ -1269,6 +1272,7 @@ class _Cell:
     effective_fallback: ModelProfileSettings | None = None
     profile_override: ModelProfileSettings | None = None
     verifier_slot: str | None = None     # which of several configured verifiers this cell is; None with one
+    checks: ValueChecks | None = None    # verifier cells: the checks elsewhere that its request shows or names
     _cell_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1328,11 +1332,13 @@ class _VerifierSource:
         """The arguments of the verifier cells. Only their view can name what is added here."""
         handed = self.context.identities
         labelled, labels = view.with_extra(handed) if handed else (view, {})
-        return {"view": labelled, "task_input": {**task_input, **self.context.task_input(labels)}, "extra_entities": handed}
+        return {"view": labelled, "task_input": {**task_input, **self.context.task_input(labels)}, "extra_entities": handed,
+                "checks": self.context.checks}
 
 
 def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageView, *, reachability: Any = None,
-                     before: _VerifierSource | None = None, asked: Sequence[_Cell] = ()) -> _VerifierSource:
+                     judged: Sequence[Mapping[str, Any]] = (), before: _VerifierSource | None = None,
+                     asked: Sequence[_Cell] = ()) -> _VerifierSource:
     """The claimed functions, their calls and the known route; in a later round also what ``asked`` named as missing."""
     reader = source_reads(ctx.core, job_id="job_inference_security_review")
     if before is not None and (reader is None or not asked):
@@ -1348,37 +1354,45 @@ def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageVie
                   for entity in claim.affected_entities
                   if (at := ctx.location(entity)) and at.get("path") and at.get("start_line")}
         return _VerifierSource(claim_context(
-            reader, ctx.core, places=sorted(places), texts=claim.preconditions,
+            reader, ctx.core, places=sorted(places), texts=claim.preconditions, aims=(claim.statement,),
             known_callers=ctx.issue_gate.known_callers if ctx.issue_gate is not None else None,
             known_callees=ctx.issue_gate.known_callees if ctx.issue_gate is not None else None,
-            reachability=reachability, given=given, indexes=indexes, room=room))
+            reachability=reachability, judged=judged, given=given, indexes=indexes, room=room))
     context = before.context
     in_request = together(given, lines_shown(context.rows))
     earlier = before.seen if len(before.seen) == len(asked) else ({},) * len(asked)
     seen = tuple(together(shown, in_request, reads_of(cell.outcome)) for shown, cell in zip(earlier, asked, strict=True))
     near = {str(at["path"]) for entity in claim.affected_entities if (at := ctx.location(entity)) and at.get("path")}
     return _VerifierSource(context.with_source(next_source(
-        reader, [texts_of(cell.outcome) for cell in asked], seen, given=together(given, lines_shown(context.claimed)),
-        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.claimed_bytes))), seen)
+        reader, [texts_of(cell.outcome) for cell in asked], seen, given=together(given, lines_shown(context.kept)),
+        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.kept_bytes),
+        due=context.checks.due(*seen))), seen)
 
 
-def _panel_row(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:
-    """What an independence row also records when a claim has several verifiers; empty with one.
+def _verifier_facts(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:
+    """What an independence row also records for the joint decision and for ``VerifierFacts``.
 
-    ``gaps`` are those of the failed cell, or those of its independence check.
+    That is the verifier's answer: of one of several, or of the only one once it has given one. And the checks
+    elsewhere that limit the outcome. ``gaps`` are those of the failed cell, or those of its independence check.
     """
-    if verifier.verifier_slot is None:
-        return {}
     outcome, record = verifier.outcome, verifier.record
     result = (outcome.result if outcome is not None and record is not None
               and record.status is CellStatus.SUCCEEDED else None)
+    limits = checks_row(verifier.checks, reads_of(outcome)) if verifier.checks is not None and result is not None else {}
+    if verifier.verifier_slot is None and result is None:
+        return {}
     actor = _actor(verifier)
+    answer = cell_answer(
+        verifier.verifier_slot or Role.INDEPENDENT_VERIFIER.value, verifier.cell_id, result=result, gaps=gaps,
+        position=verifier.spec.round,
+        status=(record.status if record is not None else CellStatus.NOT_LAUNCHED).value,
+        provider=actor.provider, model=actor.model, missing=texts_of(outcome) if result is not None else ())
+    if verifier.verifier_slot is None:
+        return {**sole_answer(answer), **limits}
     return {
-        "verifier": record_answer(cell_answer(
-            verifier.verifier_slot, verifier.cell_id, result=result, gaps=gaps, position=verifier.spec.round,
-            status=(record.status if record is not None else CellStatus.NOT_LAUNCHED).value,
-            provider=actor.provider, model=actor.model, missing=texts_of(outcome) if result is not None else ())),
+        "verifier": record_answer(answer),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in map(_actor, reds)}),
+        **limits,
     }
 
 
@@ -1390,18 +1404,18 @@ def _with_verifier_gaps(known: Sequence[Mapping[str, Any]], verifier: _Cell, gap
     return [*known, *(row for row in rows if row["gap_id"] not in {item["gap_id"] for item in known})]
 
 
-def _streaming_panel(ctx: Any, cs: _StreamingClaimState) -> VerifierPanel | None:
-    """The claim's verifier answers so far, for a provisional decision; call it under the package lock."""
-    slots = _verifier_slots(ctx)
-    if not slots:
-        return None
+def _streaming_verifiers(ctx: Any, cs: _StreamingClaimState) -> dict[str, Any]:
+    """The arguments of ``adjudicate`` for the verifiers' answers so far; call it under the package lock."""
     rows = []
     for bounce, _blues, cell, _found, _independent in cs.verifier_runs:
-        row = _panel_row(cell, cs.canonical_red_cells_up_to(bounce), cell.outcome.gaps if cell.outcome else ())
+        row = _verifier_facts(cell, cs.canonical_red_cells_up_to(bounce), cell.outcome.gaps if cell.outcome else ())
         if cell.cell_id not in cs.blind_verifier_cell_ids:
-            row["verifier"]["blind"] = False
-        rows.append({"verifier_cell_id": cell.cell_id, **row})
-    return VerifierPanel.from_rows(slots, rows)
+            for key in {"verifier", SOLE_VERIFIER} & set(row):
+                row[key]["blind"] = False
+        rows.append({"verifier_cell_id": cell.cell_id, **row,
+                     "status": (cell.record.status if cell.record is not None else CellStatus.NOT_LAUNCHED).value})
+    slots = _verifier_slots(ctx)
+    return {"verifier_panel": VerifierPanel.from_rows(slots, rows), "verifier_facts": VerifierFacts.from_rows(slots, rows)}
 
 
 def resolve_verifier_profile_for_distinct(
@@ -1699,7 +1713,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
           strategy: str | None = None, view: PackageView | None = None,
           side_map: Mapping[str, str] | None = None, extra_entities: Sequence[str] = (),
           origin_red_actors: Sequence[ActorRecord] | None = None,
-          verifier_slot: str | None = None) -> _Cell:
+          verifier_slot: str | None = None, checks: ValueChecks | None = None) -> _Cell:
     invocation = None
     expand: Expander
     schema_errors = ctx.schemas.errors
@@ -1821,6 +1835,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         effective_fallback=effective_fallback,
         profile_override=profile,
         verifier_slot=verifier_slot,
+        checks=checks,
     )
     if role == Role.HYPOTHESIS_HUNTER:
         cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
@@ -3710,7 +3725,8 @@ def _claim_adjudications(
                               warrants=claim_warrants, warrant_policy_enabled=warrants_enabled,
                               verifier_cell_ids=verifier_cell_ids, judge_verdicts=claim_judge_verdicts,
                               r3_tiebreak_enabled=tiebreak_enabled,
-                              verifier_panel=VerifierPanel.from_rows(_verifier_slots(ctx), indep_rows))
+                              verifier_panel=VerifierPanel.from_rows(_verifier_slots(ctx), indep_rows),
+                              verifier_facts=VerifierFacts.from_rows(_verifier_slots(ctx), indep_rows))
         decisions.append((claim, relations, decision))
     return decisions
 
@@ -4684,7 +4700,7 @@ def _review_verifier(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[
         result.independence.setdefault(claim.claim_id, []).append({
             "verifier_cell_id": verifier.cell_id, "independent": False, "provider_distinct": False,
             "verifier_model_distinct": verifier_model_distinct, "review_id": None, "gap_ids": sorted(gap.gap_id for gap in terminal), "status": verifier.record.status.value,
-            **_panel_row(verifier, group["cells"], terminal)})
+            **_verifier_facts(verifier, group["cells"], terminal)})
         return
     seen = _seen(verifier)
     found, failed = _relations(ctx, verifier, claim.claim_id, verifier.outcome.result.get("proposed_relations", ()),
@@ -4710,7 +4726,7 @@ def _review_verifier(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[
         "verifier_model_distinct": verifier_model_distinct,
         "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim.claim_id}),
         "gap_ids": sorted(gap.gap_id for gap in gaps), "status": verifier.record.status.value,
-        **_panel_row(verifier, group["cells"], gaps)})
+        **_verifier_facts(verifier, group["cells"], gaps)})
     actor = _actor(verifier)
     check_path = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
     has_verified_request_check = (request_bytes is not None or replayed_check is not None) and check_path.is_file()
@@ -5389,7 +5405,9 @@ class _StreamingClaimState:
     )
     blind_verifier_cell_ids: set[str] = field(default_factory=set)
     reachability: Any = None                    # what the gate found; None when it did not look
+    judged: tuple[Mapping[str, Any], ...] = ()  # the places at which it looked
     verifier_sources: dict[int, _VerifierSource] = field(default_factory=dict)      # by round
+    handover_round: int | None = None           # only the verifiers look in it, see ``_hand_over_checks``
     judge_runs: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = field(default_factory=list)
     unselected_judging: dict[str, Any] | None = None
     provisional_verdicts: list[JudgeVerdict] = field(default_factory=list)
@@ -5491,6 +5509,7 @@ class _StreamingPackageState:
     bounce_fulfillment_counts: dict[int, tuple[int, int]] = field(default_factory=dict)
     selective_bounced_once: bool = False
     max_executed_bounce: int = 0
+    max_reanalysed_bounce: int = 0              # later rounds only handed checks over to verifiers
     entered_team_body: bool = False
     failed_early: bool = False
     discovery_finished: bool = False
@@ -6314,7 +6333,7 @@ def _build_settled_claim_spool_payload(
                     "review_id": None,
                     "gap_ids": sorted(gap.gap_id for gap in terminal),
                     "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
-                    **_panel_row(verifier, reds_up_to_b, terminal),
+                    **_verifier_facts(verifier, reds_up_to_b, terminal),
                 })
                 continue
             earlier = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
@@ -6349,7 +6368,7 @@ def _build_settled_claim_spool_payload(
                 "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
                 "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
                 "status": verifier.record.status.value,
-                **_panel_row(verifier, reds_up_to_b, indep_gaps),
+                **_verifier_facts(verifier, reds_up_to_b, indep_gaps),
                 "audit": {
                     "schema": "appsec-review/verifier-structure-capture/1",
                     "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
@@ -6650,7 +6669,7 @@ def _claim_state_inputs(pkg_state: _StreamingPackageState, cs: _StreamingClaimSt
             and cell.cell_id in cs.blind_verifier_cell_ids},
         "judge_verdicts": list(cs.provisional_verdicts),
         "r3_tiebreak_enabled": _r3_tiebreak_enabled(ctx),
-        "verifier_panel": _streaming_panel(ctx, cs),
+        **_streaming_verifiers(ctx, cs),
     }
 
 
@@ -7507,14 +7526,14 @@ def _gate_package_claims(
         with pkg_state.lock:
             for cs in waiting:
                 record = records[cs.claim.claim_id]
-                cs.reachability = record.reachability
+                cs.reachability, cs.judged = record.reachability, record.places
                 if not record.goes_on:
                     _set_claim_aside_under_lock(pkg_state, cs, record.outcome.value)
             to_dispatch = _flush_buffered_candidates_under_lock(pkg_state)
             for cs, tier, lead_ids in built:
                 _register_sca_claim_under_lock(pkg_state, cs, lead_ids)
                 record = records[cs.claim.claim_id]
-                cs.reachability = record.reachability
+                cs.reachability, cs.judged = record.reachability, record.places
                 if not record.goes_on:
                     _set_claim_aside_under_lock(pkg_state, cs, record.outcome.value)
                 elif (dispatched := _admit_sca_claim_under_lock(pkg_state, cs, tier)) is not None:
@@ -7808,6 +7827,8 @@ def _on_streaming_verify_refute_inner(
             cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
             widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
             origin_red_actors = tuple(_actor(c) for c in cs.canonical_red_cells_up_to(bounce_index))
+            handover = cs.handover_round == bounce_index
+            blues_before = cs.verifier_runs[-1][1] if cs.verifier_runs else ()
 
         teams_cfg = ctx.settings.teams
         claim_view, added = _claim_view_for_bounce(
@@ -7824,7 +7845,7 @@ def _on_streaming_verify_refute_inner(
             "package": document,
         }
         blues: tuple[_Cell, ...] = ()
-        if teams_cfg.blue_per_team > 0:
+        if teams_cfg.blue_per_team > 0 and not handover:
             blues = (
                 _cell(
                     ctx,
@@ -7855,8 +7876,9 @@ def _on_streaming_verify_refute_inner(
             before = cs.verifier_sources.get(bounce_index - 1)
             asked = [cell for bounce, _blues, cell, _found, _independent in cs.verifier_runs
                      if bounce == bounce_index - 1]
-            reachability = cs.reachability
-        source = _verifier_source(ctx, cur_work, claim, claim_view, reachability=reachability, before=before, asked=asked)
+            reachability, judged = cs.reachability, cs.judged
+        source = _verifier_source(ctx, cur_work, claim, claim_view, reachability=reachability, judged=judged,
+                                  before=before, asked=asked)
         with pkg_state.lock:
             cs.verifier_sources[bounce_index] = source
         verifiers = _verifier_cells(
@@ -7941,7 +7963,8 @@ def _on_streaming_verify_refute_inner(
             for cell in (*blues, *verifiers):
                 _record(result, cell)
             cs = pkg_state.claims_by_id[claim_id]
-            cs.blue_runs.append((bounce_index, blues))
+            if not handover:
+                cs.blue_runs.append((bounce_index, blues))
             for narr in blue_narrs:
                 cs.round_narratives.append((bounce_index, narr))
             for rel in (*blue_found_all, *(rel for check in checked for rel in check.found)):
@@ -7959,7 +7982,8 @@ def _on_streaming_verify_refute_inner(
             for check in checked:
                 if check.blind:
                     cs.blind_verifier_cell_ids.add(check.cell.cell_id)
-                cs.verifier_runs.append((bounce_index, blues, check.cell, check.found, check.independent))
+                cs.verifier_runs.append((bounce_index, blues_before if handover else blues, check.cell, check.found,
+                                         check.independent))
 
         handle.record_transition(
             "verify_refute_completed",
@@ -8116,6 +8140,71 @@ def _synthesize_missing_predicate_requests(
     return synthesized
 
 
+def _has_reusable_cells(ctx: ReviewContext, pkg_state: _StreamingPackageState) -> bool:
+    return _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
+        getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None)
+
+
+def _verifiers_affordable(ctx: ReviewContext, pkg_state: _StreamingPackageState) -> bool:
+    """Whether the budget still has room for a turn of each verifier."""
+    if _is_aborted(ctx):
+        return False
+    if _has_reusable_cells(ctx, pkg_state):
+        return True
+    return bool(getattr(ctx, "allow_new_calls", True)) and all(
+        not getattr(profile, "enabled", True)
+        or _can_afford_cell_turn(ctx.budget, input_tokens=profile.max_input_tokens, output_tokens=profile.max_output_tokens,
+                                 replay=os.environ.get(MODE_ENVIRONMENT) == "replay")
+        for profile in _verifier_profiles(ctx, lane=pkg_state.work.lane))
+
+
+def _hand_over_checks(
+    coord: _StreamingCoordinator,
+    pkg_state: _StreamingPackageState,
+    claim_id: str,
+    handle: PipelineHandle,
+    decision: Adjudication,
+    facts: VerifierFacts | None,
+    *,
+    bounce_index: int,
+) -> bool:
+    """Start round ``bounce_index`` for the verifiers alone when ``checks_owed``; ``False`` when there is no such round.
+
+    Takes the package lock itself.
+    """
+    with pkg_state.lock:
+        cs = pkg_state.claims_by_id[claim_id]
+        source = cs.verifier_sources.get(bounce_index - 1)
+        if cs.handover_round is not None or source is None or not checks_owed(
+                decision, facts, handed=source.context.checks.handed):
+            return False
+    if not _verifiers_affordable(pkg_state.ctx, pkg_state):
+        return False
+    with pkg_state.lock:
+        cs.handover_round = bounce_index
+        entities = cs.entities_by_bounce.setdefault(
+            bounce_index, cs.entities_by_bounce.get(bounce_index - 1, pkg_state.initial_work.entities))
+        cs.extra_widened_by_bounce.setdefault(bounce_index, cs.extra_widened_by_bounce.get(bounce_index - 1, ()))
+        pkg_state.max_executed_bounce = max(pkg_state.max_executed_bounce, bounce_index)
+        pkg_state.entities_by_round[bounce_index] = tuple(sorted(
+            {*pkg_state.entities_by_round.get(bounce_index, pkg_state.initial_work.entities), *entities}))
+    handle.record_transition(
+        "checks_handed_over", claim_id, package_id=pkg_state.work.package_id, bounce_index=bounce_index,
+        detail=f"{len(facts.unread)} places" if facts is not None else "",
+    )
+    handle.submit_verify_refute(
+        (pkg_state, claim_id, bounce_index),
+        bounce_index=bounce_index,
+        spool_payload={
+            "kind": "verify_refute",
+            "package_id": pkg_state.work.package_id,
+            "claim_id": claim_id,
+            "bounce_index": bounce_index,
+        } if coord.spool is not None else None,
+    )
+    return True
+
+
 def _on_streaming_judge_settle(
     coord: _StreamingCoordinator,
     payload: tuple[_StreamingPackageState, str, int],
@@ -8153,13 +8242,14 @@ def _on_streaming_judge_settle_inner(
             claim_ents = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
             cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
             widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
+            handover = cs.handover_round == bounce_index
 
         judge_settings = ctx.settings.judge
         plans: list[_JudgePlan] = []
         unselected_entry: dict[str, Any] | None = None
         disabled_gap: Gap | None = None
 
-        if judge_settings is not None:
+        if judge_settings is not None and not handover:
             judge_profile = _profile_for(ctx, Role.ADJUDICATION_JUDGE)
             if not judge_profile.enabled:
                 unselected_entry = {"selected": False, "reason": "model_profile_disabled"}
@@ -8294,7 +8384,7 @@ def _on_streaming_judge_settle_inner(
                 and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
-            verifier_panel = _streaming_panel(ctx, cs)
+            verifier_answers = _streaming_verifiers(ctx, cs)
             prior_digests = set(cs.prior_digests)
             claim_requests = list(cs.all_requests.values())
             current_entities = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
@@ -8336,7 +8426,7 @@ def _on_streaming_judge_settle_inner(
             verifier_cell_ids=verifier_cell_ids,
             judge_verdicts=claim_judge_verdicts,
             r3_tiebreak_enabled=tiebreak_enabled,
-            verifier_panel=verifier_panel,
+            **verifier_answers,
         )
 
         outside_anchor_gaps: list[Gap] = []
@@ -8415,37 +8505,14 @@ def _on_streaming_judge_settle_inner(
 
         red_role = Role.RED_TEAM_ANALYST if pkg_state.work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
         red_prof = _profile_for(ctx, red_role, lane=pkg_state.work.lane)
-        verifier_profiles = _verifier_profiles(ctx, lane=pkg_state.work.lane)
-        replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
-        has_reusable = _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
-            getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None
-        )
-        budget_allows = (
-            not _is_aborted(ctx)
-            and (bool(getattr(ctx, "allow_new_calls", True)) or has_reusable)
-            and (
-                has_reusable
-                or (
-                    (
-                        not getattr(red_prof, "enabled", True)
-                        or _can_afford_cell_turn(
-                            ctx.budget,
-                            input_tokens=red_prof.max_input_tokens,
-                            output_tokens=red_prof.max_output_tokens,
-                            replay=replay,
-                        )
-                    )
-                    and all(
-                        not getattr(ver_prof, "enabled", True)
-                        or _can_afford_cell_turn(
-                            ctx.budget,
-                            input_tokens=ver_prof.max_input_tokens,
-                            output_tokens=ver_prof.max_output_tokens,
-                            replay=replay,
-                        )
-                        for ver_prof in verifier_profiles
-                    )
-                )
+        budget_allows = _verifiers_affordable(ctx, pkg_state) and (
+            _has_reusable_cells(ctx, pkg_state)
+            or not getattr(red_prof, "enabled", True)
+            or _can_afford_cell_turn(
+                ctx.budget,
+                input_tokens=red_prof.max_input_tokens,
+                output_tokens=red_prof.max_output_tokens,
+                replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
             )
         )
 
@@ -8463,23 +8530,21 @@ def _on_streaming_judge_settle_inner(
         with pkg_state.lock:
             pkg_state.claims_by_id[claim_id].prior_digests.add(elig.evidence_digest)
 
+        def settle(stop_reason: str) -> None:
+            if not _hand_over_checks(coord, pkg_state, claim_id, handle, decision, verifier_answers["verifier_facts"],
+                                     bounce_index=bounce_index + 1):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason=stop_reason
+                )
+
         if not elig.eligible:
-            _settle_streaming_claim(
-                coord,
-                pkg_state,
-                claim_id,
-                handle,
-                bounce_index=bounce_index,
-                stop_reason=elig.stop_reason or "settled",
-            )
+            settle(elig.stop_reason or "settled")
             return
 
         # Legacy selective_followup_enabled compatibility (max_reanalysis_bounces == 0).
         if max_bounces == 0 and selective_followup:
             if not claim_pending:
-                _settle_streaming_claim(
-                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="no_pending_requests"
-                )
+                settle("no_pending_requests")
                 return
             with pkg_state.lock:
                 if pkg_state.selective_bounced_once:
@@ -8487,14 +8552,7 @@ def _on_streaming_judge_settle_inner(
                 else:
                     already_selective = False
             if already_selective:
-                _settle_streaming_claim(
-                    coord,
-                    pkg_state,
-                    claim_id,
-                    handle,
-                    bounce_index=bounce_index,
-                    stop_reason="selective_followup_already_used",
-                )
+                settle("selective_followup_already_used")
                 return
 
         max_req_limit = ctx.settings.red_output.max_evidence_requests
@@ -8567,27 +8625,13 @@ def _on_streaming_judge_settle_inner(
             )
             decisions = select_packages_for_followup_round([pkg_input], max_followup_packages=1)
             if not decisions or not decisions[0].selected:
-                _settle_streaming_claim(
-                    coord,
-                    pkg_state,
-                    claim_id,
-                    handle,
-                    bounce_index=bounce_index,
-                    stop_reason="selective_followup_not_selected",
-                )
+                settle("selective_followup_not_selected")
                 return
             with pkg_state.lock:
                 already_used = pkg_state.selective_bounced_once
                 pkg_state.selective_bounced_once = True
             if already_used:
-                _settle_streaming_claim(
-                    coord,
-                    pkg_state,
-                    claim_id,
-                    handle,
-                    bounce_index=bounce_index,
-                    stop_reason="selective_followup_already_used",
-                )
+                settle("selective_followup_already_used")
                 return
 
         raw_questions: list[str] = [
@@ -8704,6 +8748,7 @@ def _on_streaming_reanalysis_inner(
             )
             pkg_state.last_bounce_added_entities = newly_added_entities
             pkg_state.max_executed_bounce = max(pkg_state.max_executed_bounce, next_b)
+            pkg_state.max_reanalysed_bounce = max(pkg_state.max_reanalysed_bounce, next_b)
             existing_round_ents = set(pkg_state.entities_by_round.get(next_b, pkg_state.initial_work.entities))
             pkg_state.entities_by_round[next_b] = tuple(sorted(existing_round_ents | set(claim_widened_entities)))
 
@@ -8727,7 +8772,7 @@ def _on_streaming_reanalysis_inner(
                 and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
-            verifier_panel = _streaming_panel(ctx, cs)
+            verifier_answers = _streaming_verifiers(ctx, cs)
 
         warrants_enabled = _warrants_enabled(ctx)
         tiebreak_enabled = _r3_tiebreak_enabled(ctx)
@@ -8748,7 +8793,7 @@ def _on_streaming_reanalysis_inner(
             verifier_cell_ids=verifier_cell_ids,
             judge_verdicts=claim_judge_verdicts,
             r3_tiebreak_enabled=tiebreak_enabled,
-            verifier_panel=verifier_panel,
+            **verifier_answers,
         )
         known_seeds: list[dict[str, Any]] = []
         if prev_decision.state in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
@@ -9021,23 +9066,21 @@ def _on_streaming_reanalysis_inner(
             updated_rels = list(cs.all_relations.values())
             prior_digests = set(cs.prior_digests)
 
+        def settle(stop_reason: str) -> None:
+            if not _hand_over_checks(coord, pkg_state, claim_id, handle, prev_decision, verifier_answers["verifier_facts"],
+                                     bounce_index=next_b):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason=stop_reason
+                )
+
         if not red_ok:
-            _settle_streaming_claim(
-                coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="reanalysis_red_failed"
-            )
+            settle("reanalysis_red_failed")
             return
 
         new_digest = compute_claim_evidence_digest(updated_claim, updated_rels)
         max_bounces = int(getattr(ctx.settings.rounds, "max_reanalysis_bounces", 0))
         if max_bounces > 0 and new_digest in prior_digests and not newly_added_entities:
-            _settle_streaming_claim(
-                coord,
-                pkg_state,
-                claim_id,
-                handle,
-                bounce_index=next_b,
-                stop_reason="unchanged_evidence_digest",
-            )
+            settle("unchanged_evidence_digest")
             return
 
         handle.submit_verify_refute(
@@ -9130,7 +9173,7 @@ def _finalize_streaming_package(
                     "review_id": None,
                     "gap_ids": sorted(gap.gap_id for gap in terminal),
                     "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
-                    **_panel_row(verifier, reds_up_to_b, terminal),
+                    **_verifier_facts(verifier, reds_up_to_b, terminal),
                 })
                 continue
 
@@ -9166,7 +9209,7 @@ def _finalize_streaming_package(
                 "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
                 "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
                 "status": verifier.record.status.value,
-                **_panel_row(verifier, reds_up_to_b, indep_gaps),
+                **_verifier_facts(verifier, reds_up_to_b, indep_gaps),
                 "audit": {
                     "schema": "appsec-review/verifier-structure-capture/1",
                     "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
@@ -9300,7 +9343,8 @@ def _finalize_streaming_package(
             result.gaps.append(g)
         result.obligations = snap_team.obligations
         last_known = known
-        stable = stable + 1 if fp == previous_fp else 0
+        if r_idx <= pkg_state.max_reanalysed_bounce or fp != previous_fp:   # checks handed over are no further search
+            stable = stable + 1 if fp == previous_fp else 0
         previous_fp = fp
         round_doc: dict[str, Any] = {
             "round": r_idx,
@@ -9342,7 +9386,7 @@ def _finalize_streaming_package(
         stop = "lane_aborted"
     elif stable >= ctx.settings.rounds.stable_rounds_required:
         stop = "stable"
-    elif max_r == 0 and round_exhausted is not None:
+    elif pkg_state.max_reanalysed_bounce == 0 and round_exhausted is not None:
         stop = str(round_exhausted)
     else:
         stop = "max_rounds"

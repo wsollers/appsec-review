@@ -56,7 +56,7 @@ from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
-from appsec_review.graph.contract import QUERY_CODE_GRAPH
+from appsec_review.graph.contract import GRAPH_INDEX, QUERY_CODE_GRAPH
 from appsec_review.retrieval import short_rows
 from appsec_review.retrieval.neighborhood import QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.retrieval.short_rows import SHORT_MODES
@@ -2374,7 +2374,11 @@ def _read_source(core: Any, tool: str, parameters: Mapping[str, Any], capability
     if tool == READ_SOURCE_TOOL:
         if reader is None:
             raise RetrievalGap("the source snapshot can't be read")
-        response = reader.answer(parameters, indexes=capability.indexes, max_lines=max_window_lines, room=room)
+        # Where graph rows are bound to a scope, one is judged by the rest of its row, which this answer doesn't have:
+        # named after it, the lines would be dropped with it.
+        bound = capability.graph_scopes or capability.read_view_sha256 is None
+        indexes = tuple(name for name in capability.indexes if not bound or name != GRAPH_INDEX) or ("source",)
+        response = reader.answer(parameters, indexes=indexes, max_lines=max_window_lines, room=room)
     else:
         response = core.read_excerpt(**dict(parameters))
         rows = response.get("results")
@@ -2397,6 +2401,9 @@ def _read_source(core: Any, tool: str, parameters: Mapping[str, Any], capability
             key: value for key, value in place.items() if key not in {"identity", "kind", "index", "name"}}}]}
     if capability.scanner_blind:
         response = sanitize_retrieval_response(tool, response, capability=capability, scanner_blind=True)
+    if not response.get("results") and not response.get("coverage_gaps"):
+        # Without a reason an empty answer would read as "there is nothing".
+        response = {**response, "coverage_gaps": ["the lines can't be shown here. This doesn't mean that there is nothing"]}
     return response
 
 
@@ -3473,18 +3480,22 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
     known = set(seen) | granted
     kept: list[Any] = []
     places: list[int] = []
-    withheld = 0
+    withheld, unjudged = 0, []
     for place, row in enumerate(rows):
         scoped, dropped = _scope_row(tool, row, capability, known, locator_paths)
         withheld += dropped
+        if scoped is None and (at := _without_scope_data(row)) is not None:
+            unjudged.append(at)
         if scoped is not None:
             kept.append(scoped)
             places.append(place)
     used = len(rows)
     manifest = response.get("index_manifest") if isinstance(response.get("index_manifest"), Mapping) else {}
     pagination = response.get("pagination") if isinstance(response.get("pagination"), Mapping) else {}
-    gaps = response.get("coverage_gaps", ()) or ()
-    notes, notes_omitted = [str(item)[:256] for item in gaps[:20]], len(gaps) > 20
+    gaps = [*(f"{at} was found and can't be shown: our own row lacks what the scope check needs. "
+              "This doesn't mean that there is nothing" for at in unjudged[:3]),
+            *(response.get("coverage_gaps", ()) or ())]
+    notes, notes_omitted = [str(item)[:256] for item in gaps[:20]], len(gaps) > 20 or len(unjudged) > 3
     if seen_notes is not None:
         fresh = _new_notes(notes, seen_notes, has_rows=bool(kept))
         notes, notes_omitted = fresh[:MAX_ECHOED_COVERAGE_GAPS], notes_omitted or len(notes) > min(
@@ -3865,6 +3876,15 @@ def _scope_row(tool: str, row: Any, capability: CellCapability,
         dropped += len(row.get("relationships", ()) or ()) - len(relationships)
         return {**row, "entity": entity, "relationships": relationships}, dropped
     return (row, 0) if _endpoints_in_scope(row, capability, known) else (None, 1)
+
+
+def _without_scope_data(row: Any) -> str | None:
+    """The place of a debug symbol whose row came without the artifact that the scope check reads; else ``None``."""
+    if not isinstance(row, dict) or row.get("index") != "debug_symbols" or (
+            isinstance(row.get("payload"), Mapping) and row["payload"].get("artifact_identity")):
+        return None
+    location = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+    return f"{location.get('path') or row.get('name') or row.get('identity')}:{location.get('start_line') or '?'}"
 
 
 def _endpoints_in_scope(row: Mapping[str, Any], capability: CellCapability,

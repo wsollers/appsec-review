@@ -1926,7 +1926,8 @@ def _verifier_rows(runs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
             continue
         counts = verifiers.get("decisions")
         groups = (("confirmed",), (UNCHECKED,), ("refuted", "confirmed_then_ruled_out"), ("verifiers_disagree", "verifiers_confirm_different_faults"),
-                  ("verifiers_undecided", "verifier_missing", "no_verifier_answered", "verifiers_are_finders"))
+                  ("verifiers_undecided", "verifier_missing", "no_verifier_answered", "verifiers_are_finders",
+                   "confirmed_with_a_check_elsewhere_unread"))
         rows.append((str(run["run_id"]), ", ".join(verifiers["models"]),
                      *("n/a" if counts is None else str(sum(counts.get(name, 0) for name in names)) for names in groups)))
     return rows

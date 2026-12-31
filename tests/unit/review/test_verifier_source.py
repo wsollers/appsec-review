@@ -297,6 +297,14 @@ def test_the_claimed_function_is_given_whole_unless_the_request_has_it():
     assert not context(given={"src/parser.cpp": set(range(1, 500))}).claimed
 
 
+def test_the_functions_where_the_gate_judged_the_claim_come_after_those_of_the_finder():
+    judged = [{"path": "src/parser.cpp", "line": 200, "from": ["finder", "rating"]}, {"path": "src/net.cpp", "line": 4, "from": ["evidence"]},
+              {"path": None, "line": None, "from": ["rating"]}, {"path": "src/gone.cpp", "line": 3, "from": ["rating"]}]
+    given = context(judged=judged)
+    assert list(held(given.claimed)) == ["src/parser.cpp", "src/net.cpp"] and held(given.claimed)["src/net.cpp"] == (1, 5, 5)
+    assert context(judged=judged[:1]) == context()
+
+
 def test_callers_say_whether_they_are_established():
     def call(caller, how="direct", certain=True):
         return Call(how=how, certain=certain, path="src/net.cpp", line=4, caller=caller, extent=(1, 5), builds=("b",))
@@ -437,6 +445,50 @@ def test_a_verifier_that_asks_for_lines_gets_them_and_the_receipt_says_which(tmp
     assert receipt["turns"][0]["retrievals"][0]["places"][0][:2] == ["src/net.cpp", 1]
 
 
+class DebugCore(CellCore):
+    """A core whose first row for each function is a debug symbol, as in a run with debug information."""
+
+    def find(self, *, kind, path=None, name=None, indexes=None, **_):
+        found = super().find(kind=kind, path=path, name=name)
+        if kind == "symbol":
+            found["results"] = [{**row, **more} for row in found["results"] for more in (
+                {"identity": f"asr:symbol:0{row['name']}", "index": "debug_symbols"},
+                {"identity": f"asr:symbol:1{row['name']}", "index": "analysis"}) if indexes is None or more["index"] in indexes]
+        return found
+
+
+ASKS = {"tool": "read_source", "parameters": {"locator": {"path": "src/net.cpp", "line": 4}}}
+FINDS = {"tool": "find", "parameters": {"kind": "symbol", "locator": {"path": "src/net.cpp", "line": 1}}}
+
+
+@pytest.mark.parametrize(("request_", "indexes", "shown", "withheld", "named"), [
+    (ASKS, ("analysis", "debug_symbols", "source"), ["asr:symbol:1on_packet"], 0, False),
+    (ASKS, ("debug_symbols", "source"), ["source_file:src/net.cpp"], 0, False),
+    (ASKS, ("debug_symbols",), [], 1, False),
+    (FINDS, ("analysis", "debug_symbols"), ["asr:symbol:1on_packet"], 1, True),
+], ids=["also-in-another-index", "in-no-other-index", "out-of-scope", "a-row-that-we-cannot-judge"])
+def test_a_debug_symbol_of_a_function_never_takes_its_lines_away(tmp_path, request_, indexes, shown, withheld, named):
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256, entities=(LEAD,),
+                       indexes=indexes, tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(request_), final(LEAD))
+    run(tmp_path, infer, core=DebugCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert [row["identity"] for row in answer["results"]] == shown and answer["withheld_out_of_scope"] == withheld
+    assert any("src/net.cpp:1" in note and "our own row" in note for note in answer["coverage_gaps"]) is named
+
+
+def test_lines_that_are_dropped_on_the_way_are_named(tmp_path, monkeypatch):
+    monkeypatch.setattr("appsec_review.review.cells.sanitize_retrieval_response",
+                        lambda tool, response, **_: {**response, "results": []})
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256,
+                       entities=("asr:symbol:" + "a" * 64,), scanner_blind=True,
+                       tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(ASKS), final(LEAD))
+    run(tmp_path, infer, core=CellCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert answer["results"] == [] and any("can't be shown" in note for note in answer["coverage_gaps"])
+
+
 @pytest.mark.parametrize(("request_", "status"), [
     ({"tool": "read_source", "parameters": {"locator": {"path": "a.js", "line": 1, "character": 1001}}}, "ok"),
     ({"tool": "read_source", "parameters": {"path": "a.js", "line": 1, "character": 1001}}, "ok"),
@@ -454,6 +506,32 @@ def test_a_verifier_reads_the_rest_of_a_long_line(tmp_path, request_, status):
     assert answer["status"] == status
     if status == "ok":
         assert answer["results"][0]["excerpt"] == "1| last();"
+
+
+class FunctionGraphCore(CellCore):
+    """A core whose first row for each function is from the code graph, as in every run with one."""
+
+    def find(self, *, kind, path=None, name=None, indexes=None, **_):
+        found = super().find(kind=kind, path=path, name=name)
+        if kind == "symbol":
+            found["results"] = [{**row, **more} for row in found["results"] for more in (
+                {"index": "graph"}, {"identity": f"symbol:z:{row['name']}", "index": "analysis"})
+                if indexes is None or more["index"] in indexes]
+        return found
+
+
+@pytest.mark.parametrize(("indexes", "shown"), [
+    (("analysis", "graph", "source"), "symbol:z:on_packet"),
+    (("graph", "source"), "source_file:src/net.cpp"),
+], ids=["also-in-another-index", "in-no-other-index"])
+def test_the_graph_row_of_a_function_never_takes_its_lines_away(tmp_path, indexes, shown):
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256,
+                       entities=("asr:symbol:" + "a" * 64,), scanner_blind=True, indexes=indexes,
+                       graph_scopes=("scope-1",), tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(ASKS), final(LEAD))
+    run(tmp_path, infer, core=FunctionGraphCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert [row["identity"] for row in answer["results"]] == [shown] and answer["results"][0]["excerpt"]
 
 
 @pytest.mark.parametrize("request_", [
@@ -502,11 +580,13 @@ def test_a_later_look_in_a_lane_holds_what_the_earlier_verifiers_named_as_missin
     monkeypatch.setattr(teams, "_verifier_profiles", lambda *_args, **_options: [SimpleNamespace(max_input_tokens=500_000)])
     at = {"path": "src/parser.cpp", "start_line": 200, "end_line": 200}
     ctx = SimpleNamespace(core=core, index_names=("source", "graph"), issue_gate=None, location=lambda _entity: at)
-    claim = SimpleNamespace(affected_entities=("sink",), preconditions=())
+    claim = SimpleNamespace(affected_entities=("sink",), preconditions=(), statement="copy")
     view = SimpleNamespace(document={"source": []}, with_extra=lambda ids: ("view", {name: f"K{at}" for at, name in enumerate(ids)}))
     work = SimpleNamespace(lane=Lane.HUNT)
     first = teams._verifier_source(ctx, work, claim, view)
     assert held(first.context.rows)["src/parser.cpp"][:2] == READ
+    judged = ({"path": "src/net.cpp", "line": 4, "from": ["rating"]},)
+    assert "src/net.cpp" in held(teams._verifier_source(ctx, work, claim, view, judged=judged).context.rows)
 
     receipt = tmp_path / "attempt-1.json"
     receipt.write_text(json.dumps({"turns": [], "compact_result": {"per_predicate": {

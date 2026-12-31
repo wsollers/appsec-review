@@ -522,7 +522,7 @@ def _verifier_lines(document: Mapping[str, Any] | None) -> list[str]:
     """The claims on which the verifiers have no joint result, apart from the findings."""
     if document is None:
         return []
-    lines = [f"## {verifier_results_view.TITLE}", "", verifier_results_view.NOTE, ""]
+    lines = [f"## {verifier_results_view.title(document)}", "", verifier_results_view.note(document), ""]
     lines += [f"- {label.lower()}: {plain(text)}" for label, text in verifier_results_view.summary_lines(document)]
     lines += [f"- {plain(text)}" for text in verifier_results_view.chain_lines(document)]
     rows = verifier_results_view.table_rows(document)
