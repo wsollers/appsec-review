@@ -872,8 +872,13 @@ again when that is switched on; see
 before the setting existed counts as `false`: its requests are the ones it was paid for, and its recorded
 answers can be used again. When such a run takes the setting, the first turn of a question stays the same,
 but later turns and reviews get other source and are asked again. Measured on the last two attempts of one
-large C++ run: 523 of 954 recorded answers were not used again, about $109 of $176 at the rate card. So
-switch it on for new runs, and for an older run only when better evidence is worth that price.
+large C++ run: 523 of 954 recorded answers were not used again, about $109 of $176 at the rate card.
+
+It is off by default. In a paid comparison on 139 questions of a large C++ run it found no new real defect
+and left all known ones where they were. Six right passes became undecided, and a question cost about 20 to
+28 percent more. Asked again, the same passes were lost with the setting and kept without it. The extra
+source mostly names more callers and overrides that aren't shown, which raises new doubts. Each question was
+asked only once or twice, so a rare find remains possible.
 
 Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its

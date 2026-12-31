@@ -1037,7 +1037,7 @@ same name in another class is read only if there is no better match. What was re
 
 #### Looking in the whole source
 
-What this part describes needs `whole_source_lookups`, except the rules about what a pass may rest on: these always hold. Without the
+What this part describes needs `whole_source_lookups`, which is [off by default](../operations/job_owasp_control_assessment.md#resume-and-invalidation), except the rules about what a pass may rest on: these always hold. Without the
 setting, only the listed files, the headers that the asked file includes and the sources beside them are searched, known callers
 are given only to an answer that speaks of callers, at most six definitions with 6,000 characters are sent, and nothing is said about
 queued work, released members or switches. Every request is then the same as before the setting existed.

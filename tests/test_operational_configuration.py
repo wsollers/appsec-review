@@ -622,6 +622,7 @@ def test_a_run_frozen_before_the_search_of_the_whole_source_keeps_its_requests_u
     after = json.loads(load_config("appsec-review.toml").resolved_json)
     before, off = deepcopy(after), deepcopy(after)
     settings = [value["jobs"]["job_owasp_control_assessment"]["settings"] for value in (after, before, off)]
+    settings[0]["whole_source_lookups"] = True
     del settings[1]["whole_source_lookups"]
     settings[2]["whole_source_lookups"] = False
     assert [parse_resolved_settings(value).whole_source_lookups for value in settings] == [True, False, False]

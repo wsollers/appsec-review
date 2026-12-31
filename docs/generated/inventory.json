@@ -35217,7 +35217,7 @@
             "version": "2025"
           }
         },
-        "whole_source_lookups": true,
+        "whole_source_lookups": false,
         "wider_repeats": true
       },
       "specialized_workers": {},
@@ -56221,7 +56221,7 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "e61f3b3d85c5f894dac422147bbc3f69d59cfc01c1afed8c84f65859826ec386",
+    "appsec-review.toml": "6e1ba6af01398ff6283c67f1da2bed48cc81b3511cea13d0ab3ae2dcb2c78e2f",
     "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
     "docs/intelligence-buckets.json": "60e6e0374c8cb69b3aa6e2e1b051d4a79f22a8efd9565194779e6d848be0cdbd",
     "pipeline/guidance/registry.json": "cd50ebe46d803b99c4048a76b4fc7f1b6bd40de9dfa050153a0703aacd7986e3",
