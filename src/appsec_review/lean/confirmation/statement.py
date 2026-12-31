@@ -33,6 +33,7 @@ KINDS = {
 
 #: A called function with at most this many places that can fail is part of the operation that calls it.
 SMALL_HELPER = 12
+USES_MEMORY = re.compile(r"\b(?:load\w*|store\w*|Libc\.\w+|check(?:Index|Ref|Element)) .*\(site (\d+)\)")
 # These models look at the source before the destination. A length that is too large for both is reported as a read.
 COPIES = r"Libc\.(?:memcpy|memmove|strcpy|strncat|sn?printf) .*\(site (\d+)\)"
 
@@ -141,7 +142,7 @@ class _Places:
         """The reported line calls a modeled function. If it is a small helper, such as a copy, it fails in there."""
         inside = self.below(callee)
         named = {m for m in inside if m in self.hit}
-        sites = {m: set(self.store.lines_of(m)) for m in inside}
+        sites = {m: {int(n) for n in USES_MEMORY.findall(self.texts[m])} for m in inside if m in self.texts}
         if not named and not 0 < sum(map(len, sites.values())) <= SMALL_HELPER:
             return
         if not named:
