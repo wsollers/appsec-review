@@ -2146,6 +2146,7 @@ def render_workbench_html(
     attachment_blocks: Sequence[Any],
     coverage_blocks: Sequence[Any],
     reference_blocks: Sequence[Any],
+    unchecked_blocks: Sequence[Any] = (),
     verification_fn: Any,
     classify_fix_fn: Any,
     poc_interp_fn: Any,
@@ -2157,7 +2158,10 @@ def render_workbench_html(
     dossier_links: Mapping[str, str] | None = None,
     companion_links: Mapping[str, str] | None = None,
 ) -> str:
-    """Render the self-contained developer workbench HTML for ``final-report.json``."""
+    """Render the self-contained developer workbench HTML for ``final-report.json``.
+
+    ``unchecked_blocks`` is a section of its own between the confirmed cards and those of the backlog.
+    """
     for row in dossiers:
         if row.document is not None and row.document.get("schema") != DOSSIER_SCHEMA:
             raise ValueError(f"unsupported dossier model for {row.dossier_id}")
@@ -2214,18 +2218,25 @@ def render_workbench_html(
     if apart_cards:
         toc_items[2:3] = [("findings", f"Developer workbench findings ({len(main_cards)})"),
                           ("lean-refuted", f"{LEAN_SECTION} ({len(apart_cards)})")]
+    confirmed_cards, backlog_cards = main_cards, []
+    if unchecked_blocks:
+        at = next(index for index, (anchor, _label) in enumerate(toc_items) if anchor == "findings") + 1
+        toc_items.insert(at, (unchecked_blocks[0].anchor, unchecked_blocks[0].text))
+        confirmed_cards = [card for card in main_cards if card.rank_id.startswith("F")]
+        backlog_cards = [card for card in main_cards if not card.rank_id.startswith("F")]
     toc_html = "".join(
         f'<li class="l1"><a href="#{esc_line(anchor)}">{esc_line(lbl)}</a></li>'
         for anchor, lbl in toc_items
     )
 
     cards_html = (
-        _scrub_html_redactions("\n".join(_render_card_html(c) for c in main_cards))
-        if main_cards
+        _scrub_html_redactions("\n".join(_render_card_html(c) for c in confirmed_cards))
+        if confirmed_cards
         else (
             '<div class="wb-empty" data-empty-findings="true">'
             + (esc_line(NONE_LEFT) if apart_cards else
-               f"No confirmed or verification-backlog findings recorded. {esc_line(not_clean_notice)}")
+               f"No confirmed {'' if unchecked_blocks else 'or verification-backlog '}findings recorded. "
+               f"{esc_line(not_clean_notice)}")
             + "</div>"
         )
     )
@@ -2234,6 +2245,11 @@ def render_workbench_html(
         + _scrub_html_redactions("\n".join(_render_card_html(c) for c in apart_cards)) + "</div>"
         if apart_cards else ""
     )
+
+    unchecked_html = _scrub_html_redactions("\n".join(filter(None, (_block(b) for b in unchecked_blocks))))
+    if backlog_cards:
+        unchecked_html += ('\n<h2 class="l1" id="backlog-findings">Verification backlog findings</h2>\n<div class="wb-cards">'
+                           + _scrub_html_redactions("\n".join(_render_card_html(c) for c in backlog_cards)) + "</div>")
 
     pre_coverage_html = "\n".join(
         filter(
@@ -2311,7 +2327,7 @@ def render_workbench_html(
         _render_toolbar_html(cards),
         '<div id="wb-empty-filter" class="wb-empty" hidden>No findings match the active search or filter criteria.</div>',
         f'<div class="wb-cards" id="wb-cards">{cards_html}</div>',
-        *((apart_html,) if apart_html else ()),
+        *(part for part in (unchecked_html, apart_html) if part),
         tail_blocks_html,
         '<details class="provenance-details wb-global-provenance" open>'
         "<summary>Run-level artifact bindings &amp; certified dossier references</summary>"

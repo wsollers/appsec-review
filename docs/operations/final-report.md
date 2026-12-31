@@ -263,7 +263,9 @@ fails the job. No optional producer's latest pointer is read during report assem
   never patches, source or PDF bytes; `capabilities` preserves exact disposition/counts;
 - `verification_backlog`: the supported packages, labelled `not_independently_confirmed`, or `confirmed_without_machine_check`
   when every verifier confirmed the claim but no machine check could judge the missing bound. The report counts the
-  latter above the backlog as findings that need a human decision before shipping;
+  latter above the backlog as findings that need a human decision before shipping, and lists them after the
+  confirmed findings under ["Confirmed by all verifiers, automatic check
+  incomplete"](inference-security-review.md#two-independent-verifiers);
 - `withheld`: withheld packages with their reasons;
 - `effectiveness_funnel.costs`: the rate-card estimate (not billing) of every model call the run had
   logged when `load.accepted_gate` ran. The figures are read from `data/logs/pipeline.jsonl` once and
