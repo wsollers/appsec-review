@@ -430,6 +430,16 @@ $Out += ConvertTo-LinuxPath '\\wsl.localhost\Ubuntu\home\x\c.py'
     assert done["out"] == [r"D:\WSL\Ubuntu\ext4.vhdx", r"E:\o\x.vhdx", hint, hint, "/mnt/c/a b/c.py", "/home/x/c.py"]
 
 
+@pytest.mark.parametrize("registry", ["", "Write-Error 'Cannot find path'"], ids=["no-entry", "no-key"])
+def test_a_profile_that_is_not_loaded_is_named_as_the_reason(powershell: Callable[..., Any], registry: str) -> None:
+    done = powershell(f"""
+function Get-ChildItem {{ [CmdletBinding()]param($Path) {registry} }}
+$Out = foreach ($name in '', 'Ubuntu') {{ try {{ Get-WslDisk $name }} catch {{ "$_" }} }}
+""")
+    assert len(done["out"]) == 2
+    assert all("no WSL distribution" in line and "profile is loaded" in line for line in done["out"])
+
+
 def test_wsl_that_does_not_answer_is_asked_again(powershell: Callable[..., Any]) -> None:
     done = powershell(r"""
 . '@SCRIPT@'

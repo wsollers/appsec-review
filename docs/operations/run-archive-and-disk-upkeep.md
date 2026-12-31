@@ -278,6 +278,9 @@ The upload uses the GitHub CLI sign-in of the archive account on Windows, or `GH
 compaction needs write access to the disk file. If the distribution was imported with administrator rights, your
 account may not have it; the pass then reports the compaction as failed.
 
+Windows shows a WSL distribution only while its user's profile is loaded. Start the script signed in or from a
+scheduled task of that user; a remote start through WMI ends with an error that says so.
+
 ## Single steps
 
 `run-upkeep.py` is the part inside WSL. It needs Python 3.10 and, for the archive, `GH_TOKEN`. Each step can be

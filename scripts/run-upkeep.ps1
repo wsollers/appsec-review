@@ -76,7 +76,10 @@ function Read-Json([string]$Path) {
 
 function Get-WslDisk([string]$Name) {
     $root = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
-    $found = @(Get-ChildItem $root | Get-ItemProperty)
+    $found = @(Get-ChildItem $root -ErrorAction SilentlyContinue | Get-ItemProperty)
+    if (-not $found) {
+        throw "Windows shows no WSL distribution to $env:USERNAME. It shows them only while that user's profile is loaded: sign in, or use a scheduled task of that user"
+    }
     $picked = if ($Name) { $found | Where-Object { $_.DistributionName -eq $Name } }
               else { $found | Where-Object { $_.PSChildName -eq (Get-ItemProperty $root).DefaultDistribution } }
     if (-not $picked -or $picked.DistributionName -like 'docker-desktop*') {
