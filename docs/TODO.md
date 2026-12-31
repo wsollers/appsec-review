@@ -204,6 +204,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-183 | [Use one list of C and C++ file endings in review and reachability](#t-183-use-one-list-of-c-and-c-file-endings-in-review-and-reachability) | review | open |
 | T-184 | [Give each job an implementation identity of its own code again](#t-184-give-each-job-an-implementation-identity-of-its-own-code-again) | pipeline | open |
 | T-185 | [Name the identical binary when a debug-symbol lookup finds a duplicate](#t-185-name-the-identical-binary-when-a-debug-symbol-lookup-finds-a-duplicate) | evidence | open |
+| T-186 | [Report gaps of the two older Lean jobs as records](#t-186-report-gaps-of-the-two-older-lean-jobs-as-records) | pipeline | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3253,6 +3254,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** store in the index which binary holds the records of a duplicate. A lookup for the duplicate then either gives the records of that binary, marked as such, or a gap that names it. `deduplicated_of` holds the text `indexed_deliverable_superset` when an object file was skipped because its program is indexed; record the program's identity there too. The index format changes, so show that indices of older runs can still be read.
 - **Done when:** a test with two identical binaries looks up both by identity and gets the records or a gap with the other binary's identity for the second, and `complete` without records stays only for a binary that has none.
 - **Refs:** `src/appsec_review/retrieval/debug_symbols.py`, `src/appsec_review/jobs/job_debug_symbol_indexing/job.py` (`deduplicated_of`), `tests/unit/debug_symbols/test_first_party_dwarf_and_inlining.py` (`test_duplicate_cmake_build_artifacts_and_static_archives_deduplicated`).
+
+### T-186 — Report gaps of the two older Lean jobs as records
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `tests/test_gap_contract.py::test_every_registered_job_is_strict_or_explicitly_listed_as_legacy` fails: `job_lean_formalization` and `job_lean_finding_verification` set `strict_gaps=False` and aren't on the list of older jobs that may, and that list must not grow. The units of `job_lean_formalization` already return `producer-gap/1` records, so there only the flag is wrong. The units of `job_lean_finding_verification` return free text, `lean/fault_barrier.py` adds free text to every job that uses it, and the unit that publishes the summary reads the other units' gaps as text. `docs/architecture/lean-formalization-verification.md` names `strict_gaps = False` as part of the fault barrier, and a test of each job asserts it. Nothing is lost in a run: `gaps.jsonl` gets a record for each text, and since `413cf0cc8` no code outside the tests reads `strict_gaps`. Owner: the Lean Formalization work.
+- **Scope:** let the fault barrier and the units of `job_lean_finding_verification` return the records that `record_lean_gap` already creates, read their `reason` where the summary is built, set `strict_gaps=True` in both jobs, and correct the doc and the two tests. The reasons in the summary and the `gap_id` values in `gaps.jsonl` must stay the same. The results of the units change from text to records.
+- **Done when:** the test named above passes without a longer list, and a test of `job_lean_finding_verification` with a failing unit checks the unit's result with `validate_unit_output(..., strict_gaps=True)` and finds the same reasons in the summary as before.
+- **Refs:** `src/appsec_review/lean/fault_barrier.py` (`wrap_non_halting_unit`, `wrap_non_halting_job`), `src/appsec_review/jobs/job_lean_finding_verification/job.py` (`_publish_handler`, `_collect_recorded_gaps`), `src/appsec_review/jobs/job_lean_formalization/job.py`, `src/appsec_review/interchange.py` (`validate_unit_output`).
 
 ### T-5000 — Hunt packages reference their unit's context once
 
