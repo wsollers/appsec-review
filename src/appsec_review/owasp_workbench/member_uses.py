@@ -6,7 +6,7 @@ which an answer can't do. Nothing here says that a pointer has one owner.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 import re
 from typing import Any
 
@@ -17,7 +17,7 @@ from .c_subjects import FAMILY_LABELS, MEMORY_RELEASE
 from .named_code import MEMBER_USES
 from .read_focus import simple_name
 from .subject_selection import C_CPP
-from .whole_source import Code, Place, WholeSource, blank
+from .whole_source import DEFINE, Code, Place, WholeSource, blank
 
 MAX_MEMBERS = 3  # per answer
 MAX_FILES = 24  # read for one member
@@ -27,24 +27,33 @@ _WIDTH = 200
 
 side_context.register(MEMBER_USES, (
     " A `member_uses` entry is for a member that the asked function releases: how its class declares it, the constructors "
-    "and assignments that the class writes out, and the lines of the whole source that set the member, return it or hand it "
-    "on, each with its path. Lines that only use what it points to are counted in `plain_uses`. A class that writes out no "
-    "copy constructor or assignment has those of the compiler, unless a base or member forbids it. With `all_uses` true no "
-    "other line of the source names this member with its class; with false there can be more, so that the lines do not show "
-    "that the pointer has no other owner."))
+    "and assignments that the class writes out, and where else the source uses the member, each use with its path and line. "
+    "`plain_uses` counts the lines that surely keep no copy of its value: they compare or test it, or set or compare what it "
+    "points to. A class that writes out no copy constructor or assignment has those of the compiler, unless a base or member "
+    "forbids it. With `all_uses` true the source has no use of this member but these and releases of it. With false another "
+    "use is listed or can be missing, so that the pointer can have another owner: that is no proof of a single one."))
 
 _RELEASED = re.compile(
     r"\bdelete\b\s*(?:\[\s*\]\s*)?\(?\s*(?:this\s*->\s*)?([A-Za-z_]\w*)(?!\w|\s*(?:->|\.|::|\())"
     r"|\bc?free\s*\(\s*(?:\(\s*\w+\s*\*\s*\)\s*)?(?:this\s*->\s*)?([A-Za-z_]\w*)(?!\w|\s*(?:->|\.|::|\())")
 _ACCESS = re.compile(r"\b(public|private|protected)\s*:(?!:)")
-_ONLY_TESTED = re.compile(r"\s*\)*\s*(?:[=!]=|\?|&&|\|\||\)\s*(?:\{|return\b|$))")
-_TESTS = re.compile(r"(?:!|[=!]=|\b(?:if|while|assert\w*|\w*ASSERT\w*)\s*\()\s*(?:this\s*->\s*)?\Z")
-_ASSERTS = re.compile(r"\s*\w*(?:assert|ASSERT)\w*\s*\(")
-# Words for who holds the pointer or can get it. With a list that isn't complete any of them can be wrong.
-_SPEAKS_OF_OWNERS = re.compile(
-    r"(?i)\b(?:alias\w*|(?:co-?)?own(?:s|er|ers|ed|ership|ing)|(?:non-?)?cop(?:y|ies|ied|ying|yable)|shar(?:e|ed|es|ing)|hand(?:ed|s)?|"
-    r"expos\w+|escap\w+|assign\w*|transfer\w*|leak\w*|exclusive\w*|sole(?:ly)?|single|uniqu\w*|only|never|nobody|no[ -]one|nothing|none|"
-    r"nowhere|elsewhere|anywhere|other|another|else|second|twice|double|belongs?|private|getters?|accessors?|references?|callers?)\b")
+_OBJECT = r"(?:[A-Za-z_]\w*\s*(?:->|\.)\s*)*"  # `this->`, `table.`
+_PATH = r"\s*(?:(?:(?:->|\.)\s*[A-Za-z_]\w*(?!\w|\s*(?:\(|::)))\s*|\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*)+"
+_COMPARED = r"\s*[=!]="
+_RELEASES = (
+    (re.compile(rf"\bdelete\s*(?:\[\s*\]\s*)?{_OBJECT}\Z"), re.compile(r"\s*;")),
+    (re.compile(rf"(?<![\w.>:])(?:std::)?c?free\s*\(\s*{_OBJECT}\Z"), re.compile(r"\s*\)\s*;")))
+# The uses that surely keep no copy of the member's value, by what is before and after it. Whatever is none of these is listed.
+_KEEPS_NOTHING = (
+    (re.compile(""), re.compile(rf"{_COMPARED}|\s*(?:&&|\|\|)|\s*\.\s*(?:size|empty|length|capacity)\s*\(\s*\)")),
+    (re.compile(rf"[=!]=\s*{_OBJECT}\Z"), re.compile(r"\s*(?:[;),]|&&|\|\|)")),
+    (re.compile(rf"(?:\b(?:if|while)\s*\(|!|&&|\|\|)\s*{_OBJECT}\Z"), re.compile(r"\s*(?:\)|&&|\|\|)")),
+    (re.compile(""), re.compile(_PATH + _COMPARED)),
+    (re.compile(rf"\A(?:(?:else\s+)?if\s*\((?:[^=]|[=!<>]=)*\)|else\b)?\s*{_OBJECT}\Z"),
+     re.compile(_PATH + r"(?:(?:<<|>>|[-+*/%|&^])?=(?!=)|\+\+|--)")))
+_READS = re.compile(_PATH)
+_ADDRESS = re.compile(rf"(?<!&)&\s*{_OBJECT}\Z")
+_HARMLESS, _RELEASED_TOO, _READ, _OTHER = range(4)
 
 
 def releases(item: Mapping[str, Any]) -> bool:
@@ -65,11 +74,11 @@ def entries(whole: WholeSource, asked: Place, *, hide: Callable[[str], str]) -> 
         return []
     found, left = [], []
     for name in dict.fromkeys(one or other for one, other in _RELEASED.findall(text)):
-        if len(places := whole.declared(owner, name)) == 1:
-            if len(found) < MAX_MEMBERS:
-                found.append(_uses(whole, places[0], asked, hide))
-            else:
+        if places := whole.declared(owner, name):
+            if len(found) >= MAX_MEMBERS:
                 left.append(name)
+            else:
+                found.append(_uses(whole, places[0], asked, hide) if len(places) == 1 else _of_several(whole, places, hide))
     if left:
         found[-1]["also_released_but_not_looked_for"] = left
     return found
@@ -81,10 +90,19 @@ def _class_around(code: Code, line: int) -> str:
     return next((code.scopes[brace][1] for brace in code.around(start)[1:] if brace in code.scopes), "") if start >= 0 else ""
 
 
+def _of_several(whole: WholeSource, places: list[Place], hide: Callable[[str], str]) -> dict[str, Any]:
+    """The declarations of a member that builds declare differently; its uses are not looked for."""
+    lines = [f"{place.path}:{place.lines[0]}: {side_context.excerpt(whole.source(place.identity).lines, *place.lines, hide=hide)}"
+             for place in places]
+    return {"kind": MEMBER_USES, "name": places[0].name, "path": places[0].path, "lines": list(places[0].lines), "all_uses": False,
+            "text": "\n".join(["[declared more than once, so that its uses were not looked for]", *lines])}
+
+
 def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str], str]) -> dict[str, Any]:
     name, holder = simple_name(member.name), simple_name(member.name.rpartition("::")[0])
     word = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
-    lines: list[str] = []
+    lines: dict[int, list[str]] = {_RELEASED_TOO: [], _OTHER: []}
+    reads: dict[str, list[int]] = {}
     plain, complete, read, more = 0, True, 0, 0
     beside = {path for path, *_ in whole.holding(name)} - {path for path, *_ in whole.holding(name, holder)}
     files = sorted(whole.holding(name, holder), key=lambda one: (one[0] != asked.path, one[0] != member.path, one[0]))
@@ -93,7 +111,13 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
             complete = complete and text is not None and not word.search(text)
             continue
         code = blank(text)
-        if not word.search(code):
+        used = {text.count("\n", 0, define.start()) + 1: _OTHER for define in DEFINE.finditer(text) if word.search(define[3])}
+        for use in word.finditer(code):
+            number = code.count("\n", 0, use.start()) + 1
+            if not (path == asked.path and asked.lines[0] <= number <= asked.lines[1]
+                    or path == member.path and member.lines[0] <= number <= member.lines[1]):
+                used[number] = max(used.get(number, 0), _what_it_does(code, use))
+        if not used:
             continue
         read += 1
         if read > MAX_FILES:
@@ -101,44 +125,44 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
             continue
         shown, clean = code.split("\n"), hide(text).split("\n")
         same = len(clean) == len(shown)
-        for number, line in enumerate(shown, 1):
-            if (path == asked.path and asked.lines[0] <= number <= asked.lines[1]
-                    or path == member.path and member.lines[0] <= number <= member.lines[1]):
-                continue
-            kinds = [_gives_away(line, use) for use in word.finditer(line)]
-            if any(kinds):
-                if len(lines) < MAX_LINES:
-                    lines.append(f"{path}:{number}: {(clean if same else shown)[number - 1].strip()[:_WIDTH]}")
-                else:
-                    complete, more = False, more + 1
-            elif kinds:
+        for number, what in sorted(used.items()):
+            if what == _READ:
+                reads.setdefault(path, []).append(number)
+            elif what == _HARMLESS:
                 plain += 1
+            elif sum(map(len, lines.values())) < MAX_LINES:
+                lines[what].append(f"{path}:{number}: {(clean if same else shown)[number - 1].strip()[:_WIDTH]}")
+            else:
+                more += 1
     declared, access, copies = _class(whole, member, holder, hide)
     if len(copies) > MAX_MADE:
         complete, copies = False, [*copies[:MAX_MADE], f"[{len(copies) - MAX_MADE} more of them are not shown]"]
-    if more:
-        lines.append(f"[{more} more such lines are not shown]")
-    if read > MAX_FILES:
-        lines.append(f"[{read - MAX_FILES} more files with the member were not searched]")
+    left = [*([f"[{more} more such lines are not shown]"] if more else []),
+            *([f"[{read - MAX_FILES} more files with the member were not searched]"] if read > MAX_FILES else [])]
+    others = [*lines[_OTHER], *(f"{path}:{', '.join(map(str, numbers))}: reads a field or an element, which can again point into it"
+                                for path, numbers in reads.items())]
     text = "\n".join([*declared, *(["[constructors and assignments that the class writes out]", *copies] if copies else
                                    ["[the class writes out no constructor and no assignment]"]),
-                      *(["[lines that set the member or give it away]", *lines] if lines else
-                        ["[no other line that sets the member or gives it away was found]"])])
+                      *(["[other releases of the member]", *lines[_RELEASED_TOO]] if lines[_RELEASED_TOO] else []),
+                      *(["[other uses, which can set the member or keep its value]", *others] if others else
+                        ["[no other use that can set the member or keep its value was found]"]), *left])
     return {"kind": MEMBER_USES, "name": member.name, "path": member.path, "lines": list(member.lines), "access": access,
-            "all_uses": complete and not beside, "plain_uses": plain,
+            "all_uses": complete and not (beside or others or left), "plain_uses": plain,
             **({"files_with_the_name_but_not_the_class": len(beside)} if beside else {}), "text": text}
 
 
-def _gives_away(line: str, use: re.Match[str]) -> bool:
-    """If this use of the member can set it or give its value away; one that only reads what it points to can't."""
-    before, after = line[:use.start()], line[use.end():]
-    if _ASSERTS.match(line):
-        return bool(re.match(r"\s*=(?!=)", after))
-    if re.match(r"\s*(?:\[[^\]]*\]\s*)?->", after):
-        return bool(re.search(r"(?<!&)&\s*(?:this\s*->\s*)?\Z", before))
-    if re.match(r"\s*\.", after):  # an object that holds the pointers: a call can put one in, a value can be one of them
-        return bool(re.match(r"\s*\.\s*\w+\s*\(\s*[^\s)]", after) or re.search(r"\breturn\b|(?<![=!<>])=(?!=)|(?<!&)&\s*\Z", before))
-    return not (_TESTS.search(before) and re.match(r"\s*(?:\)|&&|\|\||$)", after) or _ONLY_TESTED.match(after))
+def _what_it_does(code: str, use: re.Match[str]) -> int:
+    """What a use of the member can do with its value, read from the whole statement around it."""
+    start = max(code.rfind(char, 0, use.start()) for char in ";{}") + 1
+    before, after = code[start:use.start()].strip(), code[use.end():]
+    if any(first.search(before) and then.match(after) for first, then in _RELEASES):
+        return _RELEASED_TOO
+    if _ADDRESS.search(before):
+        return _OTHER
+    if any(first.search(before) and then.match(after) for first, then in _KEEPS_NOTHING):
+        return _HARMLESS
+    path = _READS.match(after)
+    return _READ if path and not after.startswith(("(", ".", "->", "::", "<"), path.end()) else _OTHER
 
 
 def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str], str]) -> tuple[list[str], str, list[str]]:
@@ -162,11 +186,3 @@ def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str],
     numbers = dict.fromkeys(code.line(found.start()) for found in made.finditer(code.text, brace, end)
                             if code.around(found.start())[:1] == [brace])
     return list(dict.fromkeys(head)), access, [f"{member.path}:{number}: {written[number - 1].strip()[:_WIDTH]}" for number in numbers]
-
-
-def rests_on(given: Iterable[Mapping[str, Any]], said: Iterable[str]) -> list[str]:
-    """The members of which not all uses were found, if the answer speaks of who else can have the pointer."""
-    if not any(_SPEAKS_OF_OWNERS.search(text) for text in said):
-        return []
-    return sorted({entry["name"] for entry in given if entry["kind"] == MEMBER_USES and not entry["all_uses"]
-                   and entry.get("text") != side_context.NO_ROOM})

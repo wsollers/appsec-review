@@ -38,14 +38,6 @@ _ONLY_IF = re.compile(
     r"(?<![-\w])(?:provided|providing|(?:as|so) long as|unless|only (?:if|when|while|where|because))\b(?P<what>.*)", re.I)
 # "No bounds check is needed if callers clamp the index": the check is not needed only under that condition.
 _NOT_NEEDED = re.compile(r"\b(?:(?:no|not|never)\b[^.;]*? (?:needed|required|necessary)|unnecessary)\b", re.I)
-# A sentence with one of these words does not say plainly that something holds.
-DOUBT = re.compile(
-    r"\b(?:no|not|never|none|nor|neither|nothing|nobody|nowhere|without|cannot|unable|fail\w*|lack\w*|missing|absent|un(?:known|clear|"
-    r"shown|seen|verified|confirmed|proven|less|til|checked|bounded)|if|when\w*|while|where\w*|once|provided|providing|assum\w*|suppos\w*|"
-    r"presum\w*|expect\w*|intend\w*|believ\w*|trust\w*|rel(?:y|ies|ying)|depend\w*|requir\w*|need\w*|must|should|would|could|might|may|"
-    r"likely|probabl\w*|possibl\w*|perhaps|maybe|seem\w*|appear\w*|suggest\w*|claim\w*|only|except\w*|but|yet|although|though|however|"
-    r"otherwise|rather|instead|than|as long as|doubt\w*|question\w*|false|wrong\w*|incorrect\w*|almost|nearly|usually|normally|"
-    r"typically|mostly|partly|sometimes)\b|n['\u2019]t\b|\?", re.I)
 _CLAUSE_END = re.compile(r";|\.(?:\s|$)")
 
 

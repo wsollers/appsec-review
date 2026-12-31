@@ -305,7 +305,42 @@ def test_an_established_callee_of_another_component_is_given_as_plain_code():
 def test_a_namesake_of_another_class_is_not_what_was_missing():
     proposal, packages, source = undecided("The bodies of Gone::Validate and Third::Validate are missing. " + " ".join(
         f"Lost::part{number} is missing." for number in range(9)))
-    assert told(proposal, packages, source, max_items=5, max_chars=400) == [missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2"]
+    assert told(proposal, packages, source, max_items=5, max_chars=400) == [
+        missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2 and 6 more"]
+
+
+def given(monkeypatch, said, files, transcript=()):
+    for path, text in files.items():
+        monkeypatch.setitem(CLASSES, path, text)
+    proposal, packages, source = undecided(said)
+    return missing_source.missing_definitions(proposal, packages, {}, open_source=source, listed=(), transcript=transcript,
+                                              whole=whole(source, tuple(CLASSES)))
+
+
+LONG = "int FreeRows(int a) {\n" + "".join(f"    a += {'1' * 150}{number};\n" for number in range(110)) + "    return a;\n}\n"
+
+
+def test_a_second_definition_without_room_leaves_the_first_only_possible(monkeypatch):
+    short, long = given(monkeypatch, "The body of FreeRows is missing.", {"app/c.cpp": "int FreeRows(int a) {\n    return a;\n}\n", "lib/d.cpp": LONG})
+    assert (short["path"], short["match"], short["one_of"]) == ("app/c.cpp", "possible", 2)
+    assert (long["path"], long["match"], long["text"]) == ("lib/d.cpp", "possible", side_context.NO_ROOM)
+
+
+def test_code_without_room_is_named_with_its_place_and_size_once(monkeypatch):
+    entry, = given(monkeypatch, "The body of FreeRows is missing.", {"lib/d.cpp": LONG})
+    assert (entry["name"], entry["path"], entry["lines"], entry["text"]) == ("FreeRows", "lib/d.cpp", [1, 113], side_context.NO_ROOM)
+    assert entry["bytes"] > missing_source.MAX_DEFINITION_BYTES
+    assert given(monkeypatch, "The body of FreeRows is missing.", {}, transcript=[{"definitions": [entry]}]) == []
+
+
+def test_everything_that_is_left_out_is_named(monkeypatch):
+    names = [f"FreeRow{number}" for number in range(12)]
+    monkeypatch.setattr(missing_source, "MAX_UNSENT", 2)
+    monkeypatch.setattr(missing_source, "MAX_DEFINITION_BYTES", 0)
+    *named, rest = given(monkeypatch, f"The bodies of {', '.join(names)} are missing.", {
+        "lib/d.cpp": "".join(f"int {name}(int a) {{\n    return a;\n}}\n" for name in names)})
+    assert [entry["name"] for entry in named] == names[:2] and rest["match"] == "possible"
+    assert rest["also_not_shown"] == [f"{name} at lib/d.cpp:{3 * at + 1}" for at, name in enumerate(names) if at >= 2]
 
 
 def test_a_refusal_reads_nothing_and_the_next_model_may_read_once(case, tmp_path, fallbacks):  # noqa: F811
@@ -468,6 +503,15 @@ def test_a_credential_in_the_condition_around_a_constant_is_hidden(monkeypatch):
     table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {}}
     entry, = limited("kRows", table)
     assert entry["conditions"] and "hunter" not in str(entry)
+
+
+def test_unnamed_code_that_is_left_out_is_listed_with_its_place(monkeypatch):
+    monkeypatch.setattr(missing_source, "MAX_DEFINITION_BYTES", 0)
+    monkeypatch.setattr(missing_source, "MAX_UNSENT", 0)
+    monkeypatch.setitem(LIMITED, "app/names.h", "static const int kRows = 4;\n")
+    table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {}}
+    entry, = limited("kRows", table)
+    assert entry["also_not_shown"] == ["unnamed code at app/names.h:1"]
 
 
 def test_a_constant_that_is_also_defined_elsewhere_says_so(tmp_path):

@@ -501,7 +501,7 @@ class WholeSource:
         if self._pasting is None:
             defines = [(found[1], found[2] or "", found[3]) for number in pasting
                        if self._files[number][3] == C_CPP and (text := self._text(*self._files[number][:2])) is not None
-                       for found in _DEFINE.finditer(text) if "##" in found[3]]
+                       for found in DEFINE.finditer(text) if "##" in found[3]]
             self._pasting = []
             for macro, parameters, body in defines:
                 given = set(re.findall(r"\w+", parameters)) | ({"__VA_ARGS__"} if "..." in parameters else set())
@@ -542,7 +542,7 @@ class WholeSource:
         return True
 
 
-_DEFINE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)(\([^()\n]*\))?((?:\\\n|[^\n])*)")
+DEFINE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)(\([^()\n]*\))?((?:\\\n|[^\n])*)")
 _PROTOTYPE_END = re.compile(r"\s*(?:->[^;{}()]*)?(?:=\s*(?:0|delete)\s*)?[;,]")
 
 
@@ -552,7 +552,7 @@ def _not_understood(text: str, name: str) -> bool:
     In a function a name is used. Outside of one, a name with brackets is a declaration, part of a value, or not understood.
     """
     word = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
-    if any((found := word.search(define[3])) and "{" in define[3][found.end():] for define in _DEFINE.finditer(text)):
+    if any((found := word.search(define[3])) and "{" in define[3][found.end():] for define in DEFINE.finditer(text)):
         return True
     code = Code(SourceText("", "", text.split("\n"), (), None))
     for found in word.finditer(code.text):
@@ -575,6 +575,11 @@ def _not_understood(text: str, name: str) -> bool:
 def fits(name: str, wanted: str) -> bool:
     """If a definition with this full name can be the wanted one, whose outer namespaces may be left out on either side."""
     return f"::{name}".endswith(f"::{wanted}") or f"::{wanted}".endswith(f"::{name}")
+
+
+def is_exact(name: str, wanted: str) -> bool:
+    """If the definition has the whole name that was written, so that nothing of it had to be left out."""
+    return f"::{name}".endswith(f"::{wanted}")
 
 
 NAMED, ONLY, BASE, ONE_OF = "named", "only_definition", "in_base_class", "one_of_several"

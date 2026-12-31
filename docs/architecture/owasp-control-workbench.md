@@ -775,12 +775,6 @@ that the caller makes or that is left to it ("the caller's permission check cove
 such as `check` names one of several callers only with its class, quoted or with a bracket. `not_satisfied` can rest on a single
 caller with an established call.
 
-An answer to a question about one operation (a copy, a calculation, a release, a log line) can say that it holds whatever the
-callers pass, for example because all sizes are constants. Such an answer rests on no caller and needs none. This is recognised
-only in a sentence that says that a length matches, equals or is bounded, that ends in "regardless of the callers" (or
-"independent of", "irrespective of"), and that has no negation, doubt, condition or contrast. Any other sentence speaks of callers. If the
-question is about a destructor, a constructor of the same class doesn't count as a caller that the answer names.
-
 **The code of each caller must have been given.** A name isn't enough: each of these callers needs its code in what the answer
 was made from, in the first request or in source that was read later. The whole function counts, or, for a long one, the
 part around the call; if a caller calls twice, both calls. Text that was cut off or left out for lack of room doesn't count. If
@@ -1029,8 +1023,11 @@ belongs to (`whole_source.py`, `named_code.py`). The entry (`named_code`) says h
 | `named` | the only one in the class that the answer gave | yes |
 | `only_definition` | the only one with this name | yes |
 | `in_base_class` | the one in a base of that class | yes |
-| `one_of_several` | one of `one_of` that can be meant; `other_places` names the rest | only if all of them were given |
-| `declared` | a declaration without its body | no body was found |
+| `one_of_several` | one of `one_of` that can be meant; `other_places` names the rest | no, also not if all of them were given: `possible` |
+| `declared` | a declaration without its body | not if it is a function |
+
+If the class or namespace found is another one than the answer wrote, the entry has the written name in `looked_for` and is
+`possible`. At most twelve names are looked for; `not_looked_for` lists the others.
 
 `limitations` says that a name was "looked for in the whole reviewed source and not defined there" only if that is so. It isn't
 said if a file couldn't be read, the word is in a file whose language isn't parsed, a macro gets or defines the name, another part of
@@ -1046,8 +1043,9 @@ known caller with an established call can also be cited when a lookup read it. T
 only if no caller is known, because a common name also finds calls of other functions.
 The same extra turn gives definitions of what the answer names as missing even if no listed file has them: a macro, a
 constant, the size of an array, a type or a function, from the headers the asked file includes and the sources beside
-them, or from anywhere in the reviewed source as above. At most ten and 16,000 characters are sent, small ones first; up to
-twelve others are only named. They are plain lines and cannot be cited. A header with one source per platform gives the one
+them, or from anywhere in the reviewed source as above. At most ten and 16,000 characters are sent, small ones first. The
+others are named in `also_not_shown` with their place and size, also if only one was found and it is too long. That one of several
+definitions is only possible is decided before this limit, so one left out does not make the other certain. All of these are plain lines and cannot be cited. A header with one source per platform gives the one
 a reviewed build read. The first request of a question does not change.
 
 Three more things are given in such a turn, and only for C and C++:
@@ -1055,25 +1053,39 @@ Three more things are given in such a turn, and only for C and C++:
 - **What handles queued work** (`queued.py`). A function that puts a request into a queue ends before the work is done, so
   no call leads to the code that does it. If the open answer speaks of later work, the source is searched for what links the two:
   a `case` for the constant that the function puts into the request, a function whose address it hands on, or the override of
-  an object that it makes. At most four places are given, and `not_shown` names the others that were found. None of these is a
-  call, so each is marked `possible`: it can support a failure, but no pass. An answer relies on such code if its rationale,
-  limitations or assumptions name it, its class, its file or something that only its code calls, or if it cites it. If both
-  functions have the same short name, that name alone counts too, unless the class or a line of the asked function is given
-  with it. A sentence about a check that doesn't clearly say that the asked function makes it counts as well.
+  an object that it makes. At most four places are given, and `not_shown` names the others that were found and what was not
+  looked for, for example a constant that more than 16 files handle. `constant` is written as at the `case`; if the function writes it
+  otherwise, `put_away_as` has that form. None of these is a call, so each is marked `possible`: it can support a failure, but
+  no pass.
 - **Where a released member is used** (`member_uses.py`). If the function releases a member of its class, the turn gives the
-  member's declaration, the copy constructor and assignments that the class writes out, and the lines that set the member,
-  return it or hand it on: for at most three members, 24 files and 40 lines each. `all_uses` is true only if no other line
-  of the source can use the member, and what is left out is named. Callers of a function that returns the member are not followed.
+  member's declaration, the copy constructor and assignments that the class writes out, and the other uses of the member: for at
+  most three members, 24 files and 40 lines each. Only uses in a closed list of forms surely keep no copy of the pointer: it is
+  compared or tested, or what it points to is set or compared. They are counted (`plain_uses`). A release is listed as one. Every
+  other use is listed with its place, also one in a macro and one that only reads a field or an element, and makes `all_uses` false. So does
+  whatever was left out, and a member that is declared more than once. As something has to set a member, `all_uses` is seldom
+  true. A member name that a macro pastes together isn't found.
 - **Switches** (`switches.py`). See [answers that depend on a switch](#answers-that-depend-on-a-switch).
 
-A pass that relies on code marked `possible`, or that says there is no other owner after a search that was not complete, becomes
-`cannot_verify` with the gap `the answer relies on code that was only given as possibly what is meant`.
+**Whether such code can carry a pass is said by its entry, not by the answer** (`open_entries.py`). The rule reads no sentence
+for its meaning: what a model says about uncertain code can't make it certain. `satisfied` and `not_applicable` become
+`cannot_verify`, with a gap that names the entry, in these cases:
+
+| The question was given | and the answer | Gap begins with |
+|---|---|---|
+| code marked `possible` or `ambiguous` | names it, its class or its file, or cites its lines | `the answer relies on code that was only given as possibly what is meant` |
+| code that is cut, left out for lack of room, or a declared function without its body; a macro of which a definition is missing, cut, only noted or not established, unless the compiler recorded that it stands for nothing or that no build has its line | the same; for a part of a file without a name of its own, whatever it says | `the answer relies on code that was not given in full` |
+| what can handle queued work | says anything | `what can work later on what the function puts away was only found as possible` |
+| uses of a released member without `all_uses` | says anything | `not every use of the released member is known to keep no copy of it` |
+| a switch | names it, but doesn't say that the result depends on it | `the answer speaks of a switch without saying that it depends on it` |
+
+The rationale, the limitations and the assumptions are read, for each model on its own. The name of the asked function with its class
+doesn't count as a name of other code. This is strict on purpose: some right passes stay open.
 
 #### Answers that depend on a switch
 
 Some code is right only while a build option or a runtime setting has the value it is shipped with. That is no failure, and to
 call it a pass would hide the switch. If an open answer speaks of a switch, a deciding line of the shown code uses it, and the
-whole source defines it exactly once, the follow-up turn gives that definition (at most three). The model may then answer
+whole source defines it exactly once, the follow-up turn gives that definition: at most three, the others are only named. The model may then answer
 `satisfied` with the fixed limitation `Holds only while NAME is as shipped.`
 
 - If both models say so and nothing else is missing, the question gets `final_outcome` and `disposition`

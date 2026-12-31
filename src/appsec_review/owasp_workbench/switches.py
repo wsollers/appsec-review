@@ -13,7 +13,7 @@ from typing import Any
 from . import named_code, side_context
 from .named_code import SWITCH
 from .read_focus import simple_name
-from .whole_source import FUNCTION, ONE_OF, VALUE, Place, WholeSource, blank, choose, fits
+from .whole_source import FUNCTION, ONE_OF, VALUE, Place, WholeSource, blank, choose, fits, is_exact
 
 FIELD = "depends_on_switch"  # of an accepted answer: the names
 DEPENDS_ON_SWITCH = "depends_on_switch"  # the final outcome and disposition of a question
@@ -79,7 +79,7 @@ def entries(whole: WholeSource, codes: Iterable[str], *, said: str, names: Itera
     given = 0
     for name in names_in(said, names):
         short = simple_name(name)
-        if given >= MAX_SWITCHES or not any(re.search(rf"(?<!\w){re.escape(short)}(?!\w)", line) for line in lines):
+        if not any(re.search(rf"(?<!\w){re.escape(short)}(?!\w)", line) for line in lines):
             continue
         entry = _macro(whole, short, hide)
         if entry is None and (place := _only(whole, name, own)) is not None:
@@ -87,6 +87,9 @@ def entries(whole: WholeSource, codes: Iterable[str], *, said: str, names: Itera
         if entry is None:
             continue
         given += 1
+        if given > MAX_SWITCHES:
+            found.append(side_context.only_named(entry))
+            continue
         found.append(entry)
         if entry.get("function"):
             found += _values(whole, entry, own, hide)
@@ -97,7 +100,7 @@ def _only(whole: WholeSource, name: str, own: str) -> Place | None:
     chosen = choose(whole, name, own)
     if chosen is None or chosen.match == ONE_OF or not chosen.complete or len(chosen.places) != 1:
         return None
-    return chosen.places[0]
+    return chosen.places[0] if is_exact(chosen.places[0].name, name) else None
 
 
 def _macro(whole: WholeSource, name: str, hide: Callable[[str], str]) -> dict[str, Any] | None:
@@ -154,12 +157,12 @@ def unnamed(limitations: Iterable[str]) -> bool:
 
 def not_given(names: Iterable[str], context: Iterable[Mapping[str, Any]], primaries: Sequence[str]) -> list[str]:
     """Those of the names of which the question did not get the definition as that of a switch."""
-    held = [entry["name"] for entry in context if entry.get("kind") == SWITCH and _has_code(entry)
+    held = [entry["name"] for entry in context if entry.get("kind") == SWITCH and has_code(entry)
             and set(primaries) & set(entry.get("primary_evidence_ids", ()))]
     return [name for name in names if not any(fits(entry, name) for entry in held)]
 
 
-def _has_code(entry: Mapping[str, Any]) -> bool:
+def has_code(entry: Mapping[str, Any]) -> bool:
     text = entry.get("text")
     return bool(entry.get("definitions")) or bool(text) and text != side_context.NO_ROOM and side_context.CUT_ENDS not in text
 

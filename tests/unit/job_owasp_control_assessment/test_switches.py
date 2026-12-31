@@ -60,6 +60,15 @@ def test_what_is_no_switch_with_one_shipped_value_is_not_given(said, files):
     assert found(said, files, names=("CheckEnabled", "bStrict", "bOther", "WITH_LIMITS")) == []
 
 
+def test_further_switches_are_named_without_their_code():
+    names = [f"bSwitch{number}" for number in range(switches.MAX_SWITCHES + 2)]
+    source = whole({"settings.cpp": "".join(f"static bool {name} = true;\n" for name in names)})
+    found = switches.entries(source, [f"if ({' && '.join(names)}) Run();"], said=" ".join(f"The setting {name} is on." for name in names),
+                             names=names, own="", hide=str)
+    assert [entry["name"] for entry in found] == names and {entry["kind"] for entry in found} == {"switch"}
+    assert [switches.has_code(entry) for entry in found] == [True] * switches.MAX_SWITCHES + [False] * 2
+
+
 def test_an_undecided_answer_that_speaks_of_a_switch_gets_it_once(monkeypatch):
     monkeypatch.setitem(CLASSES, "app/b.cpp", "bool Own::run(int id) {\n    if (!CheckEnabled(id)) return true;\n}\n")
     monkeypatch.setitem(CLASSES, "app/checks.cpp", "bool CheckEnabled(int id) { return id != 3; }\n")

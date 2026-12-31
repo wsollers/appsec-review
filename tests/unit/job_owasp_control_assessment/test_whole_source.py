@@ -193,16 +193,33 @@ def test_one_definition_is_given_with_how_it_was_found():
     assert "return m_size" in entry["text"] and entry["conditions"] and not side_context.is_possible(entry)
 
 
-def test_of_several_definitions_all_are_given_or_each_is_only_possible():
-    assert [(entry["one_of"], side_context.is_possible(entry)) for entry in given("kLimit")] == [(2, False), (2, False)]
+def test_of_several_definitions_each_is_only_possible():
+    assert [(entry["one_of"], side_context.is_possible(entry)) for entry in given("kLimit")] == [(2, True), (2, True)]
     one, = given("kLimit", listed=["game/first.cpp"])
     assert side_context.is_possible(one) and one["other_places"] == [{"path": "game/first.cpp", "line": 1}]
     one, = given("kLimit", held=[("game/first.cpp", 1, 4)])
-    assert not side_context.is_possible(one) and one["one_of"] == 2
+    assert side_context.is_possible(one) and one["one_of"] == 2
 
 
 def test_a_namesake_of_another_class_is_only_possible():
     assert {side_context.is_possible(entry) for entry in given("Gone::Check")} == {True}
+
+
+def test_a_definition_with_another_qualified_name_than_the_written_one_is_only_possible():
+    entry, = given("vendor::Queue::Size")
+    assert (entry["name"], entry["looked_for"], entry["match"]) == ("engine::Queue::Size", "vendor::Queue::Size", "possible")
+    for name in ("engine::Queue::Size", "Queue::Size"):
+        entry, = given(name)
+        assert "looked_for" not in entry and "match" not in entry
+
+
+def test_names_beyond_the_limit_are_listed_and_only_those_that_gave_something_count():
+    names = [f"kValue{number}" for number in range(named_code.MAX_NAMES + 3)]
+    source = whole({"a.cpp": "".join(f"static const int {name} = 1;\n" for name in names)})
+    found = named_code.entries(source, ["kGone", *names], own="", path="b.cpp", listed=(), held=(), hide=str)
+    assert [entry["name"] for entry in found[:-1]] == names[:named_code.MAX_NAMES]
+    assert found[-1]["not_looked_for"] == names[-3:] and side_context.is_possible(found[-1])
+    assert all(name in found[-1]["text"] for name in names[-3:])
 
 
 def test_a_macro_and_a_member_without_a_body_are_given_too():
@@ -222,16 +239,6 @@ def test_a_macro_and_a_member_without_a_body_are_given_too():
 ])
 def test_what_an_answer_names_is_looked_for_once(said, known, wanted):
     assert named_code.wanted(said, {"Size", "kLimit", "size", "find", "RowTable"}, known) == wanted
-
-
-def test_a_pass_that_names_what_was_only_possible_is_noticed():
-    entries = [{"kind": "named_code", "name": "First::Check", "match": "possible", "primary_evidence_ids": ["e"]},
-               {"kind": "named_code", "name": "First::Size", "primary_evidence_ids": ["e"]}]
-    names = named_code.only_possible(entries, ["e"])
-    assert names == ["Check"] and named_code.only_possible(entries, ["other"]) == []
-    assert named_code.rests_on_possible(names, "Check bounds it", "Own::Run") == ["Check"]
-    assert named_code.rests_on_possible(names, "Checked and rechecks", "Own::Run") == []
-    assert named_code.rests_on_possible(names, "Check bounds it", "Own::Check") == []
 
 
 def test_only_files_with_every_whole_word_are_looked_at():

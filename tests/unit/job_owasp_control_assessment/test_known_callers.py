@@ -6,7 +6,7 @@ import pytest
 from appsec_review.owasp_workbench import batching, known_callers, missing_source, relied_on, side_context, subject_selection
 from appsec_review.owasp_workbench.engine import package_identity
 from appsec_review.owasp_workbench.known_callers import KNOWN_CALLERS, of_calls
-from appsec_review.reachability import Edge, Function, Gap
+from appsec_review.reachability import Edge, Gap
 from appsec_review.reachability.callers import ProgramCallers
 from appsec_review.storage import canonical_json
 from tests.reachability.test_reachability_core import build
@@ -95,13 +95,19 @@ def _known(*callers, name="Loader::parse", complete=True, above=False):
             **({"above": True} if above else {})}
 
 
-def _gap(rationale, *known, cited=(), asked="Loader::parse", given=None, local=False):
+def _gap(rationale, *known, cited=(), given=None):
     """What is against an answer that has the code of all callers, or only of those ``given``."""
-    record = {"evidence_id": "e1", "source_subject": {"name": asked},
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
               "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
-    callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=known, local=local)
+    callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=known)
     places = [known_callers.place_of(caller) for level in known for caller in level["callers"]] if given is None else given
     return relied_on.all_callers(callers, rationale, cited, places)[0]
+
+
+@pytest.mark.parametrize("rationale, rests", [
+    ("The copy length equals twice the capacity regardless of callers.", True), ("The copy length equals the capacity.", False)])
+def test_an_answer_that_speaks_of_its_callers_rests_on_them_whatever_it_says(rationale, rests):
+    assert bool(_gap(rationale, _known(("Server::forward", 10), ("Tool::check", 20)))) is rests
 
 
 def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
@@ -126,53 +132,6 @@ def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
 def test_words_for_what_callers_get_hide_no_check_that_they_do(rationale, rests):
     known = _known(("Server::forward", 10), ("Tool::check", 20))
     assert bool(_gap(rationale, known)) is rests
-
-
-@pytest.mark.parametrize("rationale, local, rests", [
-    ("The copy length equals the capacity regardless of callers.", True, False),
-    ("The size is a constant that matches the array, irrespective of the callers.", True, False),
-    ("The copy length equals the capacity regardless of callers.", False, True),
-    ("The size is a constant, regardless of callers.", True, True),  # what fits is not said
-    ("It is not shown that the bound holds regardless of the callers.", True, True),
-    ("It is not shown that the length equals the capacity regardless of the callers.", True, True),
-    ("The copy length equals the capacity regardless of callers if they pass a valid one.", True, True),
-    ("The copy length should be bounded regardless of the callers.", True, True),
-    ("This does not hold; it is not independent of its callers.", True, True),
-    ("Regardless of callers it is safe, and each caller checks the size.", True, True),
-    ("Regardless of callers it is safe, as Server::forward checks the size.", True, True)])
-def test_an_answer_that_holds_whoever_calls_rests_on_no_caller(rationale, local, rests):
-    known = _known(("Server::forward", 10), ("Tool::check", 20))
-    assert bool(_gap(rationale, known, local=local)) is rests
-
-
-@pytest.mark.parametrize("asked, caller, rests", [
-    ("Loader::~Loader", "Loader::Loader", False), ("Loader::parse", "Loader::Loader", True),
-    ("Loader::~Loader", "Saver::Saver", True)])
-def test_a_constructor_is_no_caller_of_the_destructor_of_its_class(asked, caller, rests):
-    known = _known((caller, 10), ("Tool::check", 20), name=asked)
-    assert bool(_gap(f"{caller} alone sets the member.", known, asked=asked)) is rests
-
-
-@pytest.mark.parametrize("caller, named", [("Loader::Loader", False), ("Saver::Saver", True)])
-def test_a_constructor_is_no_possible_caller_of_the_destructor_of_its_class(caller, named):
-    callers = _only_possible(caller)
-    assert callers.possible and bool(relied_on.only_possible(callers, f"{caller} alone sets the member.")) is named
-
-
-def _only_possible(caller, **more):
-    known = _known((caller, 10), name="Loader::~Loader")
-    known["callers"][0]["match"] = "possible"
-    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::~Loader"},
-              "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
-    return relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=[known], **more)
-
-
-@pytest.mark.parametrize("rationale, local, rests", [
-    ("The copy length equals the capacity regardless of callers.", True, False),
-    ("The copy length equals the capacity regardless of callers.", False, True),
-    ("The copy length equals the capacity, which the callers check.", True, True)])
-def test_an_answer_that_holds_whoever_calls_rests_on_no_possible_caller(rationale, local, rests):
-    assert bool(relied_on.of_callers(_only_possible("Server::forward", local=local), rationale)) is rests
 
 
 def test_with_a_cited_caller_no_word_about_callers_is_passed_over():

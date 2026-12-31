@@ -3,11 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.owasp_workbench import member_uses, missing_source, named_code, side_context, whole_source
-from appsec_review.owasp_workbench.assessment import accept_obligations
-from appsec_review.owasp_workbench.evidence import component_evidence
+from appsec_review.owasp_workbench import member_uses, missing_source, whole_source
 from tests.unit.job_owasp_control_assessment import test_queued
-from tests.unit.job_owasp_control_assessment.test_subject_acceptance import SQL, package_for, proposal_for
 from tests.unit.job_owasp_control_assessment.test_whole_source import whole
 
 HEADER = """class Table : public Base {
@@ -39,25 +36,61 @@ def found(files=(), release=RELEASE, *, name="Table::~Table", header=HEADER, pat
 
 
 def test_the_declaration_the_copying_and_every_line_that_sets_the_member_are_given():
-    entry, = found()
-    assert entry["name"] == "Table::pRows" and entry["access"] == "private" and entry["all_uses"] is True
-    assert entry["plain_uses"] == 3 and (entry["path"], entry["lines"]) == ("table.h", [9, 9])
+    entry, = found({"more.cpp": "void Table::Drop() {\n    if (pRows != nullptr) {\n        delete[] pRows;\n    }\n}\n"})
+    assert entry["name"] == "Table::pRows" and entry["access"] == "private" and entry["all_uses"] is False
+    assert entry["plain_uses"] == 1 and (entry["path"], entry["lines"]) == ("table.h", [9, 9])
     assert entry["text"].split("\n") == [
         "table.h:1: class Table : public Base {", "table.h:9: Row* pRows;",
         "[constructors and assignments that the class writes out]",
         "table.h:3: explicit Table(int size) : pRows(new Row[size]) {}",
         "table.h:7: Table(const Table&) = delete;", "table.h:8: Table& operator=(const Table&) = delete;",
-        "[lines that set the member or give it away]",
-        "table.h:3: explicit Table(int size) : pRows(new Row[size]) {}"]
+        "[other releases of the member]", "more.cpp:3: delete[] pRows;",
+        "[other uses, which can set the member or keep its value]",
+        "table.cpp:7: if (pRows) pRows->Clear();", "table.cpp:8: ASSERT(pRows, \"no rows\");",
+        "table.h:3: explicit Table(int size) : pRows(new Row[size]) {}",
+        "table.h:5: reads a field or an element, which can again point into it"]
 
 
-@pytest.mark.parametrize("line", [
-    "Row* Table::Rows() { return pRows; }", "void Table::Set(Row* p) { pRows = p; }", "void Table::Tell() { Register(this->pRows); }",
-    "void Table::Tell() { Register(&pRows->first); }", "Row** Table::At() { return &pRows; }", "void Table::Tell() { other.pRows = pRows; }"],
-    ids=["returned", "set", "passed", "part-of-it", "address", "copied"])
-def test_what_gives_the_pointer_away_is_shown(line):
-    entry, = found({"more.cpp": line + "\n"})
-    assert f"more.cpp:1: {line}" in entry["text"].split("\n") and entry["all_uses"]
+BARE = HEADER.replace(" : pRows(new Row[size]) {}", ";").replace("return pRows->size;", "return 1;")
+ONLY_RELEASED = "Table::~Table() {\n    delete[] pRows;\n}\n"
+
+
+def used_in(code):
+    entry, = found({"more.cpp": f"void Table::Tell(Table& t, int i) {{\n    {code}\n}}\n"}, ONLY_RELEASED, header=BARE, lines=(1, 3))
+    return entry
+
+
+@pytest.mark.parametrize("code", [
+    "return pRows;", "pRows = p;", "Register(this->pRows);", "Register(&pRows->first);", "return &pRows;", "other.pRows = pRows;",
+    "m_rows(t.pRows) {", "if (Keep(pRows)) {", "if (Register(pRows) != 0) return;", "if ((g_rows = pRows)) {",
+    "bool ok = Cache(pRows) && ready;", "g_rows =\n        pRows;", "Register(i,\n        pRows);", "for (Row* p = pRows; p != end; ++p) {",
+    "Row copy = *pRows;", "Row* p = pRows + 1;", "pRows->Keep();", "pRows[i].Keep(this);", "auto keep = [pRows] { Use(); };", "g_rows = i ? pRows : 0;",
+    "ASSERT(pRows);", "if (i) return pRows;", "g_rows = &pRows[i];", "g_first = pRows->first;", "g_first = pRows[i];", "Use(pRows->first);",
+    "pRows->first = pRows;", "pRows[Keep(pRows)] = 0;", "std::swap(pRows, t.pRows);", "MyFree(pRows);", "unique.reset(pRows);", "Free<Row>(pRows);"])
+def test_every_use_that_is_not_surely_harmless_is_shown_with_its_place(code):
+    entry = used_in(code)
+    assert entry["all_uses"] is False and entry["plain_uses"] == 0
+    line = next(number for number, text in enumerate(code.split("\n"), 2) if "pRows" in text)
+    assert f"more.cpp:{line}: " in entry["text"] and ("&pRows" not in code or code in entry["text"])
+
+
+@pytest.mark.parametrize("code", [
+    "if (pRows == nullptr) return;", "if (nullptr != t.pRows) return;", "if (pRows) return;", "if (!pRows) return;", "bool ok = pRows && ready;",
+    "while (i && pRows) Next();", "pRows->size = 0;", "pRows[i].size += 4;", "if (pRows->size == 0) return;", "if (i) pRows[i] = 0;"])
+def test_uses_that_keep_nothing_are_only_counted(code):
+    entry = used_in(code)
+    assert entry["all_uses"] is True and entry["plain_uses"] == 1 and "more.cpp" not in entry["text"]
+
+
+@pytest.mark.parametrize("code", ["delete pRows;", "delete[] this->pRows;", "std::free(pRows);"])
+def test_another_release_is_shown_but_gives_nothing_away(code):
+    entry = used_in(code)
+    assert entry["all_uses"] is True and f"more.cpp:2: {code}" in entry["text"].split("\n")
+
+
+def test_a_macro_that_uses_the_member_is_shown():
+    entry, = found({"keep.h": "#define KEEP(t) \\\n    g_rows = (t)->pRows\nclass Table;\n"}, ONLY_RELEASED, header=BARE, lines=(1, 3))
+    assert entry["all_uses"] is False and "keep.h:1: " in entry["text"]
 
 
 def test_a_call_that_puts_a_pointer_into_a_member_is_shown():
@@ -96,21 +129,6 @@ def test_only_members_that_the_function_releases_are_looked_for():
     assert entry["name"] == "Table::pRows"  # The class is around the function.
 
 
-@pytest.mark.parametrize("complete, rationale, unsure", [
-    (False, "The pointer has no other owner.", ["Table::pRows"]),
-    (False, "pRows is only assigned in the constructor.", ["Table::pRows"]),
-    (False, "Nobody else frees pRows.", ["Table::pRows"]),
-    (False, "The object cannot be copied.", ["Table::pRows"]),
-    (False, "pRows is set to null right after the release.", []),
-    (True, "The pointer has no other owner.", []),
-    (True, "The object cannot be copied.", []),
-])
-def test_a_rationale_can_not_say_no_other_owner_after_an_incomplete_search(complete, rationale, unsure):
-    entry = {"kind": named_code.MEMBER_USES, "name": "Table::pRows", "all_uses": complete, "text": "x"}
-    assert member_uses.rests_on([entry], ["Read from the text.", rationale]) == unsure
-    assert member_uses.rests_on([{**entry, "text": side_context.NO_ROOM}], [rationale]) == []
-
-
 def asked(files, path, name, lines, question, rationale):
     """What `missing_definitions` gives for an undecided answer about this function."""
     source = whole(files)
@@ -140,29 +158,7 @@ def test_an_answer_that_speaks_of_later_work_gets_what_does_it(rationale, kinds)
         files, "put.cpp", "SellMessage::Execute", (1, 5), "remote request", rationale)] == kinds
 
 
-@pytest.mark.parametrize("entry, rationale, outcome", [
-    ({"kind": "member_uses", "name": "Table::pRows", "all_uses": False}, "The pointer has no other owner.", "cannot_verify"),
-    ({"kind": "member_uses", "name": "Table::pRows", "all_uses": True}, "The pointer has no other owner.", "satisfied"),
-    ({"kind": "queued_work", "name": "Worker::Run", "path": "work.cpp", "match": "possible"},
-     "The queued handler checks the owner.", "cannot_verify"),
-    ({"kind": "queued_work", "name": "Worker::Run", "path": "work.cpp", "match": "possible"},
-     "Worker::Run refuses it.", "cannot_verify"),
-    ({"kind": "queued_work", "name": "Worker::Run", "path": "work.cpp", "match": "possible"},
-     "The owner is checked before the request is stored.", "satisfied"),
-])
-def test_a_pass_that_rests_on_an_uncertain_link_or_search_stays_undecided(accepted, settings, entry, rationale, outcome):
-    boundary = accepted({"app.py": SQL})
-    [item], _ = component_evidence(boundary.resolver, "api", boundary.files, settings)
-    package = package_for(item)
-    found = {"component_id": "api", "context": {**entry, "text": "x", "primary_evidence_ids": [item["evidence_id"]]}}
-    [answer] = accept_obligations(package, proposal_for(package, item["reference"], rationale=rationale), boundary.resolver,
-                                  looked_up=[found])
-    assert answer["outcome"] == outcome
-    assert any(gap.startswith(named_code.POSSIBLE_GAP) for gap in answer["gaps"]) == (outcome != "satisfied")
-
-
-def test_a_member_with_two_declarations_is_not_given():
-    other = HEADER.replace("table.h", "other.h")
-    assert found({"other.h": other}) == []
+def test_a_member_with_two_declarations_is_given_with_both():
     twice = HEADER.replace("    Row* pRows;\n", "#ifdef SMALL\n    Row* pRows;\n#else\n    BigRow* pRows;\n#endif\n")
-    assert found(header=twice) == []
+    entry, = found(header=twice)
+    assert entry["all_uses"] is False and entry["text"].split("\n")[1:] == ["table.h:10:     Row* pRows;", "table.h:12:     BigRow* pRows;"]

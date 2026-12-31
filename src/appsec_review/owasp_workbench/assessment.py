@@ -73,7 +73,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, member_uses, named_code, other_flaws, queued, relied_on, switches, unmet_condition
+from . import c_subjects, open_entries, other_flaws, relied_on, switches, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -86,7 +86,7 @@ from .guidance import compose, pin_bundle
 from .known_callers import KNOWN_CALLERS, given_callers
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
 from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
-from .obligations import CALLER_RULES, LOCAL, VERSION, as_asked, rule_asked, subjects
+from .obligations import CALLER_RULES, VERSION, as_asked, rule_asked, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
 )
@@ -2662,8 +2662,7 @@ def _callers_asked_about(package: Mapping[str, Any], context: Mapping[str, Any],
         context, {record.get("evidence_id"): record for record in package["evidence_references"]},
         obligation["evidence_ids"], bound=bound,
         reached=[entry for identity in obligation["evidence_ids"] for entry in package.get(REACHED, {}).get(identity, ())],
-        known=[known for identity in obligation["evidence_ids"] for known in package.get(KNOWN_CALLERS, {}).get(identity, ())],
-        local=obligation.get("caller_dependence") == LOCAL)
+        known=[known for identity in obligation["evidence_ids"] for known in package.get(KNOWN_CALLERS, {}).get(identity, ())])
 
 
 def _with_callers_to_read(final: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
@@ -2763,10 +2762,10 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                        looked_up: Iterable[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """What each proposed answer is worth. ``answered_by`` says per question what it was answered from.
 
-    Of what was ``looked_up`` for it, and of the context of its package, code that is only possibly meant carries no pass.
+    What was ``looked_up`` for it, and the context of its package, carry no pass if they are uncertain, see `open_entries`.
     """
-    shown = named_code.shown([*(item.get("context") or {} for item in looked_up),
-                              *(package.get("call_context") or {}).get("context", ())])
+    shown = [entry for entry in (*(item.get("context") or {} for item in looked_up),
+                                 *(package.get("call_context") or {}).get("context", ())) if entry]
     from_package: Mapping[str, Sequence[str]] | None = None
     proposals = {item["obligation_id"]: item for item in proposal["obligations"]} if proposal else {}
     accepted = []
@@ -2967,13 +2966,13 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     value["limitations"].append(relied_on.called_limitation(called))
                 else:
                     value["gaps"].append(relied_on.called_gap(called))
-        if shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := named_code.rests_on_possible(
-                named_code.only_possible(shown, obligation["evidence_ids"]), str(item["rationale"]),
-                str((obligation.get("subject") or {}).get("name") or ""))):
-            value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
-        elif shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := _rests_on_what_is_open(
-                package, obligation, shown, item, [resolved for _, resolved, _ in resolved_citations])):
-            value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
+        if shown and outcome in {"satisfied", NOT_APPLICABLE}:
+            value["gaps"].extend(open_entries.gaps(
+                shown, [str(text) for text in (item["rationale"], *item["limitations"], *item["assumptions"])],
+                evidence_ids=obligation["evidence_ids"], as_shipped=as_shipped,
+                asked=[str(((record.get("source_subject") or {}).get("name")) or "") for record in package.get("evidence_references", ())
+                       if record.get("evidence_id") in obligation["evidence_ids"]],
+                cited=[resolved["reference"]["locator"] for _, resolved, _ in resolved_citations]))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         if as_shipped and outcome == "satisfied" and not value["gaps"]:
@@ -2986,18 +2985,6 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["evidence_requests"] = ["Obtain decisive subject-bound evidence for the invariant and alternate paths."]
         accepted.append(value)
     return accepted
-
-
-def _rests_on_what_is_open(package: Mapping[str, Any], obligation: Mapping[str, Any], shown: Iterable[Mapping[str, Any]],
-                           item: Mapping[str, Any], cited: Iterable[Mapping[str, Any]]) -> list[str]:
-    """What a pass rests on that was only found as possible, or of which the list that it was given is not complete."""
-    asked = set(obligation["evidence_ids"])
-    given = [entry for entry in shown if asked & set(entry.get("primary_evidence_ids", ()))]
-    said = [str(text) for text in (item["rationale"], *item["limitations"], *item["assumptions"])]
-    own = [record for record in package.get("evidence_references", ()) if record.get("evidence_id") in asked]
-    return [*queued.rests_on(given, said, cited=[record["reference"]["locator"] for record in cited],
-                             asked=own or [{"source_subject": obligation.get("subject")}]),
-            *member_uses.rests_on(given, said)]
 
 
 def _review_plan(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any],
