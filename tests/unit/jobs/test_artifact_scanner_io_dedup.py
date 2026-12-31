@@ -251,6 +251,7 @@ def test_cve_bin_tool_stages_version_map_once_across_five_scans(
     monkeypatch.setattr(ContainerExecutor, "execute", fake_execute)
 
     staged_mounts_seen: list[Path] = []
+    strings_mounts_seen: list[Path] = []
     for idx in range(5):
         bin_path = run_root / "inputs" / f"bin_{idx}"
         bin_path.parent.mkdir(parents=True, exist_ok=True)
@@ -261,7 +262,7 @@ def test_cve_bin_tool_stages_version_map_once_across_five_scans(
         }
         out = runner("cve_bin_tool", bin_path, artifact, 30, 4096)
         assert out["exit_code"] == 0 and out["payload"] == b"[]"
-        cve_mount, version_map_mount = executed_requests[-1].extra_mounts
+        cve_mount, version_map_mount, strings_mount = executed_requests[-1].extra_mounts
         assert (cve_mount.source, cve_mount.target, cve_mount.read_only) == (
             source_cve,
             "/database/cve.db",
@@ -273,8 +274,12 @@ def test_cve_bin_tool_stages_version_map_once_across_five_scans(
         )
         assert version_map_mount.source.is_file()
         staged_mounts_seen.append(version_map_mount.source)
+        assert (strings_mount.target, strings_mount.read_only) == ("/opt/tool/bin/strings", True)
+        assert strings_mount.source.read_bytes() == scanners_mod._BINARY_STRINGS.read_bytes()
+        strings_mounts_seen.append(strings_mount.source)
 
     assert len(executed_requests) == 5
+    assert len(set(strings_mounts_seen)) == 1
     assert len(copyfile_calls) == 1
     assert len(set(staged_mounts_seen)) == 1
     assert source_version_map.read_bytes() == orig_version_map_bytes

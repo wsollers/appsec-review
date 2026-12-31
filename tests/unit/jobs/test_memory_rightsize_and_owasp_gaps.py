@@ -146,15 +146,18 @@ def test_owasp_worker_caps_warm_reuse_and_token_cap_compaction(
         "component": {"component_id": "comp-api", "roles": ["application_api_server"], "evidence": []},
         "routing_context": [{"tag": f"route-{i}", "blob": "R" * 600} for i in range(16)],
         "graph_context": [{"kind": "sink_site", "identity": f"g-{i}", "blob": "G" * 600} for i in range(16)],
+        # Routing and graph context never reach the prompt, so only source that no question cites can be left out.
         "evidence_references": [
             {
-                "evidence_id": "ev-1",
+                "evidence_id": f"ev-{number}",
                 "excerpt": "SELECT * FROM users WHERE name = " + ("X" * 4000),
                 "reference": {
-                    "source_identity": "src-1",
-                    "locator": {"kind": "source", "path": "src/db.py", "file_sha256": "1" * 64, "lines": [1, 5]},
+                    "source_identity": f"src-{number}",
+                    "locator": {"kind": "source", "path": f"src/db{number}.py", "file_sha256": str(number) * 64,
+                                "lines": [1, 5]},
                 },
             }
+            for number in range(1, 5)
         ],
         "proof_obligations": [
             {
@@ -484,8 +487,10 @@ def test_store_first_party_priority_memo_bounds_and_streaming_sha256(tmp_path: P
     # Shard 01 contains only third_party entities; Shard 02 contains first-party entities.
     db_tp = run_root / "data" / "indices" / "analysis" / "01_tp.sqlite"
     b_tp = IndexBuilder(db_tp, name="analysis", fingerprint="4" * 64, target_snapshot=snap, shard_id="01-tp")
-    for idx in range(5):
-        ident = LogicalIdentity("symbol", "0" * 63 + str(idx))
+    symbols = lambda count: enumerate(sorted(       # a store returns the entities of one shard by identity
+        (LogicalIdentity.derive(EntityKind.SYMBOL, snap, {"number": number}) for number in range(count)),
+        key=lambda ident: ident.value))
+    for idx, ident in symbols(5):
         loc = SourceLocation(snap, f"third_party/zlib/f{idx}.c", fsha, 0, 10, 1, 1, 1, 2, {}, "exact", 1.0)
         b_tp.add_entity(EntityRecord(ident, f"tp_{idx}", f"tp_{idx}", "tp", {}, loc))
     b_tp.add_coverage("analysis", "complete")
@@ -493,8 +498,7 @@ def test_store_first_party_priority_memo_bounds_and_streaming_sha256(tmp_path: P
 
     db_fp = run_root / "data" / "indices" / "analysis" / "02_fp.sqlite"
     b_fp = IndexBuilder(db_fp, name="analysis", fingerprint="5" * 64, target_snapshot=snap, shard_id="02-fp")
-    for idx in range(2):
-        ident = LogicalIdentity("symbol", "f" * 63 + str(idx))
+    for idx, ident in symbols(2):
         loc = SourceLocation(snap, f"src/core/f{idx}.c", fsha, 0, 10, 1, 1, 1, 2, {}, "exact", 1.0)
         b_fp.add_entity(EntityRecord(ident, f"fp_{idx}", f"fp_{idx}", "fp", {}, loc))
     b_fp.add_coverage("analysis", "complete")

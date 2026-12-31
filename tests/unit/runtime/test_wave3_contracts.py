@@ -131,7 +131,7 @@ def test_wave3_contract_input_policies_match_confirmed_decisions() -> None:
         assert "job_artifact_indexing" in job.schedule_after
 
 
-def test_wave3_admission_rejects_missing_required_and_enabled_conditional_handoffs(tmp_path: Path) -> None:
+def test_wave3_jobs_refuse_a_missing_target_catalog(tmp_path: Path) -> None:
     runner = _wave3_runner(
         tmp_path / "missing_catalog",
         ("job_build_iteration", "job_change_context_analysis", "job_test_coverage", "job_profile_data"),
@@ -141,19 +141,30 @@ def test_wave3_admission_rejects_missing_required_and_enabled_conditional_handof
     snapshot = source_fingerprint(target)
     run_id, _ = RunStore(runner.config.runtime.runs_dir).create(datetime.now(timezone.utc))
 
-    for builder in (build_iteration, build_change_context, build_test_coverage, build_profile_data):
-        with pytest.raises(FileNotFoundError, match="required upstream artifact job_target_catalog:"):
+    # The runner starts every job; each one checks its own inputs and refuses with the missing one named.
+    missing_catalog = "accepted job_target_catalog output is (invalid: )?unavailable"
+    for builder, refusal in (
+        (build_iteration, "requires an immutable iteration_request reference"),
+        (build_change_context, missing_catalog),
+        (build_test_coverage, missing_catalog),
+        (build_profile_data, missing_catalog),
+    ):
+        with pytest.raises(RuntimeError, match=refusal):
             runner.run(builder(), run_id=run_id, target_root=target, source_fingerprint=snapshot)
 
 
-def test_wave3_admission_rejects_missing_artifact_indexing_when_language_build_disabled(tmp_path: Path) -> None:
-    runner, run_id, _run_root, target, snapshot, _cat_out, _cat_job = _recorded_catalog_run(
+def test_wave3_coverage_names_artifact_indexing_without_an_output_as_a_gap(tmp_path: Path) -> None:
+    runner, run_id, run_root, target, snapshot, _cat_out, _cat_job = _recorded_catalog_run(
         tmp_path / "artifact_missing_gap", ("job_test_coverage", "job_profile_data"),
         disabled_jobs=("job_language_build",),
     )
     cov_job = _with_optional_upstreams(build_test_coverage(), ("job_language_build",))
-    with pytest.raises(FileNotFoundError, match="required upstream artifact job_artifact_indexing:"):
-        runner.run(cov_job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
+    out = runner.run(cov_job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
+    assert out["result"]["outputs"]["acceptance.publish_handoff"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    with validation_scope(run_root):
+        doc = load_accepted_test_coverage(run_root)
+    assert [gap.split(":")[0] for gap in doc["gaps"]] == ["language_build_unavailable", "artifact_indexing_unavailable"]
+    assert set(doc["upstream_handoff_sha256"]) == {"job_target_catalog"} and doc["build_units"] == []
 
 
 def test_change_context_analysis_publishes_unavailable_handoff_when_source_history_disabled(tmp_path: Path) -> None:

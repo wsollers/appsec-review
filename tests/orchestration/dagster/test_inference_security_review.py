@@ -18,6 +18,7 @@ from referencing import Registry, Resource
 from appsec_review.config import load_config
 from appsec_review.guidance import load_registry
 from appsec_review.jobs.job_inference_security_review.job import package_entities
+from appsec_review.review import provider_outage
 from appsec_review.review.capability import (
     FORBIDDEN_PARAMETERS, IN_PROCESS_TOOLS, TOOL_SCHEMAS, CellCapability, with_entities,
 )
@@ -461,6 +462,7 @@ def test_a_provider_that_answers_no_hunter_stops_the_review(
         tmp_path / "review", tmp_path / "logs", monkeypatch, teams=4, template=_base_index_template,
         config_overrides={"budget_team_packages": 10}, config_extra=FAST_REVIEW_SENTINEL, fail_roles=["hypothesis_hunter"],
     )
+    monkeypatch.setattr(provider_outage, "STOPPING_PACKAGES", 1)        # the hunt lane has only a few packages
     _in_process(fixture, success=False)
     assert resolve_current_attempt(fixture.run_root, JOB, "default") is None
 
@@ -557,7 +559,7 @@ def test_slice1_failed_cell_selective_retry(tmp_path: Path, monkeypatch, _base_i
     before = len(_calls(logs))
     outcome, _job, _claim = _runner_attempt(cfg, fx)
     rerun = {item["cell_id"] for item in _calls(logs)[before:]}
-    assert failed and rerun == failed
+    assert failed and rerun == failed | {"provider-health"}      # and the question whether the provider works again
     for lane_name in ("lead", "hunt"):
         lane_doc = _json(_attempt(fx) / "out" / "review_cells" / f"{lane_name}-lane.json")
         assert lane_doc["counts"]["cells_run"] == len(failed & set(lane_doc["expected_cells"]))

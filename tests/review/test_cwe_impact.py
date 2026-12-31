@@ -263,9 +263,17 @@ def test_stage_records_the_catalog_and_writes_a_valid_cited_package(tmp_path: Pa
     assert package["native"]["matrix_cell"] == ["critical", "high"]
     _, unpinned = run_stage(tmp_path, strong_relations(), name="unpinned", overrides={})
     package = json.loads(next(iter(unpinned.values())))
-    reasons = {item["factor"]: item["reason"] for item in package["missing_factor_reasons"]}
-    assert package["technical_severity"]["rating"] is None
-    assert reasons["impact_class"].startswith("impact_class not derived: mitre_feed_unavailable")
+    SCHEMAS.validate("score-package", package)
+    # Without the catalog the class comes from the claim's security predicate, and the package says so.
+    impact_class = {item["factor"]: item for item in package["factors"]}["impact_class"]
+    citations = {item["factor"]: item for item in package["factor_citations"]}
+    assert impact_class["detail"]["basis"] == ["predicate_fallback"]
+    assert "catalog_snapshot" not in impact_class["detail"]
+    assert [item.split(":")[0] for item in citations["impact_class"]["references"]] != ["mitre-cwe"]
+    # A claim without a predicate that has a class gets none.
+    missing = impact("CWE-120", source=UNAVAILABLE_CATALOG)
+    assert isinstance(missing, MissingFactor)
+    assert missing.reason.startswith("impact_class not derived: mitre_feed_unavailable")
 
 
 @pytest.mark.parametrize("variant, status", [({}, "current"), ({"stale_feeds": ("mitre",)}, "stale"),

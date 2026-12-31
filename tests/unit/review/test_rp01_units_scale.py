@@ -91,8 +91,12 @@ def test_rp01_unit_score_is_monotonic_across_one_and_honors_explicit_percent_sca
 def test_rp01_producer_boost_crossing_one_is_monotonic_end_to_end_across_all_artifacts(
     tmp_path: Path,
 ) -> None:
-    """Reproduce audit Probe A: rust/src/lib.rs base 0.356061 boosted to raw 1.086061 never drops to 11."""
-    # 1. Baseline unboosted run on the same polyglot target
+    """Reproduce audit Probe A: rust/src/lib.rs base 0.356061 boosted to raw 1.026061 never drops to 10."""
+    # 1. Baseline unboosted run on the same polyglot target. Both runs index every file, not only the hunt entries.
+    settings = {
+        "sast_silence_min_complexity": 2,
+        "index": {**BASE_CONFIG.job(JOB_ID).settings["index"], "file_top_count": 6, "max_indexed_items": 12},
+    }
     unboosted_root, unboosted_target, unboosted_snap, unboosted_pins = _seed_polyglot_run(tmp_path / "unboosted")
     unboosted_ctx = _job_context(
         tmp_path / "unboosted",
@@ -100,12 +104,12 @@ def test_rp01_producer_boost_crossing_one_is_monotonic_end_to_end_across_all_art
         unboosted_target,
         unboosted_snap,
         unboosted_pins,
-        settings_override={"sast_silence_min_complexity": 2},
+        settings_override=settings,
     )
     job = build_job()
     unboosted_res = job.execute(unboosted_ctx)
 
-    # 2. Boosted run with change-context, zero coverage, and SCA reachability pushing rust/src/lib.rs > 1.0
+    # 2. Change context, zero coverage, a hot profile and SCA reachability push rust/src/lib.rs above 1.0.
     run_root, target, snapshot, handoffs = _seed_polyglot_run(tmp_path / "boosted")
     cc_ref = _artifact_ref(run_root, run_root / "fixture" / "change-context.json", {
         "schema": "appsec-review/change-context-analysis/1",
@@ -132,6 +136,16 @@ def test_rp01_producer_boost_crossing_one_is_monotonic_end_to_end_across_all_art
     })
     handoffs["job_test_coverage"] = _publish_handoff(
         run_root, "job_test_coverage", {"acceptance.publish_handoff": {"artifact": tc_ref}},
+    )
+    pd_ref = _artifact_ref(run_root, run_root / "fixture" / "profile-data.json", {
+        "schema": "appsec-review/profile-data-handoff/1",
+        "build_units": [{
+            "build_unit_id": "bu-prof",
+            "rows": [{"source": "rust/src/lib.rs", "line": 10, "count": 5000, "hotness_rank": 1, "hotness_population": 20}],
+        }],
+    })
+    handoffs["job_profile_data"] = _publish_handoff(
+        run_root, "job_profile_data", {"acceptance.publish_handoff": {"artifact": pd_ref}},
     )
     sca_ref = _artifact_ref(run_root, run_root / "fixture" / "sca-reachability.json", {
         "schema": "appsec-review/sca-reachability/1",
@@ -161,10 +175,7 @@ def test_rp01_producer_boost_crossing_one_is_monotonic_end_to_end_across_all_art
         target,
         snapshot,
         handooffs := handoffs,
-        settings_override={
-            "sast_silence_min_complexity": 2,
-            "index": {**BASE_CONFIG.job(JOB_ID).settings["index"], "file_top_count": 6, "max_indexed_items": 12},
-        },
+        settings_override=settings,
     )
     assert handooffs is handoffs
     boosted_res = job.execute(boosted_ctx)
@@ -175,8 +186,10 @@ def test_rp01_producer_boost_crossing_one_is_monotonic_end_to_end_across_all_art
     boosted_rust = next(f for f in boosted_ranking["files"] if f["path"] == "rust/src/lib.rs")
 
     assert boosted_rust["base_score"] == pytest.approx(0.356061, abs=1e-6)
-    assert boosted_rust["raw_score"] == pytest.approx(1.086061, abs=1e-6)
+    assert boosted_rust["raw_score"] == pytest.approx(1.026061, abs=1e-6)
     assert boosted_rust["raw_score"] > 1.0
+    # SAST silence raises an entry of the hunt queue only, never its place in the ranking.
+    assert boosted_rust["composite_modifiers"]["sast_silence_hunt_boost"] == 0.0
     assert 0.0 < unboosted_rust["score"] < boosted_rust["score"] <= 1.0
 
     # Direct _unit_score and _priority_score across every published artifact representation
@@ -198,12 +211,15 @@ def test_rp01_producer_boost_crossing_one_is_monotonic_end_to_end_across_all_art
     assert unboosted_pts is not None
     assert expected_pts > unboosted_pts
     assert expected_pts > _unit_score(boosted_rust["base_score"])  # type: ignore[operator]
-    assert expected_pts != 11
+    assert expected_pts != 10
 
     assert _priority_score(boosted_rust, MAX_SIGNAL_POINTS) == expected_pts
     assert _priority_score(top_rust, MAX_SIGNAL_POINTS) == expected_pts
     assert _priority_score(jsonl_rust, MAX_SIGNAL_POINTS) == expected_pts
-    assert _priority_score(hunt_rust, MAX_SIGNAL_POINTS, normalization=norm) == expected_pts
+    assert hunt_rust["raw_score"] == pytest.approx(
+        boosted_rust["raw_score"] + hunt_rust["composite_modifiers"]["sast_silence_hunt_boost"], abs=1e-6)
+    assert _priority_score(hunt_rust, MAX_SIGNAL_POINTS, normalization=norm) == round(
+        hunt_rust["raw_score"] / norm["maximum"] * MAX_SIGNAL_POINTS) > expected_pts
     assert _unit_score(boosted_rust) == expected_pts
     assert _unit_score(boosted_rust["score"]) == expected_pts
     assert _unit_score(boosted_rust["raw_score"]) == MAX_SIGNAL_POINTS

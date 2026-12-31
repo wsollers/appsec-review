@@ -194,11 +194,14 @@ def test_assembly_names_no_vendored_file_and_records_every_exclusion_in_the_mani
     entry = admission[fixture.ids["cppcheck_style"]]
     assert (entry["status"], entry["residual_coverage"], entry["exclusion"]) == ("not_admitted", "outside_review_scope", "stylistic")
     assert "exclusion" not in admission[fixture.ids["sast_high"]]
+    # One lead names no source file, so nothing shows whose code it is about.
+    [without_file] = [lead for lead in collection.leads if not lead.path]
     counts = manifest["counts"]["dispositions"]
     assert counts == {"rule": "appsec-review/source-disposition/1",
                       "files": {"first_party": 5, "vendored": 2, "sdk": 0, "generated": 0, "test": 0},
-                      "leads": {"first_party": len(collection.leads), "vendored": 3, "sdk": 0, "generated": 0,
-                                "test": 0, "stylistic": 1}}
+                      "leads": {"first_party": len(collection.leads) - 1, "vendored": 3, "sdk": 0, "generated": 0,
+                                "test": 0, "undecided": 1, "stylistic": 1}}
+    assert without_file.unlocated_disposition == "undecided"
     assert manifest["source_dispositions"]["vendored"] == list(scope.dispositions.vendored)
     assert not any("vendored" in gap["reason"] or "stylistic" in gap["reason"] for gap in manifest["gaps"])
     # The excluded high-severity leads would have been lane A packages: they are not.

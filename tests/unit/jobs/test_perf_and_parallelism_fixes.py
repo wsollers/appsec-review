@@ -131,7 +131,8 @@ def test_owasp_reserialized_before_indexing_and_ingested_by_review(tmp_path: Pat
     assert dep_map is not None
     assert "job_owasp_control_assessment" not in input_matrix.ASYNC_NON_INDEXED_JOBS
     assert "job_threat_model_report" in input_matrix.ASYNC_NON_INDEXED_JOBS
-    assert "job_owasp_control_assessment" not in upstream_closure("job_threat_model_generation", dep_map, all_ids)
+    # The threat model reads the control assessment and proves its models and controls.
+    assert "job_owasp_control_assessment" in upstream_closure("job_threat_model_generation", dep_map, all_ids)
     assert "job_cbmc_analysis" not in upstream_closure("job_threat_model_generation", dep_map, all_ids)
     assert "job_owasp_control_assessment" in upstream_closure("job_review_data_indexing", dep_map, all_ids)
     assert "job_owasp_control_assessment" in upstream_closure("job_review_package_assembly", dep_map, all_ids)

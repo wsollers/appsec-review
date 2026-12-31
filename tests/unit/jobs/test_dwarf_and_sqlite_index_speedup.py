@@ -567,7 +567,8 @@ def test_duplicate_sha256_binaries_reuse_dwarf_container_extraction(
 
     ext_out = result["outputs"]["extract.clang_dwarf"]
     assert ext_out["artifact_count"] == 2
-    assert ext_out["record_count"] > 0 and ext_out["record_count"] % 2 == 0
+    assert ext_out["record_count"] > 0
+    assert ext_out["deduplicated_artifact_count"] == 1
 
     # Seal current symlink and verify load_accepted_debug_symbols validates both artifacts' receipts cleanly.
     atomic_json(ctx.attempt_root / "result.json", result)
@@ -591,8 +592,12 @@ def test_duplicate_sha256_binaries_reuse_dwarf_container_extraction(
         }
         covered_artifacts = {row[0] for row in db.execute("SELECT area FROM coverage").fetchall()}
     expected_ids = {item["canonical_identity"] for item in artifacts}
-    assert indexed_artifacts == expected_ids
     assert covered_artifacts == expected_ids
+    # The records of identical bytes are stored once, and the other binary names the one that holds them.
+    [indexed] = indexed_artifacts
+    [twin] = expected_ids - {indexed}
+    refs = json.loads((ctx.run_root / ext_out["artifact"]["path"]).read_text(encoding="utf-8"))["artifacts"]
+    assert {item["artifact_identity"]: item.get("deduplicated_of") for item in refs} == {indexed: None, twin: indexed}
 
 
 def test_corrupted_duplicate_binary_still_fails_integrity_verification(

@@ -15,7 +15,7 @@ from appsec_review.review.lead_families import LeadCollection
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import Lane
 from appsec_review.review.packages import PackageSettings, admitted_leads
-from appsec_review.review.teams import ReviewTeamSemaphore, TeamUnavailable
+from appsec_review.review.teams import TeamUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
 JOB = "job_inference_security_review"
@@ -153,9 +153,14 @@ def test_a_package_budget_cutoff_is_waiting_work_without_a_reservation(tmp_path,
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_resolved_team_capacity_is_reachable_and_shared_by_both_lane_executors(tmp_path, monkeypatch, profile):
+    monkeypatch.delenv("APPSEC_REVIEW_REDUCED_CONCURRENCY", raising=False)
     configured = settings(profile)
     slots = configured.teams.review_teams
-    assert slots == (7 if profile != "dev" else 3)
+    assert slots == {"dev": 3, "copilot-dev": "auto", "prod": 7, "copilot-prod": 7}[profile]
+    if slots == "auto":     # no count: the machine and the provider limit the teams
+        assert isinstance(teams.team_semaphore_for_run(tmp_path, slots), teams.OpenTeamSemaphore)
+        return
+    together = 2 * min(slots, 4)        # each lane has its own slots, at most four, while the other one runs
     active = peak = 0
     guard, filled, release = threading.Lock(), threading.Event(), threading.Event()
     monkeypatch.setattr(teams, "route", lambda *_: {"gaps": []})
@@ -166,7 +171,7 @@ def test_resolved_team_capacity_is_reachable_and_shared_by_both_lane_executors(t
         with guard:
             active += 1
             peak = max(peak, active)
-            if active == slots:
+            if active == together:
                 filled.set()
         try:
             assert release.wait(30), "test did not release the team"
@@ -175,23 +180,21 @@ def test_resolved_team_capacity_is_reachable_and_shared_by_both_lane_executors(t
                 active -= 1
 
     monkeypatch.setattr(teams, "_run_rounds", hold_rounds)
-    contexts = [SimpleNamespace(settings=configured, infer=None, run_root=tmp_path, run_id="run",
-                                 attempt_id="attempt_0001", budget=JobBudget(tmp_path / "budget", configured.budgets),
-                                 semaphore=ReviewTeamSemaphore.for_run(tmp_path, slots), unanswered={},
-                                 _outage_gates={}) for _ in Lane]
+    contexts = [lane_context(tmp_path, configured) for _ in Lane]
     with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(teams.run_lane, ctx, lane, [work(lane, index) for index in range(slots + 1)],
-                                   other_lane_count=slots + 1, ledger_path=tmp_path / lane.value / "ledger.jsonl",
+        futures = [executor.submit(teams.run_lane, ctx, lane, [work(lane, index) for index in range(together)],
+                                   other_lane_count=together, ledger_path=tmp_path / lane.value / "ledger.jsonl",
                                    stream=lane.value, signal_dir=tmp_path / "signals")
                    for ctx, lane in zip(contexts, Lane)]
         try:
             assert filled.wait(20), "resolved team capacity was not reachable"
-            with pytest.raises(TeamUnavailable):
-                with ReviewTeamSemaphore.for_run(tmp_path, slots).acquire(Lane.LEAD, wait_seconds=0):
-                    pass
-            assert peak == slots
+            for lane in Lane:
+                with pytest.raises(TeamUnavailable):
+                    with teams.team_semaphore_for_run(tmp_path, slots).acquire(lane, wait_seconds=0):
+                        pass
+            assert peak == together
         finally:
             release.set()
         results = [future.result(timeout=30) for future in futures]
-    assert active == 0 and peak == slots
-    assert sum(len(result["launched"]) for result in results) == 2 * (slots + 1)
+    assert active == 0 and peak == together
+    assert sum(len(result["launched"]) for result in results) == 2 * together

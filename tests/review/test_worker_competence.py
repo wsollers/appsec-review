@@ -8,6 +8,7 @@ import pytest
 from appsec_review.guidance import verify_bundle
 from appsec_review.inference import ModelResult
 from appsec_review.inference.request import plan_prompt, review_prompt
+from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
 from appsec_review.jobs.job_remediation_planning.inputs import SourceReader, evidence_relations, writer_task
 from appsec_review.jobs.job_target_analysis_plan.planning import PROPOSAL_SCHEMA, evidence_catalog, validate_proposal
@@ -177,6 +178,8 @@ def remediation(tmp_path, scenario="patch", *, turns=3, queries=2, variant="full
             value["evidence_ids"] = ["native/decode.c:3"]
         elif scenario == "unknown_key":
             value["authority"] = "confirmed"
+        elif scenario == "commands":
+            value["commands"] = ["make"]
         elif scenario == "wrong_patch_hash":
             value["patch"]["files"][0]["before_sha256"] = "f" * 64
         return ModelResult({"action": "final", "result": value}, input_tokens=80, output_tokens=30)
@@ -214,15 +217,21 @@ def test_remediation_real_build_admission_line_retrieval_and_exact_patch_preserv
     verify_bundle(json.loads(bundle_path.read_text()))
 
 
-@pytest.mark.parametrize(("scenario", "reason"), (
-    ("foreign_path", "admitted source file"), ("wrong_citation", "outside the accepted confirmed finding"),
-    ("unknown_key", "must contain exactly"),
+@pytest.mark.parametrize(("scenario", "reason", "asked_again"), (
+    ("foreign_path", "admitted source file", False), ("commands", "must contain exactly", False),
+    ("wrong_citation", "outside the accepted confirmed finding", True),
+    ("unknown_key", "must contain exactly", True),
 ))
-def test_remediation_invalid_authority_is_terminal_not_a_repair_channel(tmp_path, scenario, reason):
+def test_remediation_invalid_authority_is_never_accepted(tmp_path, scenario, reason, asked_again):
+    """A wrong form is asked for again with the reason. Reaching for a foreign file or a command ends it at once."""
     _, result = remediation(tmp_path, scenario)
     assert result.result is None and result.receipt["status"] == "insufficient_evidence"
     assert reason in result.receipt["model_receipt"]["reason"]
-    assert len(result.requests) == 1
+    first, *repairs = result.requests
+    assert not first.repair_errors
+    assert len(repairs) == (resolve_response_remediation_attempts() if asked_again else 0)
+    assert all(any(reason in error for error in request.repair_errors) for request in repairs)
+    assert all(request.guidance_text == first.guidance_text for request in repairs)
 
 
 def test_remediation_patch_with_wrong_hash_is_not_accepted_after_valid_model_shape(tmp_path):

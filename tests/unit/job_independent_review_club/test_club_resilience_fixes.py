@@ -494,8 +494,12 @@ def test_club_deadline_expired_timeout_does_not_spawn_dead_retry_attempt(
     accounting = res.accounting.to_dict()
     assert accounting["deadline_expired"] is True
     failed_gaps = [g for g in res.producer_gaps if g["code"] == "producer_failed"]
-    assert len(failed_gaps) == 1
-    assert "CellBudgetExceeded: club_deadline_expired" in failed_gaps[0]["reason"]
+    # The reviewer that ran into the deadline, and the second one, which was no longer started.
+    [timed_out, not_started] = sorted(failed_gaps, key=lambda gap: "not_admitted" in gap["reason"])
+    assert "club_outside_in_reviewer" in timed_out["reason"]
+    assert "CellBudgetExceeded: club_deadline_expired" in timed_out["reason"]
+    assert "club_inside_out_reviewer" in not_started["reason"]
+    assert "CellNotLaunched: new_cell_not_admitted" in not_started["reason"]
 
 
 def test_select_and_frame_area_not_selected_refusal_rejected_and_deterministic_fallback_keeps_team_alive(

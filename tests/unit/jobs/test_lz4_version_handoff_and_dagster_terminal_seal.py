@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+import multiprocessing
 from pathlib import Path
 import sqlite3
 import stat
@@ -360,7 +361,9 @@ def test_dagster_step_op_integrity_error_seals_failed_status_once_and_monitor_re
         )
     config = load_config(base_cfg.source_path)
 
-    barrier = threading.Barrier(2)
+    # Each step runs in a forked child where the platform can fork, and a thread barrier ends at the process.
+    barrier = (multiprocessing.get_context("fork") if "fork" in multiprocessing.get_all_start_methods()
+               else threading).Barrier(2)
 
     def raise_concurrent_integrity_error(_unit: Any) -> dict[str, Any]:
         barrier.wait(timeout=5)
@@ -440,7 +443,7 @@ def test_dagster_step_op_integrity_error_seals_failed_status_once_and_monitor_re
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=5)
+        thread.join(timeout=20)
     assert len(caught) == 2
 
     # 3. Execute sibling job to completion while job_report has already crashed.

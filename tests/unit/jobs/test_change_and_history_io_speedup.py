@@ -223,6 +223,15 @@ def test_validation_scope_single_hash_reuse_and_tamper_fail_closed_both_jobs(
     cc_doc_ref = {"path": cc_doc_path.relative_to(run_root).as_posix(),
                   "sha256": real_sha(cc_doc_path), "size_bytes": cc_doc_path.stat().st_size}
 
+    # An output is hashed from the bytes that were read for decoding, and its digest is then remembered.
+    remembered: list[Path] = []
+    real_remember = val_mod.ValidationContext.remember
+
+    def counting_remember(self: Any, path: Path, digest: str) -> None:
+        remembered.append(Path(path).resolve())
+        real_remember(self, path, digest)
+
+    monkeypatch.setattr(val_mod.ValidationContext, "remember", counting_remember)
     with validation_scope(run_root):
         hash_calls.clear()
         assert load_accepted_history(run_root) is not None
@@ -234,8 +243,8 @@ def test_validation_scope_single_hash_reuse_and_tamper_fail_closed_both_jobs(
 
         scoped_counts = Counter(hash_calls)
         assert scoped_counts[cc_doc_path.resolve()] == 1
-        assert scoped_counts[hotspots_doc_path.resolve()] == 1
-        assert scoped_counts[sh_doc_path.resolve()] == 1
+        for document in (hotspots_doc_path.resolve(), sh_doc_path.resolve()):
+            assert (scoped_counts[document], remembered.count(document)) == (0, 1)
 
         _tamper_flip_byte_preserving_stat_and_mode(cc_doc_path, offset=16)
         with pytest.raises(ValueError, match="artifact identity mismatch"):

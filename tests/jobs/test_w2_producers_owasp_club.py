@@ -412,7 +412,9 @@ def test_owasp_independent_reviewer_output_cap_bounds_and_verify_workers_concurr
         "max_input_tokens": 200_000,
         "max_output_tokens": 32_768,
     }
-    assert _effective_max_obligations_per_part(gemini_high_32k, typed, role="independent_reviewer", persona="api_web") == 1
+    assert _effective_max_obligations_per_part(gemini_high_32k, typed, role="independent_reviewer", persona="api_web") == 4
+    gemini_high_16k = {**gemini_high_32k, "max_output_tokens": 16_384}
+    assert _effective_max_obligations_per_part(gemini_high_16k, typed, role="independent_reviewer", persona="api_web") == 1
 
     assert REDUCED_VERIFY_MAX_WORKERS == 4
 
@@ -552,10 +554,11 @@ def test_owasp_investigate_splits_and_retries_on_output_token_cap_exceeded(
                 }
                 for wob in wpkg["proof_obligations"]
             ]
-            wire_rows.append({"row_id": wpkg["row_id"], "obligations": obl_items})
+            # A complete reply over the cap would be used as it is, so this one breaks off before the last obligation.
+            wire_rows.append({"row_id": wpkg["row_id"], "obligations": obl_items[:-1] if n_obs > 2 else obl_items})
         wire_proposal = {"schema": TURN_SCHEMA, "action": "final", "results": wire_rows}
         proposal = codec.reconstitute(wire_proposal)
-        # Breach 32,768 output cap whenever part has > 2 obligations (8 -> 4 -> 2)
+        # Breach the 32,768 output cap whenever a part has more than 2 obligations.
         out_tokens = 36_898 if n_obs > 2 else 12_000
         return ModelResult(
             proposal,
@@ -586,34 +589,20 @@ def test_owasp_investigate_splits_and_retries_on_output_token_cap_exceeded(
     assert len(merged_obs) == 8
     assert all(ob["outcome"] == "not_satisfied" for ob in merged_obs)
 
-    # Single-obligation (N == 1) output-cap breach stops cleanly without looping
+    # One obligation can't be split: one more try with less reasoning, then the part ends without looping.
     single_pkg = deepcopy(packages)
     single_pkg[0]["proof_obligations"] = single_pkg[0]["proof_obligations"][:1]
-    single_calls = 0
+    single_reasonings: list[str] = []
 
     def _always_over_cap(request: Any, *, timeout_seconds: int = 60) -> ModelResult:
-        nonlocal single_calls
-        single_calls += 1
+        single_reasonings.append(request.reasoning)
         wire_req, codec = encode_request_for_wire(request)
-        wpkg = wire_req.task_input["packages"][0]
-        wob = wpkg["proof_obligations"][0]
+        [wpkg] = wire_req.task_input["packages"]
+        assert len(wpkg["proof_obligations"]) == 1
         wire_proposal = {
             "schema": TURN_SCHEMA,
             "action": "final",
-            "results": [{
-                "row_id": wpkg["row_id"],
-                "obligations": [{
-                    "obligation_id": wob["obligation_id"],
-                    "outcome": "not_satisfied",
-                    "rationale": "Over cap.",
-                    "supporting": [],
-                    "contradictory": list(wob["decisive_evidence_ids"])[:1],
-                    "assumptions": [],
-                    "evidence_requests": [],
-                    "hypotheses": [{"mechanism": "sql_concat", "severity": "high", "ship_blocking": True}],
-                    "limitations": [],
-                }],
-            }],
+            "results": [{"row_id": wpkg["row_id"], "obligations": []}],
         }
         return ModelResult(
             codec.reconstitute(wire_proposal),
@@ -637,7 +626,7 @@ def test_owasp_investigate_splits_and_retries_on_output_token_cap_exceeded(
         infer=_always_over_cap,
         unit_id="verification.independent_review",
     )
-    assert single_calls == 1
+    assert single_reasonings == ["medium", "low"]
     assert single_outcome["status"] == "model_token_cap"
     assert single_outcome["proposal"] is None
 

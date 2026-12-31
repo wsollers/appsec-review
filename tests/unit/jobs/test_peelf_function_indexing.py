@@ -559,7 +559,7 @@ def test_index_case_publishes_binary_function_entities_relations_and_preserves_l
         },
     )
 
-    # 1. Without peelf_binary_dissection: shard_fingerprint must match exact legacy calculation
+    # 1. Without peelf_binary_dissection nothing about it enters the shard fingerprint.
     ctx_no_peelf = _make_ctx(run_root, target, attempt_id="attempt_0001")
     res_no_peelf = build_job().handler(ctx_no_peelf)
     assert res_no_peelf["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
@@ -570,7 +570,8 @@ def test_index_case_publishes_binary_function_entities_relations_and_preserves_l
     upstream_sha = res_no_peelf["outputs"]["load.accepted_cpp_build"]["upstream_manifest"]["sha256"]
     idx_out_no_peelf = res_no_peelf["outputs"]["index.native_units"]["projects"]["unit-peelf"]["index_identity"]
 
-    expected_legacy_fp = shard_fingerprint(
+    [case] = res_no_peelf["outputs"]["load.accepted_cpp_build"]["cases"].values()
+    expected_fp = shard_fingerprint(
         command_artifacts=[item.get("protected_argv_artifact", {}) for item in prov_out["actions"]],
         binary_hashes=[item["sha256"] for item in insp_out["records"]],
         tool_identity={
@@ -592,9 +593,11 @@ def test_index_case_publishes_binary_function_entities_relations_and_preserves_l
             "target_snapshot": "snapshot",
             "family": "native",
             "model_settings": dict(ctx_no_peelf.config.settings["model"]),
+            "build_configuration": job_mod._build_configuration(case),
+            "archive_member_identity": 2,
         },
     )
-    assert idx_out_no_peelf["fingerprint"] == expected_legacy_fp
+    assert idx_out_no_peelf["fingerprint"] == expected_fp
 
     # 2. With peelf_binary_dissection: binary_function entities + CONTAINS & COMPILES_TO relations indexed
     class FakePeelfExecutor(ContainerExecutor):

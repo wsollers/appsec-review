@@ -613,7 +613,8 @@ def test_validation_scope_hashes_upstream_and_navigation_shards_once_and_fails_c
     # IndexBuilder.build() hashes its private temporary file once and remembers nav_sqlite's digest;
     # reference(), load_verified_manifest(), and _validate_output() perform 0 hashes on nav_sqlite!
     assert counts[nav_sqlite] == 0
-    assert counts[proj_manifest] == 1
+    # Once when it is published, and once for the validation snapshot after sealing changed the file's ctime.
+    assert counts[proj_manifest] == 2
 
     unit1 = _make_unit_context(ctx1)
     with validation_scope(run_root):
