@@ -175,6 +175,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Review prioritization operations](review-prioritization.md) | review inference and guidance | current |
 | [Starting an appsec review: features and flags](review-startup.md) | testing and operations | current |
 | [Leaving known results out of the reports (risk exceptions)](risk-exceptions.md) | reporting and metrics | current |
+| [Run archive and disk upkeep](run-archive-and-disk-upkeep.md) | testing and operations | current |
 | [Five-minute review monitoring](run-monitor.md) | reporting and metrics | current |
 | [Run readiness: preparing a host for review runs](run-readiness.md) | images and deployment | current |
 | [Operating the sanitizer build](sanitizer-build.md) | target acquisition and build | current |

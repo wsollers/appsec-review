@@ -39,4 +39,10 @@ class RunStore:
         root = self.root.resolve()
         if path.parent != root or not path.is_dir():
             raise FileNotFoundError(f"run does not exist: {run_id}")
+        if (path / "ARCHIVED.json").is_file():
+            # Its job records are still here, so a resume would take deleted outputs for accepted ones.
+            raise FileNotFoundError(
+                f"run {run_id} was archived and its data deleted here; restore it first "
+                "(docs/operations/run-archive-and-disk-upkeep.md)"
+            )
         return path

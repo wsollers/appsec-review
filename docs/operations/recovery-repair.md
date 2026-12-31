@@ -14,6 +14,9 @@ captured commands, workers, Docker builds, or models.
 
 ## Minimal rerun workflow
 
+A run with a file `ARCHIVED.json` has only its reports and job records left.
+[Restore it](run-archive-and-disk-upkeep.md#restore-a-run) before you plan anything with it.
+
 Prefer topological recovery of the existing application run (`runs/<run_id>/run.json`,
 `appsec-review/run-metadata/1`) when its frozen inputs remain compatible.
 Inspect the exact plan before restarting. `appsec-review plan-resume` gives `REUSE` or `RUN` and the
