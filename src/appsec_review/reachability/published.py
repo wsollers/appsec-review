@@ -13,6 +13,7 @@ says for each function what they can have cost.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -20,9 +21,11 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.reachability.export import OPTIONAL
 from appsec_review.reachability.identity import difference, manifest_name
 from appsec_review.reachability.store import Program, StoreError, publish, settled_state
@@ -167,6 +170,7 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
             unusable = _unusable([path for path, _row in found], (source.get("producer") or {}).get("missing") or ())
             limited = {} if unusable else {path: _shortcomings(path) for path, _row in found}
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            raise_machine_fault(exc)
             reason = "no program store" if isinstance(exc, FileNotFoundError) else f"no usable program store ({exc})"
             gaps.append(f"reachability: {reason} for the C++ database {identity[:12]} of {scope}")
             continue
@@ -210,7 +214,12 @@ def named_stores(run_root: Path) -> dict[str, dict[str, Any]] | None:
 
 def matching_stores(folder: Path, database_identity: str, producer: Mapping[str, Any]) -> tuple[dict[str, Any], list[Path]]:
     """The manifest and the unchanged stores of a folder that were made from exactly this. Otherwise ``ValueError`` says why not."""
-    if not (manifests := sorted(folder.glob("manifest*.json"))):
+    try:
+        names = os.listdir(folder)      # ``Path.glob`` would hide a fault of the machine
+    except OSError as exc:
+        raise_machine_fault(exc)
+        names = []
+    if not (manifests := sorted(folder / name for name in names if fnmatch(name, "manifest*.json"))):
         raise FileNotFoundError(f"no published store in {folder}")
     reasons: list[str] = []
     for path in manifests:
@@ -220,6 +229,7 @@ def matching_stores(folder: Path, database_identity: str, producer: Mapping[str,
                 raise ValueError(reason)
             return document, [store for store, _row in _files(folder, database_identity, document["stores"])]
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            raise_machine_fault(exc)
             reasons.append(f"its manifest is damaged: {exc}" if isinstance(exc, (KeyError, TypeError)) else str(exc))
     raise ValueError("; or: ".join(dict.fromkeys(reasons)))
 
@@ -229,7 +239,8 @@ def _has_content(path: Path, content: str) -> bool:
         with Program(path) as program:
             program.verify()
             return program.sha256 == content
-    except (OSError, ValueError, KeyError, sqlite3.Error):
+    except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+        raise_machine_fault(exc)
         return False
 
 

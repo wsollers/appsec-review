@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import TYPE_CHECKING, Any
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.review.identity import sha256_hex
 
 if TYPE_CHECKING:
@@ -323,7 +324,8 @@ def accepted_source_lines(scope: AcceptedScope, locations: Mapping[str, Mapping[
                 data = read_source_bytes(scope.run_root, target_root, target_snapshot=scope.target_snapshot,
                                          path=key[0], sha256=key[1], native=location.get("producer_location"))
                 held = key, re.split(r"\r\n|\r|\n", decode_source_text(data).text)
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError) as exc:
+                raise_machine_fault(exc)
                 held = key, None
         return held[1]
 

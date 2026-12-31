@@ -1,6 +1,7 @@
 """Which program stores belong to a run: by the identity of the C++ databases that its CodeQL job recorded."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -233,6 +234,24 @@ def test_a_database_without_a_usable_store_is_a_named_gap(tmp_path: Path) -> Non
     assert "no program store" in published_stores(run, metadata).gaps[1]
     (metadata / FOLDER / SERVER / MANIFEST).write_text("[]")
     assert "no usable program store" in published_stores(run, metadata).gaps[1]
+
+
+@pytest.mark.parametrize("place", ["file_sha256", "Program", "os.listdir"])
+def test_a_fault_of_the_machine_does_not_take_a_store_from_a_run(tmp_path: Path, monkeypatch, place: str) -> None:
+    metadata = tmp_path / "metadata"
+    publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=metadata)
+    run = _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    monkeypatch.setattr(published, "_HASHED", {})
+
+    def fails(*_args, **_options):
+        raise OSError(errno.EMFILE, "too many open files")
+
+    owner, _, name = place.rpartition(".")
+    with monkeypatch.context() as patched:
+        patched.setattr(getattr(published, owner) if owner else published, name, fails)
+        with pytest.raises(OSError, match="too many open files"):
+            published_stores(run, metadata)
+    assert [row["build"] for row in published_stores(run, metadata).rows] == ["server"]
 
 
 def test_the_same_build_name_in_two_databases_uses_only_one(tmp_path: Path) -> None:

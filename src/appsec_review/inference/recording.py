@@ -270,7 +270,7 @@ def answer_rejected(reason: str = "invalid") -> None:
                 scope.fault("not_marked", error)
 
 
-_MISTAKES = (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, RecursionError, AssertionError)
+_MISTAKES = (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, RuntimeError, AssertionError)
 
 
 @contextmanager
@@ -291,10 +291,14 @@ def answers_handled() -> Iterator[None]:
 
 
 def _is_mistake(error: Exception) -> bool:
-    from appsec_review.review.models import IntegrityError
+    from appsec_review.review.lead_first_check import VettingStoppedError
+    from appsec_review.review.provider_outage import ProviderOutageError
+    from appsec_review.runtime.oom_guard import JobStoppedByFaultError
 
-    return (isinstance(error, _MISTAKES + (IntegrityError,)) and is_system_fault(error)
-            and not shows_machine_fault(error))
+    # These stop a whole step, often in every thread at once, and none of them is about the last answer of a thread.
+    if isinstance(error, (JobStoppedByFaultError, ProviderOutageError, VettingStoppedError)):
+        return False
+    return isinstance(error, _MISTAKES) and is_system_fault(error) and not shows_machine_fault(error)
 
 
 def conversation_started() -> None:
@@ -700,7 +704,7 @@ def _came_in(scope: _Scope, name: str, outcome: ModelResult | BaseException, pat
         scope.fault("not_marked", error)
         return
     if not refused and path is not None and (noted := getattr(_answer, "noted", None)) is not None:
-        noted.append((scope, path, name))
+        noted.answers.append((scope, path, name))
     if refused:
         scope.count("rejected")
     elif isinstance(outcome, ModelOutputError):
@@ -1179,8 +1183,11 @@ def recorded(infer: Infer, *, cell: str | None = None, conversation: str | None 
         except Exception as error:
             store = earlier = None
             scope.fault("not_recorded", error)
+        noted = getattr(_answer, "noted", None)
         if earlier is not None:
             scope.count("reused")
+            if noted is not None:
+                noted.reused = True
             _came_in(scope, name, *earlier)
             if isinstance(earlier[0], ModelOutputError):
                 raise earlier[0]
@@ -1198,6 +1205,8 @@ def recorded(infer: Infer, *, cell: str | None = None, conversation: str | None 
             return path
 
         scope.count("live")
+        if noted is not None:
+            noted.asked = True
         try:
             result = infer(request, timeout_seconds=timeout_seconds)
             if not isinstance(result, ModelResult):
@@ -1220,17 +1229,20 @@ def unrecorded(infer: Infer) -> Infer:
     return infer
 
 
-@contextmanager
-def answers_to_reuse() -> Iterator[Callable[[], None]]:
-    """Note the answers that this thread gets inside, for a caller that may have to ask the same again.
+class NotedAnswers:
+    """The answers of one question. A call lets them be used once more, as they would be after a restart."""
 
-    After what it yields was called, they can be used once more, as they would be after a restart.
-    """
-    before, noted = getattr(_answer, "noted", None), []
-    _answer.noted = noted
+    def __init__(self) -> None:
+        self.answers: list[tuple[_Scope, Path, str]] = []
+        self.reused = self.asked = False
 
-    def reuse() -> None:
-        for scope, path, name in noted:
+    @property
+    def only_reused(self) -> bool:
+        """Whether recordings answered it without any call to the provider, which so says nothing about it."""
+        return self.reused and not self.asked
+
+    def __call__(self) -> None:
+        for scope, path, name in self.answers:
             scope.conversations.pop(name, None)
             found = _RECORDING_NAME.fullmatch(path.name)
             if found is None or scope.store is None or path.with_suffix(".rejected").exists():
@@ -1239,9 +1251,15 @@ def answers_to_reuse() -> Iterator[Callable[[], None]]:
                 earlier = _open_shard(scope.store, found[1][:2]).earlier
                 assert earlier is not None
                 insort(earlier.setdefault(found[1], []), (int(found[2]), path))
-        noted.clear()
+        self.answers.clear()
 
+
+@contextmanager
+def answers_to_reuse() -> Iterator[NotedAnswers]:
+    """Note the answers that this thread gets inside, for a caller that may have to ask the same again."""
+    before, noted = getattr(_answer, "noted", None), NotedAnswers()
+    _answer.noted = noted
     try:
-        yield reuse
+        yield noted
     finally:
         _answer.noted = before

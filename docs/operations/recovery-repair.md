@@ -95,6 +95,7 @@ retries and fallback models. Refusals, invalid answers, spent budgets and too la
 3. Without a reply it asks again every 30 seconds, up to `inference.provider_wait_seconds` (default 600, at most 3600).
    Still no reply means that the provider is down: the job stops and nothing is sealed. Restart the same run when the
    provider works again. With `--recording reuse` only the open questions are paid for.
+   The error names the models that didn't reply: if the provider's other models work, it may no longer offer that one.
 4. When the provider works, each open question is asked once more. If the provider fails again in between, the job
    checks its health again, and the open questions get one more try.
 5. What is still open then has to do with the question, not the provider. Its package gets the gap

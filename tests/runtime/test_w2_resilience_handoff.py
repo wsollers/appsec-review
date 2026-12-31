@@ -781,6 +781,10 @@ def test_a_review_lane_whose_worker_is_killed_twice_stops_the_review_and_keeps_n
 ) -> None:
     import re as _re
 
+    from appsec_review.runtime import capacity
+
+    # Each unit measures the free processors for a second to size its pools; their size doesn't matter here.
+    monkeypatch.setattr(capacity, "_READING_SECONDS", 0.05)
     cfg = _load_test_config(tmp_path)
     base_isr_cfg = cfg.job("job_inference_security_review")
     fast_isr_settings = replace(

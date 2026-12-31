@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
@@ -739,6 +740,25 @@ def completed_instances(run_root: Path, job_id: str) -> list[tuple[str, Path, di
     return results
 
 
+def _matching(folder: Path, parts: tuple[str, ...]) -> Iterator[Path]:
+    """``folder.glob``, but a folder that can't be listed raises: ``Path.glob`` would only return fewer files."""
+    if not parts:
+        yield folder
+        return
+    part, rest = parts[0], parts[1:]
+    with os.scandir(folder) as listing:
+        entries = list(listing)
+    if part == "**":
+        yield from _matching(folder, rest)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                yield from _matching(folder / entry.name, parts)
+        return
+    for entry in entries:
+        if fnmatchcase(entry.name, part) and (not rest or entry.is_dir()):
+            yield from _matching(folder / entry.name, rest)
+
+
 def resolve_artifact_inputs(run_root: Path, artifact: Artifact) -> list[ResolvedInput]:
     """Deterministically resolve ``0..N`` completed upstream instances for ``artifact``."""
     instances = completed_instances(run_root, artifact.job)
@@ -765,12 +785,11 @@ def resolve_artifact_inputs(run_root: Path, artifact: Artifact) -> list[Resolved
                     )
                 )
             continue
-        matches: list[tuple[str, Path]] = []
-        for candidate in current_out.glob(artifact.pattern):
-            if candidate.is_file():
-                rel = candidate.relative_to(current_out).as_posix()
-                matches.append((rel, candidate))
-        for rel, path in sorted(matches, key=lambda pair: pair[0]):
+        if not current_out.is_dir():
+            continue
+        matches = {candidate.relative_to(current_out).as_posix(): candidate
+                   for candidate in _matching(current_out, PurePosixPath(artifact.pattern).parts) if candidate.is_file()}
+        for rel, path in sorted(matches.items()):
             resolved.append(
                 ResolvedInput(
                     artifact=artifact,

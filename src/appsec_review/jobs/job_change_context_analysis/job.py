@@ -865,7 +865,9 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             gaps.append("lifetime_history_shallow")
         lifetime_doc = {
             "schema": "appsec-review/change-context-lifetime/1", "walked_change_count": walked,
-            "first_commit_time": int(commits[walked - 1]["commit_time"]) if walked else None,
+            # The oldest commit with a readable date; the gaps name the commits without one.
+            "first_commit_time": next((int(commit["commit_time"]) for commit in reversed(commits[:walked])
+                                       if commit["commit_time"] is not None), None),
             "files": {path: dict(sorted(value.items())) for path, value in sorted(files.items())},
             "components": {key: dict(sorted(value.items())) for key, value in sorted(components.items())},
             # Pseudonymous keys for organization matching only; never indexed.

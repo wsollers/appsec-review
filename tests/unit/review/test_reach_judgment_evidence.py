@@ -177,6 +177,23 @@ def test_a_variable_is_named_as_shown_whole_when_the_source_for_another_one_has_
     assert also_shown(finding) == ["own_sink", "shared_sink"] and {1, 2, 6, 7, 12} <= set(lines["src/sink.cpp"])
 
 
+@pytest.mark.parametrize("last", [7, 40], ids=["as in the source", "longer than the source"])
+def test_a_function_that_ends_after_its_file_does_not_stop_the_judge(tmp_path, last):
+    """The store can describe another version of a file, for example one with generated lines."""
+    source = "\n".join([*SINK.splitlines()[:2], *SINK.splitlines()[8:], "", *SINK.splitlines()[3:7], ""])
+    functions = {**FUNCTIONS, "current_sink": ("src/sink.cpp", 3, 6), "set_shared_sink": ("src/sink.cpp", 8, 11 - 7 + last)}
+    edges = [*HANDED_BACK, ("main", "set_shared_sink", "direct_call", 3)]
+    model = Model(lambda *_: "no")
+    decided, _, _ = judge(tmp_path, store(tmp_path / "a.sqlite", edges, "current_sink", functions), model, "parse",
+                          files={**FILES, "src/sink.cpp": source})
+    finding, _ = model.shown[0]
+    if last == 7:
+        assert also_shown(finding) == ["own_sink", "shared_sink"] and decided == {"parse": ASIDE}
+    else:       # What can't be shown whole is named, and then a no doesn't count.
+        assert also_shown(finding) == ["own_sink"] and "shared_sink" in json.dumps(finding["used_but_not_shown"])
+        assert decided == {"parse": KEPT}
+
+
 def test_a_call_question_shows_the_function_that_gets_the_pointer_and_where_it_calls_it(tmp_path):
     model = Model(lambda *_: "yes")
     judge(tmp_path, store(tmp_path / "a.sqlite", THREAD_START, "listen"), model, "worker")

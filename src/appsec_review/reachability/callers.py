@@ -18,6 +18,8 @@ import sqlite3
 import struct
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
+
 from . import unread_files
 from .damage import split_scope, without_arguments
 from .query import View, view_of
@@ -364,17 +366,28 @@ class ProgramCallers:
 
     def _opened(self) -> list[_Build]:
         if self._builds is None:
-            self._builds = []
-            for path in self._paths:
-                try:
-                    build = _Build(path, self._texts)
-                except (OSError, StoreError, sqlite3.DatabaseError) as exc:
-                    self.missing.append(f"the program store {path.name[:12]} can't be used ({type(exc).__name__})")
-                    self.gaps.append(self.missing[-1])
-                    continue
-                self._builds.append(build)
-                if lacking := build.gaps():
-                    self.gaps.append(f"the program store of build {build.program.build} records {lacking}")
+            builds: list[_Build] = []
+            missing: list[str] = []
+            gaps: list[str] = []
+            try:
+                for path in self._paths:
+                    try:
+                        build = _Build(path, self._texts)
+                    except (OSError, StoreError, sqlite3.DatabaseError) as exc:
+                        raise_machine_fault(exc)
+                        missing.append(f"the program store {path.name[:12]} can't be used ({type(exc).__name__})")
+                        gaps.append(missing[-1])
+                        continue
+                    builds.append(build)
+                    if lacking := build.gaps():
+                        gaps.append(f"the program store of build {build.program.build} records {lacking}")
+            except BaseException:       # nothing is kept, so the next question opens them all again
+                for build in builds:
+                    build.program.store.close()
+                raise
+            self.missing += missing
+            self.gaps += gaps
+            self._builds = builds
         return self._builds
 
     def look_up(self, path: str, first: int, last: int, name: str) -> Known | None:

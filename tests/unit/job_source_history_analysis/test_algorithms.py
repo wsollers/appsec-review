@@ -55,6 +55,41 @@ def test_normalization_renames_pseudonyms_anomalies_windows_and_bounds():
         "author_count": 0, "walked_change_count": 0}
 
 
+def test_a_commit_without_a_date_is_named_and_left_out_but_its_rename_counts():
+    def commit(identity, when, path, old=None):
+        return {"commit": identity, "parents": [], "author_time": when, "commit_time": when, "author_key": "a",
+                "files": [{"path": path, "renamed_from": old, "added": 1, "deleted": 0, "binary": False}]}
+
+    def normalized(*commits):
+        return signals.normalize(list(commits), current_paths=["new"], shallow=[], window_months=6, max_changes=99, bulk_threshold=5)
+
+    result = normalized(commit(HEAD, None, "new", "old"), commit(PARENT, STAMP, "old"))
+    assert [item["change_id"] for item in result["changes"]] == [PARENT] and result["anchor_time"] == STAMP
+    assert result["changes"][0]["files"][0]["current_path"] == "new"
+    assert result["gaps"] == [f"commit_date_unreadable:{HEAD}"]
+    many = [commit(f"{at:040x}", None, "new") for at in range(25)]
+    result = normalized(*many)
+    assert result["changes"] == [] and "commit_date_unreadable:5_more_commits" in result["gaps"] and len(result["gaps"]) == 21
+
+
+@pytest.mark.parametrize(("times", "shallow_at", "expected"), [
+    ([STAMP, None], 1, {"shallow_history"}), ([None, None], 1, {"shallow_history"}), ([None, STAMP], 1, {"shallow_history"}),
+    ([STAMP, 1, None], 2, set()),  # the window ends before the cut
+    ([STAMP, None, STAMP], None, {"history_window_truncated"}), ([None, None, None], None, {"history_window_truncated"})])
+def test_a_cut_history_is_named_even_when_the_last_commit_has_no_date(times, shallow_at, expected):
+    commits = [{"commit": f"{at:040x}", "parents": [], "author_time": when, "commit_time": when, "author_key": str(at),
+                "files": []} for at, when in enumerate(times)]
+
+    def cuts(months):
+        result = signals.normalize(
+            commits, current_paths=[], shallow=[] if shallow_at is None else [commits[shallow_at]["commit"]],
+            window_months=months, max_changes=2 if shallow_at is None else 9, bulk_threshold=5)
+        return {gap for gap in result["gaps"] if not gap.startswith("commit_date_unreadable:")}
+
+    assert cuts(6) == expected
+    assert "shallow_history" not in cuts(None)
+
+
 def test_classification_bases_exact_reverts_and_incomplete_messages():
     changes = [change(), change(PARENT), change("c" * 40), change("d" * 40)]
     labels = signals.classify(changes, {

@@ -14,6 +14,7 @@ import pytest
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult, recording
 from appsec_review.inference.errors import ProviderError, process_limit_error
+from appsec_review.jobs.job_independent_review_club.manager import ClubBudgetAndMetrics
 from appsec_review.review import cells, provider_outage
 from appsec_review.review.provider_outage import NOT_CHECKED
 from tests.guarded_step import Calls, run_step
@@ -176,3 +177,39 @@ def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_
     result = club.run(2, lambda: None, whole_area=True)
     assert result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
     assert len(club.paid.all()) == len(set(club.paid.all())), "a paid answer was asked for again"
+
+
+@pytest.mark.parametrize("rescue", ["answers", "no turn left"])
+def test_an_unanswered_question_of_another_team_is_named_if_no_rescue_follows(club, monkeypatch, rescue) -> None:
+    """Only the first model for such a question fails; the one after it would answer.
+
+    Two teams ask the same, so an answer to the first also serves the second."""
+    real_answer, reserve, base = _answer, ClubBudgetAndMetrics.can_reserve_turn, _base_settings
+
+    def settings(**changes):
+        """One team for each area, and a model of its own for the questions of other teams."""
+        shipped = base(**{**changes, "teams": AREAS})
+        first = replace(shipped.models["default"], model="another-model")
+        return replace(shipped, models={**shipped.models, "astra": first})
+
+    def answer(request):
+        if request.task_input["input"].get("phase_name") == "answer_cross_team_inbox":
+            if request.model == "another-model":
+                club.faults.add("first model")
+                raise _no_answer()
+            club.faults.add("rescue")
+        result = real_answer(request)
+        if "lead-reconciliation" not in result.proposal["result"]["schema"]:
+            return result
+        proposal = {**result.proposal, "result": {**result.proposal["result"], "cross_team_questions": [
+            {"target_area_id": "area:part1", "boundary_question": "Who checks the value?", "citations": []}]}}
+        return replace(result, proposal=proposal, raw_response=json.dumps(proposal))
+
+    monkeypatch.setattr(sys.modules[__name__], "_answer", answer)
+    monkeypatch.setattr(sys.modules[__name__], "_base_settings", settings)
+    monkeypatch.setattr(ClubBudgetAndMetrics, "can_reserve_turn", lambda self: (
+        (False, "max_model_turns") if rescue == "no turn left" and club.faults.all() else reserve(self)))
+    result = club.run(1, lambda: None)
+    named = [gap["scope_id"] for gap in result["gaps"] if NOT_CHECKED in gap["reason"]]
+    assert set(club.faults.all()) == {"first model", *(["rescue"] if rescue == "answers" else [])}
+    assert named == ([] if rescue == "answers" else ["area:part1"])

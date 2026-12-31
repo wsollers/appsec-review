@@ -28,7 +28,11 @@ from appsec_review.inference.recording import (
 from appsec_review.inference.usage import Usage
 from appsec_review.observability.events import EventLog, PipelineLog
 from appsec_review.observability.model_calls import call_model
+from appsec_review.owasp_workbench.containment import OwaspAssessmentError
+from appsec_review.review.lead_first_check import VettingStoppedError
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.provider_outage import ProviderOutageError
+from appsec_review.runtime.oom_guard import JobStoppedByFaultError
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 JOB = "job_inference_security_review"
@@ -229,7 +233,11 @@ def test_an_answer_its_caller_rejected_is_asked_again(tmp_path, reason):
 
 @pytest.mark.parametrize("error, paid", [
     (ValueError("the text must not be empty"), 3), (IntegrityError("the answer names another area"), 3),
+    (RuntimeError("the answer has no use here"), 3), (OwaspAssessmentError("every assessment failed"), 3),
     (OSError(errno.ENOSPC, "disk full"), 2), (ProviderError("the next call failed", code="network"), 2),
+    # These stop the job for another reason than this answer.
+    (ProviderOutageError("the provider is away"), 2), (VettingStoppedError("the next call failed"), 2),
+    (JobStoppedByFaultError("another step failed twice"), 2),
 ], ids=lambda value: type(value).__name__)
 @pytest.mark.parametrize("pooled", [False, True], ids=["in_the_unit", "in_a_pool"])
 def test_an_answer_at_which_its_user_failed_is_asked_again(tmp_path, error, paid, pooled):
