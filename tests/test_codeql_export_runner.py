@@ -615,6 +615,17 @@ def test_allocator_parameter_names_tell_a_size_from_everything_beside_it(meaning
     assert {name: _allocator_parameter(name) for name in names} == dict.fromkeys(names, meaning)
 
 
+def test_only_the_words_dealloc_and_unalloc_keep_a_function_from_being_an_allocator() -> None:
+    library = (PACK_ROOT / "cpp" / "GraphExport.qll").read_text(encoding="utf-8")
+    body = library.split("private class ProjectAllocator extends Function {", 1)[1].split("\n    }\n", 1)[0]
+    included, excluded = re.findall(r'regexpMatch\("(.*?)"\)', body)
+    allocators = ["Alloc", "NodeAlloc", "CodeAlloc", "DecodeAlloc", "RunAllocator", "node_alloc", "NODEALLOC", "nodealloc"]
+    others = ["dealloc", "Pool_Dealloc", "pool_dealloc", "poolDealloc", "DeAllocate", "deAlloc", "Pool_DEALLOC",
+              "DEALLOC", "unalloc", "UnAlloc", "NodeDealloc"]
+    assert {name for name in allocators + others
+            if re.fullmatch(included, name) and not re.fullmatch(excluded, name)} == set(allocators)
+
+
 # --------------------------------------------------------------------------- recordings
 
 

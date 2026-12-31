@@ -334,12 +334,14 @@ module GraphExport {
    * A project's own allocator: its name contains `alloc`, it returns a pointer and it takes at least one
    * integer, but CodeQL has no model of it. The size is chosen from the parameter names, see
    * `getSizeParameter`; CodeQL's own heuristic takes the only unsigned parameter, whatever it means.
+   * `dealloc` and `unalloc` are left out only as words of the name: `NodeAlloc` and `RunAllocator` stay.
    */
   private class ProjectAllocator extends Function {
     ProjectAllocator() {
       not this instanceof AllocationFunction and
       this.getName().regexpMatch(".*(alloc|Alloc|ALLOC).*") and
-      not this.getName().regexpMatch("(?i).*(de|un)alloc.*") and
+      not this.getName()
+          .regexpMatch("(.*_)?(de|un)[aA]lloc.*|.*(Dealloc|DeAlloc|Unalloc|UnAlloc).*|(.*[^A-Z])?(DE|UN)ALLOC.*") and
       this.getUnspecifiedType() instanceof PointerType and
       exists(integerParameter(this, _))
     }
@@ -403,17 +405,17 @@ module GraphExport {
 
     /**
      * The parameter that gives the size, only where the names make it clear: the one named as a size
-     * (and a single element count beside it, a factor of the size); otherwise the only count; otherwise
-     * an unsigned parameter whose name says nothing, if all others are companions of a size. Without a
-     * result the size is unknown, and the call is a `sizeUnknownAllocation`.
+     * (and a single element count beside it, a factor of the size), if no other integer may be the size
+     * or a factor of it; otherwise the only count; otherwise an unsigned parameter whose name says
+     * nothing, if all others are companions of a size. Without a result the size is unknown, and the
+     * call is a `sizeUnknownAllocation`.
      */
     int getSizeParameter() {
       strictcount(int i | this.meaning(i) = "size") = 1 and
-      (
-        this.meaning(result) = "size"
-        or
-        strictcount(int i | this.meaning(i) = "count") = 1 and this.elementCount(result)
-      )
+      not this.meaning(_) = "unclear" and
+      count(int i | this.meaning(i) = "count") <= 1 and
+      not exists(int i | this.meaning(i) = "count" and not this.elementCount(i)) and
+      this.meaning(result) = ["size", "count"]
       or
       not this.meaning(_) = "size" and
       strictcount(int i | this.meaning(i) = ["count", "unclear"]) = 1 and

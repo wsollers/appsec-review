@@ -14,6 +14,9 @@ char *Pool_AllocGrid(int numRows, int numColumns);
 char *Pool_AllocSlot(unsigned slotIndex);
 char *Pool_AllocFlagged(int amount, unsigned flags);
 char *Pool_AllocNode();
+char *NodeAlloc(size_type size);
+char *Pool_AllocPaged(size_type amount, size_type pageSize);
+char *Pool_AllocRows(int numRows, int size);
 void *Pool_Dealloc(void *block, size_type size);
 
 void use(int a, int b) {
@@ -31,4 +34,7 @@ void use(int a, int b) {
   Pool_AllocFlagged(a, b);
   Pool_AllocNode();
   Pool_Dealloc(0, a);
+  NodeAlloc(a);
+  Pool_AllocPaged(a, b);
+  Pool_AllocRows(a, b);
 }

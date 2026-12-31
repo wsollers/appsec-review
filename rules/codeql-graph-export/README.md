@@ -232,8 +232,9 @@ An allocation is a sink in four cases:
 
 - the size and count arguments of the allocation functions CodeQL models (`AllocationFunction`);
 - the size argument of a project's own allocator (`HeuristicAllocationFunction`): a function that CodeQL
-  does not model, whose name contains `alloc`, that returns a pointer and takes an integer. The parameter
-  names tell which argument is the size, see below;
+  does not model, whose name contains `alloc`, that returns a pointer and takes an integer. Names with
+  the word `dealloc` or `unalloc` are left out, but not `NodeAlloc` or `RunAllocator`. The parameter names
+  tell which argument is the size, see below;
 - a call of such an allocator where the names do not tell the size
   (`HeuristicAllocationFunction.size_unknown`, `argument_index` `-1`, no operand). It is only a sink site:
   no path, guard, range or flow summary is exported for it, and the graph counts these calls in the
@@ -244,7 +245,8 @@ The size of a project allocator is chosen only on evidence, never guessed (`Proj
 `GraphExport.qll`):
 
 1. the one parameter named as a size (`size`, `numBytes`, `in_uSize`), signed or not. A single element
-   count beside it (`count`, `new_count`, `capacity`) is exported too, as a factor of the size;
+   count beside it (`count`, `new_count`, `capacity`) is exported too, as a factor of the size. Any other
+   count (`numRows`) or an integer whose name says nothing (`amount`) beside it leaves the size unknown;
 2. without a size, the one parameter named as a count (`numItems`);
 3. without either, the one unsigned parameter whose name says nothing (`req`, or no name), if every other
    integer is a companion of a size, such as an alignment, a flag, a tag, a type or a line number.
