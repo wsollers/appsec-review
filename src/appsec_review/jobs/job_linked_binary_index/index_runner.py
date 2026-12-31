@@ -48,6 +48,13 @@ _LEFT_MB = 4096
 _NO_MEMORY = re.compile(r"\bbad[ _]alloc")
 
 
+class _HostMemory(pack_runner._HostMemory):
+    """While a large index is open, the cache of files can hold nearly all free memory, so that number says little."""
+
+    def _measure(self) -> tuple[int, int] | None:
+        return pack_runner._windows_memory(promised=True)
+
+
 class Failed(Exception):
     def __init__(self, outcome: str, reason: str, **facts: Any) -> None:
         super().__init__(reason)
@@ -95,9 +102,9 @@ def index(request: Mapping[str, Any], staged: Path, work: Path, output: Path) ->
     facts["free_disk_mb"] = free
     if free < request["disk_mb"]:
         raise Failed(TOO_LITTLE_DISK, f"{free} MB of disk space are free, and the export needs {request['disk_mb']} MB", **facts)
-    facts["host_memory"] = granted = pack_runner._HostMemory(dict(request)).grant()
+    facts["host_memory"] = granted = _HostMemory(dict(request)).grant()
     if not granted["ram_mb"]:
-        raise Failed(TOO_LITTLE_MEMORY, f"the Windows container host has {granted['free_mb']} MB of free memory, but the export "
+        raise Failed(TOO_LITTLE_MEMORY, f"the Windows host can give programs {granted['free_mb']} MB more memory, but the export "
                                         f"needs {granted['least_free_mb']} MB, and the time to wait for it is over", **facts)
     folder, started = work / "index", time.monotonic()
     code, reason, limit = pack_runner._run(

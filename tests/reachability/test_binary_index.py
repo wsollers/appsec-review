@@ -9,7 +9,7 @@ from random import Random
 
 import pytest
 
-from appsec_review.reachability import Program, query, query_pairs
+from appsec_review.reachability import Program, binary_index, query, query_pairs
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.binary_index import LAMBDAS, NO_CALLER, ONLY_HERE, SHARED, UNSURE, WEAK, _short_names, write_evidence
 from appsec_review.reachability.export import load_export
@@ -1831,6 +1831,27 @@ def test_no_list_of_all_functions_is_read_again_for_each_call(tmp_path, export):
                 setattr(index, name, Watched(name, value))
         assert Counter(site.kind for site in index.sites()) == {"direct": 4, "indirect": 1, "jump": 6}
     assert not read
+
+
+def test_the_instances_of_a_template_are_not_compared_with_each_other(tmp_path, monkeypatch):
+    """A program has thousands of instances at one line, so work for each pair of them takes minutes."""
+    count = 400
+    names = [f"box<t{at}>::get" for at in range(count)]
+    # The store has the first half under the same name. The names of the others differ from all that it has.
+    built = [name if at < count // 2 else f"box<u{at}>::get" for at, name in enumerate(names)]
+    case = Case(tmp_path, [("run", 1), *((name, 100) for name in names)])
+    code = {0x10: [[Symbol("run", BUILT, 1)]], **{0x100 + at: [[Symbol(name, BUILT, 100)]] for at, name in enumerate(built)}}
+    looked = Counter()
+    for name in ("_scope", "_last", "_same_end", "_short"):
+        def counted(*args, name=name, original=getattr(binary_index, name)):
+            looked[name] += 1
+            return original(*args)
+        monkeypatch.setattr(binary_index, name, counted)
+    case.convert(Fake(code, [(Symbol("run", BUILT, 1), at + 1, 0x100 + at) for at in range(count)]))
+    found = [(set(targets), certainty) for _, _, targets, certainty, *_ in case.calls]
+    assert len(found) == count // 2 + 1 and (set(names), "candidate") in found
+    assert all(({name}, "proven") in found for name in names[:count // 2])
+    assert looked and max(looked.values()) < 40 * count
 
 
 # -- random programs --------------------------------------------------------------------------------------------

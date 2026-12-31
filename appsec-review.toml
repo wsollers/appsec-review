@@ -2153,7 +2153,7 @@ isolation = "process"
 # 22 GB of disk space for a 200 MB binary; the values here leave room and are no proven limits.
 threads = 6
 memory_mb = 8192
-# All exports together wait at most this long until the host has 6 GB of free memory.
+# All exports together wait at most this long until the host can give programs 6 GB more memory.
 memory_wait_seconds = 3600
 # Free space that the Docker host must have before each export. An export that writes more is ended.
 free_disk_mb = 61440

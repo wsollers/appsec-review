@@ -190,7 +190,7 @@ def test_all_binaries_share_the_time_to_wait_for_memory(tmp_path, monkeypatch):
     build = Build(tmp_path, monkeypatch, memory_wait_seconds=1)
     build.linked("engine", ONE)
     build.linked("client", TWO, more=4096)
-    monkeypatch.setattr(pack_runner, "_windows_memory", lambda: (65536, 6143))
+    monkeypatch.setattr(pack_runner, "_windows_memory", lambda **_: (65536, 6143))
     summary = build.go()
     assert [row["host_memory"]["waited_seconds"] for row in summary["binaries"]] == [1.0, 0.0]
     assert set(outcomes(summary).values()) == {"too_little_memory"} and not build.recordings()
@@ -198,7 +198,7 @@ def test_all_binaries_share_the_time_to_wait_for_memory(tmp_path, monkeypatch):
 
 def test_an_export_does_not_wait_until_the_whole_limit_is_free(build, monkeypatch):
     build.linked("engine", ONE)
-    monkeypatch.setattr(pack_runner, "_windows_memory", lambda: (65536, 6144))
+    monkeypatch.setattr(pack_runner, "_windows_memory", lambda **_: (65536, 6144))
     (row,) = build.go()["binaries"]
     assert (row["outcome"], row["host_memory"]["waited_seconds"]) == ("indexed", 0.0)
 

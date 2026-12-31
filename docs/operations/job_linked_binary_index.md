@@ -204,8 +204,8 @@ The context and the network can be those of the [Windows CodeQL container](codeq
 | `tool_sha256` | empty | SHA-256 of `peelf-index.exe` in the image. Another file isn't started. |
 | `isolation` | `process` | `process` or `hyperv`. |
 | `threads` | 6 | Threads of the tool. |
-| `memory_mb` | 8192 | Memory limit of the container. An export starts when the host has 6 GB of free memory, because it needs far less than the limit. |
-| `memory_wait_seconds` | 3600 | How long the exports of one run wait, together, for that free memory. After that, a binary that finds less is not read, and a gap names it. |
+| `memory_mb` | 8192 | Memory limit of the container. An export starts when the host can give programs 6 GB more, because it needs far less than the limit. |
+| `memory_wait_seconds` | 3600 | How long the exports of one run wait, together, for that memory. After that, a binary that finds less is not read, and a gap names it. |
 | `free_disk_mb` | 61440 | Space that must be free for the index before each export. An export that writes more is ended. |
 | `timeout_seconds` | 14400 | Time for the export of one binary. |
 | `total_timeout_seconds` | 43200 | After this time no further binary is started. |
@@ -217,11 +217,14 @@ Measured with six threads for a DLL of 212 MB with a PDB of 630 MB: 1.6 GB of me
 of 12.6 MB took 70 seconds and 1.4 GB. The defaults leave room above that. They are no proven limits.
 
 Windows doesn't count its file cache against `memory_mb`: the 1.4 GB index was also written with a limit of 250 MB. If the tool itself
-needs more than the limit, Windows refuses the memory, the tool ends, and the outcome is `too_little_memory`. The free memory
-of the host is only checked before an export starts. An export that runs is not ended because the host has little left.
+needs more than the limit, Windows refuses the memory, the tool ends, and the outcome is `too_little_memory`.
 
-The last stages of an export read its large database in many small pieces with one thread, so a busy drive slows them down. `stderr.log` in the export's folder (`binaries/<number>-<id>/` of the attempt) has the
-time of each finished stage. If exports run out of time, give them more, or put Docker's data on a drive of its own.
+The host is only checked before an export starts: its memory and page file, without what other programs were promised. The number of
+"available" memory isn't used, because it can fall to almost nothing while a large index is open and comes back when the tool ends. An
+export was seen to start and finish while that number was about 4 GB. An export that runs is not ended because the host has little left.
+
+The last stages of an export read its large database in many small pieces with one thread, so a busy drive slows them down.
+`stderr.log` in the export's folder (`binaries/<number>-<id>/` of the attempt) has the time of each finished stage. If exports run out of time, give them more, or put Docker's data on a drive of its own.
 
 ## Result
 
@@ -234,7 +237,7 @@ belongs to, version and hash of the tool, exit code, size of the index, time, an
 | `wrong_tool` | The tool in the image isn't the one of `tool_sha256`, or its index has another schema than the review can read. |
 | `wrong_input` | The files in the container aren't those of the build. |
 | `too_little_disk` | The host had less than `free_disk_mb` free, or the export was ended because it wrote more or the disk became full. |
-| `too_little_memory` | The host had too little free memory at the start, or the export needed more than `memory_mb`. |
+| `too_little_memory` | The host could give programs too little memory at the start, or the export needed more than `memory_mb`. |
 | `too_little_time` | The export was ended after `timeout_seconds`. |
 | `export_failed` | The tool failed for another reason. |
 | `unreadable_index` | The index isn't finished or isn't as the schema says. |

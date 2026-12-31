@@ -67,17 +67,20 @@ def _size(folder: Path) -> int:
 
 class _MemoryStatus(ctypes.Structure):
     _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("total", ctypes.c_uint64), ("available", ctypes.c_uint64),
-                ("others", ctypes.c_uint64 * 5)]
+                ("commit_limit", ctypes.c_uint64), ("commit_free", ctypes.c_uint64), ("others", ctypes.c_uint64 * 3)]
 
 
-def _windows_memory() -> tuple[int, int] | None:
-    """All memory and the free memory in MB, as this Windows sees them."""
+def _windows_memory(*, promised: bool = False) -> tuple[int, int] | None:
+    """All memory and the free memory in MB, as this Windows sees them. ``promised``: what programs can still ask for instead.
+
+    That is the memory and the page file, without what is promised to others. The cache of files doesn't lower it.
+    """
     if os.name != "nt":
         return None
     status = _MemoryStatus(length=ctypes.sizeof(_MemoryStatus))
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
         return None
-    return status.total // MIB, status.available // MIB
+    return status.total // MIB, (min(status.commit_free, status.total) if promised else status.available) // MIB
 
 
 class _HostMemory:
@@ -85,6 +88,9 @@ class _HostMemory:
 
     def __init__(self, request: dict[str, Any]) -> None:
         self.request, self.left = request, request["memory_wait_seconds"]
+
+    def _measure(self) -> tuple[int, int] | None:
+        return _windows_memory()
 
     def _unknown(self, found: tuple[int, int] | None) -> str:
         """Why the numbers aren't the memory of the host, or ""."""
@@ -106,7 +112,7 @@ class _HostMemory:
             return {"ram_mb": wanted, "total_mb": None, "free_mb": None, "waited_seconds": 0.0}
         beside, waited, least = self.request["memory_overhead_mb"] + _HOST_FREE_MB, 0.0, min(enough, LEAST_MB)
         while True:
-            found = _windows_memory()
+            found = self._measure()
             if unknown := self._unknown(found):
                 return {"ram_mb": least, "total_mb": found and found[0], "free_mb": None, "unknown": unknown,
                         "waited_seconds": round(waited, 1)}

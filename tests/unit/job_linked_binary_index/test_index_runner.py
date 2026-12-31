@@ -85,12 +85,12 @@ def test_the_time_limit_ends_the_export(container):
 
 
 def test_the_wait_for_memory_does_not_count_as_time_of_the_export(container, monkeypatch):
-    grant = pack_runner._HostMemory.grant
+    grant = runner._HostMemory.grant
 
     def slow(memory):
         time.sleep(1.2)
         return grant(memory)
-    monkeypatch.setattr(pack_runner._HostMemory, "grant", slow)
+    monkeypatch.setattr(runner._HostMemory, "grant", slow)
     container.tool.change(sleeps=0.5)
     assert container.run(seconds=1.6)["outcome"] == runner.INDEXED
 
@@ -123,10 +123,16 @@ def test_nothing_starts_if_something_is_wrong(container, request_, outcome, reas
 
 
 def test_nothing_starts_if_the_host_has_too_little_memory(container, monkeypatch):
-    monkeypatch.setattr(pack_runner, "_windows_memory", lambda: (65536, 5000))
+    monkeypatch.setattr(pack_runner, "_windows_memory", lambda **_: (65536, 5000))
     found = container.run(windows_host=True, host_memory_mb=65536, ram_mb=8192, enough_ram_mb=8192, memory_overhead_mb=1024)
-    assert found["outcome"] == runner.TOO_LITTLE_MEMORY and "has 5000 MB of free memory" in found["reason"]
+    assert found["outcome"] == runner.TOO_LITTLE_MEMORY and "can give programs 5000 MB more memory" in found["reason"]
     assert container.tool.asked is None and found["host_memory"]["free_mb"] == 5000
+
+
+def test_memory_that_holds_cached_files_does_not_delay_an_export(container, monkeypatch):
+    monkeypatch.setattr(pack_runner, "_windows_memory", lambda promised=False: (65536, 28_000 if promised else 1500))
+    found = container.run(windows_host=True, host_memory_mb=65536, ram_mb=8192, enough_ram_mb=4096)
+    assert (found["outcome"], found["host_memory"]["free_mb"]) == (runner.INDEXED, 28_000)
 
 
 def test_a_tool_with_another_schema_is_refused(container):

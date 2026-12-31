@@ -149,7 +149,7 @@ class Docker:
 
         monkeypatch.setattr(container, "_WindowsDockerClient", Client)
         monkeypatch.setattr(container, "TOOL", str(self.tool.path))
-        monkeypatch.setattr(pack_runner, "_windows_memory", lambda: None)
+        monkeypatch.setattr(pack_runner, "_windows_memory", lambda **_: None)
         for name, function in (("_send", send), ("_wait", wait), ("_remove", remove), ("_logs", lambda *_: (b"out", b"err"))):
             monkeypatch.setattr(windows_runtime, name, function)
 

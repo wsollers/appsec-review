@@ -39,6 +39,9 @@ fewer functions can then be matched.
 everything that the converter asks for into one packed file of less than a hundredth of that size. The converter gives the same rows
 from the recording as from the index. What the index can't be used for (see [below](#which-index-is-refused)) is refused there already.
 
+Converting the recording of a DLL of 212 MB took two and a half minutes and 2.1 GB of memory. The DLL has 2 million calls, and the
+store 1.2 million functions.
+
 ## Matching functions
 
 Function keys are read from the store and never built from the binary's names. For each function of the binary:
