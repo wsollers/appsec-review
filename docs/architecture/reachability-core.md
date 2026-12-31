@@ -18,6 +18,7 @@ link between two findings.
 The package uses the Python standard library only and imports nothing else from this repository.
 [`job_program_reachability`](../operations/job_program_reachability.md) makes the stores and `job_inference_security_review` asks them.
 `callers.py` reads the callers of one function from them for `job_owasp_control_assessment`, which decides nothing by reachability; it only asks first about places that network input reaches.
+`input_routes.py` works out once, for all reviewers, [where outside input enters and what it gets to](#routes-of-outside-input).
 The binary call graph is a separate change that builds on this page.
 
 ## The three answers
@@ -1358,6 +1359,33 @@ for paths from untrusted input only, so it also has the functions of `possible_f
 | `each_path_needs_it` | functions where every path needs this fact. Without it they can't be settled; with it alone they may still need another one |
 | `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions. For compile errors: the places in the code that have them, or the source file if it counts whole |
 
+## Routes of outside input
+
+Reviewers ask two things that a judged finding doesn't need: where does outside input come in, and how does it get to the code
+I am reading. `input_routes.py` answers both from a file that is made once per store, before the reviews start.
+[`job_input_route_index`](../operations/job_input_route_index.md) makes it. The file has
+
+- every entry place: a function that holds outside data, where the data comes from, and the file and line. `read` is a call that
+  brings the data in, `declared` is a function that the operator named, and `passed_on` is one where a data flow was shown to get
+  to. Only the first two say where the input comes in from outside.
+- for each function the one before it on the best known way, and the number of steps. A route is put together when it is asked
+  for; none is stored in full.
+- the callers of each function, for more than one route.
+
+Two ways are kept for a function. The first is the one that the [issue gate](filtered-issue-stream.md) has, from the same pass
+(`sweep.run`). It often starts at a `passed_on` place, because that is the strongest evidence. The second is the best way from
+where the input comes in. Another route goes through each other caller that has one.
+
+A step is **established** if it is a direct call or a thread start. A virtual call, a call through a pointer, and input that may be
+handed back to a caller are **possible**: a known target needn't be the only one. A route is established if all its steps are.
+
+What isn't there is unknown. A function without a known route can still be reached by outside input, because no store has all
+calls, and nothing that reads this file may conclude otherwise. The two words of the gate for "no" (`PROGRAM`, `CLOSED`) aren't
+passed on. A route shows the calls that lead to a function; it doesn't show that the same data takes this way, or that no check
+stops it.
+
+The same store always gives the same bytes. The file names the SHA-256 of its store and is refused with any other one.
+
 ## Cache
 
 With a cache directory, the finished pass is kept as `<content hash>.<core version>.sweep`. It is written atomically and
@@ -1415,6 +1443,15 @@ Loading evidence from a binary, measured once on a made-up program with 1.3 mill
 | 800,000 rows with 21.8 million keys (2.3 GB), 100 targets written out for each call | 320 s | 777 MB | 1,013 MB | 63 s |
 
 The peak for the evidence depends on functions, not on rows. No evidence from a real binary was measured.
+
+The [routes of outside input](#routes-of-outside-input) of two real programs, built from their stores and then asked:
+
+| Functions | Entry places | Functions with a route | Seconds | Peak memory | File |
+|---|---|---|---|---|---|
+| 950,000 | 12,400 | 55 % | 10 | 244 MB | 11 MB |
+| 1,113,000 | 14,000 | 50 % | 12 | 266 MB | 12 MB |
+
+The routes to one function take 1 to 20 ms, and the first 5,000 functions that an entry place leads to about 0.1 s.
 
 ## Command line
 
