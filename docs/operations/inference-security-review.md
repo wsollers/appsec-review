@@ -353,6 +353,9 @@ It needs no syntax data and says when a file is not in the snapshot or how to re
 hidden with the shared redaction, also in comments, strings and macros, and a private key wherever the lines that are read
 begin (`review/shown_lines.py`). Of what that hides only names of the program are shown again, and only in code.
 
+Lines outside the verifier's scope are withheld and counted (`withheld_out_of_scope`). If our own index row lacks what the
+scope check needs, the answer names the place as found but not shown, so it's never read as "there is nothing".
+
 Of a line with more than 1,000 characters an answer shows the first 1,000 and lists the line in `cut_lines`. The locator
 field `character` reads it from there on, and a search for a name shows the part around each use. A request for lines or
 a file with another tool is answered in the same way.
