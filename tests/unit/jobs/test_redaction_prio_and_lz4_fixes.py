@@ -25,6 +25,7 @@ from appsec_review.jobs.job_dependency_intelligence.curation import curate_nativ
 from appsec_review.jobs.job_dependency_intelligence.discovery import discover_native_dependencies
 from appsec_review.jobs.job_dependency_intelligence.investigation import investigate_native_metadata
 from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts import (
+    CURATION_SCHEMA,
     METADATA_SCHEMA,
     PLAN_SCHEMA,
     NativeInferenceBounds,
@@ -393,7 +394,20 @@ def _native_catalog(sources: dict[str, str]) -> tuple[list[dict[str, Any]], Any]
     return files, lambda rec, limit: encoded[rec["path"]][:limit]
 
 
-def test_covendored_lz4_and_xxhash_split_macros_resolve_without_ambiguous_root_drop() -> None:
+def _every_candidate_uncertain(stage, payload):
+    assert stage == "curate"
+    return {
+        "schema": CURATION_SCHEMA,
+        "input_records": payload["input_records"],
+        "libraries": [],
+        "sdk_groups": [],
+        "rejected_candidate_ids": [],
+        "uncertain_candidate_ids": sorted(row["candidate_id"] for row in payload["candidates"]),
+    }
+
+
+@pytest.mark.parametrize("propose", [None, _every_candidate_uncertain], ids=["no_model", "model_uncertain"])
+def test_covendored_lz4_and_xxhash_split_macros_resolve_without_ambiguous_root_drop(propose) -> None:
     sources = {
         "third_party/lz4/lib/lz4.h": (
             "#ifndef LZ4_H_2983827168210\n"
@@ -441,9 +455,16 @@ def test_covendored_lz4_and_xxhash_split_macros_resolve_without_ambiguous_root_d
     curated = curate_native_components(
         discovered,
         files,
-        propose=None,
+        propose=propose,
         bounds=INFERENCE_BOUNDS,
     )
+    # The versions alone would also be right without the split; the files of each library show it.
+    lib = "third_party/lz4/lib/"
+    assert {row["native_name"]: row["metadata"]["curation"]["supporting_paths"]
+            for row in curated["discovery"]["candidates"]} == {
+        "lz4": [lib + "lz4.c", lib + "lz4.h", lib + "lz4frame.h"],
+        "xxhash": [lib + "xxhash.c", lib + "xxhash.h"],
+    }
     investigated = investigate_native_metadata(
         curated["discovery"],
         files,
