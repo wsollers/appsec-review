@@ -162,6 +162,18 @@ def test_a_short_list_to_the_service_keeps_its_known_handlers() -> None:
     assert [item[0] for item in lists.undefined] == ["LostMsg"] and lists.unsure == []
 
 
+def test_a_class_that_names_its_message_again_is_no_second_unclear_list() -> None:
+    files = {"list.inl": "MSG_TO_SERVER(BuyMsg)\nMSG_TO_SERVER(shop, SellMsg)\nMSG_TO_SERVER(MoveMsg)\n",
+             "shop.h": "class BuyMsg : public Msg {\n  IMPLEMENT_MSG(BuyMsg)\n};\nclass SellMsg : public Msg {\n"
+                       "  IMPLEMENT_MSG(shop, SellMsg)\n};\nclass StopMsg : public Msg {\n  IMPLEMENT_MSG(StopMsg)\n};\n"
+                       "class SellMsg : public Msg {\n  IMPLEMENT_MSG(club, SellMsg)\n};\n",
+             "a.cpp": methods("BuyMsg", "MoveMsg") + methods("SellMsg", scope="shop::")}
+    lists, handlers = read(files)
+    assert sorted(item.messages for item in handlers) == [["BuyMsg"], ["MoveMsg"], ["SellMsg"]]
+    # What the list doesn't declare stays named, and so does the same name in another scope.
+    assert [(item[3], item[2]) for item in lists.unsure] == [("StopMsg", 8), ("SellMsg", 11)]
+
+
 @pytest.mark.parametrize("text", [
     "a" * 200_000, "{" * 60_000, "[" * 60_000, "f(" * 60_000, "a::" * 60_000, "{OP_A, " * 30_000, "case OP_A: " * 30_000,
     "[](int a) " * 20_000, "class A : B<" * 20_000, "&A::b, " * 30_000, "MSG_TO_SERVER(A)\n" * 20_000, "x[" + "a" * 200_000,

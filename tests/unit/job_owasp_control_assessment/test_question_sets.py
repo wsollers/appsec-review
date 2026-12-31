@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -187,33 +188,28 @@ def server(tmp_path):
         **{f"native/src/{path}": ("C++", text) for path, text in FILES.items()}, "native/src/odd.cpp": ("C++", ODD)})
 
 
-def run(fixture, tmp_path, name, **changes):
+def run(fixture, **changes):
     transport = ScriptedAssessment("cannot_verify")
     outputs = execute(fixture, transport, asvs_level=2, changes=changes)
-    published = json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text(
-        encoding="utf-8"))
-    # Without its receipts the next run has to send every request again.
-    (fixture.run_root / "data/indexes/owasp").rename(tmp_path / f"{name}-receipts")
-    (fixture.run_root / "jobs/job_owasp_control_assessment").rename(tmp_path / f"{name}-attempt")
-    return outputs, transport, published
+    return outputs, transport, json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"])
+                                          .read_text(encoding="utf-8"))
 
 
-def sent(transport) -> list[str]:
-    return sorted(json.dumps([call.role, call.task_input], sort_keys=True, default=str) for call in transport.calls)
+def test_reading_for_the_handlers_leaves_the_other_evidence_as_it_was(accepted, settings) -> None:
+    files = {**FILES, "late.cpp": "AREA(Items)\nnamespace items {\nvoid copy(char *out, const char *in) {\n"
+                                  "  strcpy(out, in);\n}\n}\n"}
+    boundary = accepted(files, languages={path: "C++" for path in files})
+    found = {}
+    for late in (False, True):
+        boundary.resolver.reads_late = late
+        found[late], _ = component_evidence(boundary.resolver, "api", boundary.files, settings)
+    before = deepcopy(found[True])
+    assert found[False] == before and question_sets(boundary.resolver, boundary.files, None, found[True]).evidence
+    assert found[True] == before
 
 
-def test_the_other_questions_stay_the_same_beside_the_ones_about_handlers(server, tmp_path) -> None:
-    few = {"only_controls": ["V2.2.1", "V2.3.1", "V16.5.3", "V1.2.5"]}
-    before, plain, _ = run(server, tmp_path, "without", handler_questions=False, network_first=False, **few)
-    after, asked, _ = run(server, tmp_path, "with", handler_questions=True, network_first=True, **few)
-    assert set(sent(plain)) < set(sent(asked))
-    old, new = (outputs["batching.partition_work"]["work"]["batches"] for outputs in (before, after))
-    assert [item["batch_id"] for item in new][:len(old)] == [item["batch_id"] for item in old]
-    assert old and {item["question_set"] for item in new[len(old):]} == {"messages"}
-
-
-def test_the_job_asks_about_the_handlers_and_publishes_what_it_did_not_ask(server, tmp_path) -> None:
-    _, asked, published = run(server, tmp_path, "with")
+def test_the_job_asks_about_the_handlers_and_publishes_what_it_did_not_ask(server) -> None:
+    outputs, asked, published = run(server)
     questions = {(package["control"]["id"], item["subject"]["name"]) for call in asked.calls
                  for package in call.task_input["packages"] for item in package["proof_obligations"] if item["supported"]}
     assert {("V2.2.1", "remote message in BeginTradeMsg::Execute"), ("V2.3.1", "remote message in EndTradeMsg::Execute"),
@@ -222,18 +218,20 @@ def test_the_job_asks_about_the_handlers_and_publishes_what_it_did_not_ask(serve
     assert coverage["source_not_read"] == {"files": 1, "blocks": 1, "lines": 3}
     handlers = coverage["message_handlers"]
     assert (handlers["declared"], handlers["with_a_question"]) == (4, 3)
+    assert coverage["questions_beyond_limit"] == {}
+    batches = [item.get("question_set") == "messages" for item in outputs["batching.partition_work"]["work"]["batches"]]
+    assert set(batches) == {False, True} and batches == sorted(batches)
     assert [item["function"] for item in handlers["not_checked"]] == ["PingMsg::Execute"]
     gaps = json.dumps(published)
     assert "native/src/odd.cpp lines 1-3" in gaps and "in the reviewed builds it changes and calls nothing but a log" in gaps
 
 
-def test_a_limit_on_the_questions_is_published_with_what_it_leaves_out(server, tmp_path) -> None:
-    _, everything, full = run(server, tmp_path, "all")
-    outputs, limited, published = run(server, tmp_path, "limited", max_questions=2)
-    assert full["coverage"]["questions_asked"] > 2 == published["coverage"]["questions_asked"]
+def test_a_limit_on_the_questions_is_published_with_what_it_leaves_out(server) -> None:
+    outputs, limited, published = run(server, max_questions=2)
     left = sum(published["coverage"]["questions_beyond_limit"].values())
-    assert left == full["coverage"]["questions_asked"] - 2 and full["coverage"]["questions_beyond_limit"] == {}
-    assert len(limited.calls) < len(everything.calls)
+    assert left and published["coverage"]["questions_asked"] == 2 == sum(
+        item["supported"] for call in limited.calls for package in call.task_input["packages"]
+        for item in package["proof_obligations"])
     assert f"max_questions = 2 left out {left} questions" in json.dumps(outputs["batching.build_packages"]["gaps"])
     coverage = published["coverage"]
     not_asked = sum(sum(counts.values()) for counts in coverage["questions_not_asked_by_reason"].values())

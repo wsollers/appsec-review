@@ -290,15 +290,19 @@ class MessageLists:
         undefined: dict[str, _Entry] = {}
         self.instead = {}
         to_client = set()
+        rest: list[_Entry] = []
+        answered: dict[str, set[str]] = {}  # Message -> the scopes in which a list says what handles it, or that nothing does.
         for entries in by_list.values():
             known = {item.name for item in entries if item.name in of_class}
             if len(known) < _LEAST_ENTRIES:
-                entries = self._short_list(entries, of_class)
+                entries, unclear = self._short_list(entries, of_class)
+                rest.extend(unclear)
             counts = Counter(method for name in sorted(known) for method in of_class[name])
             to_client.update((item.scope, item.name) for item in entries if item.side == CLIENT)
             for entry in entries:
                 if entry.side == CLIENT:
                     continue
+                answered.setdefault(entry.name, set()).add(entry.scope)
                 methods = of_class.get(entry.name)
                 if not methods:
                     inherited = self._inherited(entry, counts, of_class)
@@ -312,6 +316,11 @@ class MessageLists:
                     continue
                 for item in _of_scope(methods[min(methods, key=lambda name: (-counts[name], name))], entry.scope):
                     add(item, entry.name, entry.path, entry.line, True)
+        # A class often names its message a second time in its own header; the list that declares it has said the rest.
+        self.unsure.extend(
+            ("a list names them, and too few of its handlers are recognised", item.path, item.line, item.name)
+            for item in rest if not any(not scope or not item.scope or scope == item.scope
+                                        for scope in answered.get(item.name, ())))
         for item in self._handed:
             *scopes, own = item.name.split("::")
             definitions = self._definitions.get(own, [])
@@ -351,16 +360,14 @@ class MessageLists:
         return [item for item in self._entries if (item.macro in macros or item.macro.isupper())
                 and not (item.side == UNSAID and item.name in only_client)]
 
-    def _short_list(self, entries: Sequence[_Entry], of_class: Mapping[str, object]) -> list[_Entry]:
-        """What a list with few known handlers still says for certain; the rest of a clear list is named as unsure."""
+    def _short_list(self, entries: Sequence[_Entry], of_class: Mapping[str, object]) -> tuple[list[_Entry], list[_Entry]]:
+        """What a list with few known handlers still says for certain, and the rest of a list that clearly is one."""
         known = {item.macro for item in entries if item.name in of_class}
         kept = [item for item in entries if item.side == SERVICE and item.macro in known and item.macro.isupper()]
         count = Counter(item.macro for item in entries)
-        self.unsure.extend(
-            ("a list names them, and too few of its handlers are recognised", item.path, item.line, item.name)
-            for item in entries if item.side != CLIENT and item not in kept and item.macro.isupper()
-            and (item.macro in known or count[item.macro] >= _LEAST_ENTRIES and _DECLARES.intersection(_parts(item.macro))))
-        return kept
+        return kept, [
+            item for item in entries if item.side != CLIENT and item not in kept and item.macro.isupper()
+            and (item.macro in known or count[item.macro] >= _LEAST_ENTRIES and _DECLARES.intersection(_parts(item.macro)))]
 
     def _inherited(self, entry: _Entry, counts: Counter[str],
                    of_class: Mapping[str, Mapping[str, Sequence[Definition]]]) -> Sequence[Definition]:
