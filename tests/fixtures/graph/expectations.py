@@ -13,6 +13,7 @@ from typing import Any
 
 SCHEMA = "appsec-review/graph-export-expected-facts/1"
 SYNTHETIC = Path(__file__).parent / "codeql_export" / "synthetic"
+ALLOCATORS = Path(__file__).parent / "codeql_export" / "allocators"
 
 
 def load_expectations(fixture: Path = SYNTHETIC) -> dict[str, Any]:

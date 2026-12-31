@@ -33,7 +33,7 @@ refreshed, never hand-edited.
 
 | Language | Live result | Notes |
 |---|---|---|
-| C/C++ | passes | Native recording refreshed from the live export. `GraphExport.qll` `sourcePath()` excludes the CMake compiler-id sources the build traces under `codeql-build/CMakeFiles/`, which do not resolve against target sources. |
+| C/C++ | passes | Native recording refreshed from the live export. `GraphExport.qll` `sourcePath()` excludes the CMake compiler-id sources the build traces under `codeql-build/CMakeFiles/`, which do not resolve against target sources. The pack also compiles from an empty cache and runs in the Windows analysis image with CodeQL 2.27.0. One export of a large codebase took about 100 minutes and 10 GiB for the whole container. Nothing was truncated, but its row limit and time limit were raised above the repository defaults: it returned about 800,000 call sites. |
 | Java/Kotlin | passes | |
 | Python | QL fixed | `path_sanitizers` also matches a sanitizer call that the path graph steps over (`safe = realpath(filename)`). |
 | Ruby | QL fixed | A concept anchored at its own operand (ActiveRecord `find_by_sql`) is reported at the receiving call, and catalog sanitizer calls get an argument-to-result taint step so flows through `File.basename` stay visible. |
@@ -209,6 +209,7 @@ Microsoft C runtime declares `memcpy`, `memmove` and `memset` (`vcruntime_string
 and the `file` source `read`, and `winsock.h` and `winsock2.h` for `send`, `sendto` and the `remote`
 sources `recv` and `recvfrom`. Revision 5 adds the `allocation_size` models
 `HeuristicAllocationFunction` and `NewArrayExpr`, and the `file` sources `ReadFile` and `ReadFileEx`.
+Revision 6 adds the `allocation_size` model `HeuristicAllocationFunction.size_unknown`.
 Because an API match suppresses every model match on the same call, these rows export with
 `model = "api"` from the pack, and a recording made before revision 2 still classifies them through
 the API tier. The catalog deliberately has no
@@ -227,17 +228,34 @@ the tests enforce this.
 
 ### C++ allocators and sources from data extensions
 
-An allocation size is a sink in three cases:
+An allocation is a sink in four cases:
 
 - the size and count arguments of the allocation functions CodeQL models (`AllocationFunction`);
-- the size argument of a project's own allocator (`HeuristicAllocationFunction`). CodeQL recognizes one
-  by its name (it contains `alloc`), a pointer result and exactly one unsigned integer parameter, which
-  is the size. An allocator with a signed size, or with a second unsigned parameter, is not recognized
-  and gets no row at its call; the allocator it calls in turn may still get one;
+- the size argument of a project's own allocator (`HeuristicAllocationFunction`): a function that CodeQL
+  does not model, whose name contains `alloc`, that returns a pointer and takes an integer. The parameter
+  names tell which argument is the size, see below;
+- a call of such an allocator where the names do not tell the size
+  (`HeuristicAllocationFunction.size_unknown`, `argument_index` `-1`, no operand). It is only a sink site:
+  no path, guard, range or flow summary is exported for it, and the graph counts these calls in the
+  sink family's `allocation_size_unknown` gap;
 - the element count of `new T[count]` when it is not a constant (`NewArrayExpr`, `argument_index` `-1`).
 
-The description of `model` in `columns.json` predates the last two. That file's hash is pinned for every
-language, so it was left as it is.
+The size of a project allocator is chosen only on evidence, never guessed (`ProjectAllocator` in
+`GraphExport.qll`):
+
+1. the one parameter named as a size (`size`, `numBytes`, `in_uSize`), signed or not. A single element
+   count beside it (`count`, `new_count`, `capacity`) is exported too, as a factor of the size;
+2. without a size, the one parameter named as a count (`numItems`);
+3. without either, the one unsigned parameter whose name says nothing (`req`, or no name), if every other
+   integer is a companion of a size, such as an alignment, a flag, a tag, a type or a line number.
+
+An alignment, a former size (`oldSize`), an identity or an index is never the size. Two sizes, two counts
+without a size, two unnamed integers, or only a signed integer with a name that says nothing leave the
+size unknown. An allocator without an integer passed by value, such as `AllocNode()` or one that takes its
+size by reference, gets no row; the allocator it calls in turn may still get one.
+
+The description of `model` in `columns.json` predates the project allocators and `new[]`. That file's hash
+is pinned for every language, so it was left as it is.
 
 CodeQL defines some sources in data extensions, among them `ReadFile`, `MapViewOfFile` and the WinHTTP
 reads. Such a source is a node of the model, not of the program. `GraphExport::source` exports it at the

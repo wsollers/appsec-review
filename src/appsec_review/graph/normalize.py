@@ -110,6 +110,8 @@ from appsec_review.review.models import IntegrityError
 
 COLUMNS_PATH = RULES_ROOT / "columns.json"
 EXPORT_UPSTREAM_INDEX = "codeql-graph-export"
+# A call of a project allocator whose size argument the C++ export pack could not tell.
+SIZE_UNKNOWN_MODEL = "HeuristicAllocationFunction.size_unknown"
 METHOD_EXACT = "codeql-location-exact"
 METHOD_LINE_ONLY = "codeql-line-only"
 METHOD_MACRO = "codeql-macro-expansion-site"
@@ -649,7 +651,11 @@ class _Normalizer:
             gaps = []
             if mapped.reason:
                 gaps.append(f"{mapped.reason}: sink expression location is not exact")
-            if not operand.exact:
+            if row["model"] == SIZE_UNKNOWN_MODEL:
+                self.counts[family]["allocation_size_unknown"] += 1
+                gaps.append("allocation_size_unknown: the parameters of this project allocator do not tell which "
+                            "argument is the size, so none is named")
+            elif not operand.exact:
                 gaps.append(f"{operand.reason or 'unmapped_location'}: sink operand location is not exact")
             if not classification.classified:
                 self.counts[family]["unclassified"] += 1
@@ -678,6 +684,10 @@ class _Normalizer:
         if self.counts[family]["unclassified"]:
             self.family_gap(family, f"unclassified_sink: {self.counts[family]['unclassified']} sinks the catalog "
                                     f"{self.catalog.version} does not classify are published ineligible")
+        if self.counts[family]["allocation_size_unknown"]:
+            self.family_gap(family, f"allocation_size_unknown: {self.counts[family]['allocation_size_unknown']} calls "
+                                    "of project allocators have no clear size argument and no operand, path, guard "
+                                    "or range")
 
     def build_entries(self) -> None:
         family = Family.ENTRY_POINT
