@@ -654,6 +654,18 @@ def test_a_package_keeps_its_promise_while_it_is_built_until_its_process_dies(tm
     assert other.fits(needs_800)
 
 
+def test_a_clock_set_back_neither_counts_a_finished_view_again_nor_shortens_the_wait():
+    clock = Clock()
+    dispatcher, machine, events = _dispatcher(clock, machine=Machine(Room(700 * MIB, 16.0)))
+    room = PackageRoom(dispatcher, "hunt")
+    _open(room, 0, 300 * MIB).built()
+    waiting = room.place(0, 100 * MIB)
+    assert not room.fits(waiting)
+    clock.now = 10.0
+    assert room.fits(waiting)
+    assert events[-1]["reason"] == "memory_ok" and events[-1]["held_seconds"] == 0.0
+
+
 def test_a_failed_build_gives_its_promise_back(tmp_path):
     clock = Clock()
     machine = Machine(Room(1000 * MIB, 16.0))

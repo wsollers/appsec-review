@@ -14,6 +14,7 @@ from appsec_review.config.capacity import CapacitySettings
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.review import streaming_pipeline
 from appsec_review.review.models import Role
+from appsec_review.review.value_checks import CHECK, Spot
 from appsec_review.runtime import capacity, execution_safety
 from appsec_review.runtime.capacity import MIB, Room
 from tests.unit.review.test_claim_gate import Model, Review
@@ -139,6 +140,42 @@ def test_admission_changes_neither_order_nor_identities_nor_prompts(lane, memory
     assert current.dispatcher._answer_entities > capacity._ANSWER_START_ENTITIES  # The follow-ups were measured.
     assert not current.dispatcher._packages
     assert all(state.place.built_at is not None for state in current.states)
+
+
+def test_one_more_look_at_a_left_out_check_never_waits_for_the_memory_of_its_own_package(lane, monkeypatch) -> None:
+    current = lane("handed-over")
+    first_context, hand_over, verify = teams.claim_context, teams._hand_over_checks, teams._on_streaming_verify_refute
+    left_out = Spot(CHECK, "src/isolated_svc.cpp", 2, "isolated_parse", (1, 3), ("raw_input",), entry=True)
+    handed: dict[tuple[str, str], int] = {}
+    looked: list[tuple[str, bool]] = []
+
+    def context(*args, **options):
+        found = first_context(*args, **options)
+        return replace(found, checks=replace(found.checks, values=("raw_input",), spots=(left_out,)))
+
+    def handing_over(coord, state, claim_id, *args, bounce_index: int, **options):
+        started = hand_over(coord, state, claim_id, *args, bounce_index=bounce_index, **options)
+        if started:
+            handed[state.work.package_id, claim_id] = bounce_index
+        return started
+
+    def verified(coord, payload, handle):
+        state, claim_id, bounce_index = payload
+        verify(coord, payload, handle)
+        if state.claims_by_id[claim_id].handover_round == bounce_index:
+            looked.append((state.work.package_id, state.place in current.dispatcher._packages))
+
+    monkeypatch.setattr(teams, "claim_context", context)
+    monkeypatch.setattr(teams, "_hand_over_checks", handing_over)
+    monkeypatch.setattr(teams, "_on_streaming_verify_refute", verified)
+    document = current.run(200)
+    assert document["counts"]["claims"] == PACKAGES
+    assert [package for package, _claim in handed] == IN_ORDER
+    assert looked == [(package, True) for package in IN_ORDER]  # Its place was kept until that round was over.
+    assert current.order == IN_ORDER and current.most_open == 1 and not current.open
+    assert current.reasons() == [
+        *["memory_low_next_package_waits", "one_package_always_open"] * (PACKAGES - 1), "lane_ended"]
+    assert not current.dispatcher._packages
 
 
 def test_memory_that_something_else_gives_back_opens_the_next_package(lane) -> None:

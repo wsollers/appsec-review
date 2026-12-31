@@ -1467,7 +1467,7 @@ class Dispatcher:
         """What a package may still need that no reading shows yet, at the present cost of an answer."""
         answer = package.entities * self._answer_bytes * 5 // (self._answer_entities * 4)
         # A finished view counts a little longer, until a reading surely includes it.
-        building = package.built_at is None or now - package.built_at < _PROMISE_SECONDS
+        building = package.built_at is None or _is_recent(package.built_at, now, _PROMISE_SECONDS)
         return answer + package.document_bytes * (_PACKAGE_WORK_SHARE + _PACKAGE_VIEW_SHARE * building)
 
     def _promised_to_packages_locked(self, now: float) -> int:
@@ -1629,7 +1629,7 @@ class PackageRoom:
         current._emit([event])
 
     def _stop_waiting_locked(self, now: float) -> float:
-        waited = now - self._held_since if self._held_since is not None else 0.0
+        waited = max(0.0, now - self._held_since) if self._held_since is not None else 0.0
         self._held_since = None
         self._held_seconds += waited
         return waited
