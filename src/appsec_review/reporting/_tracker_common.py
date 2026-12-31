@@ -22,6 +22,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
 from appsec_review.review.secret_redaction import redact_diff_for_people, redact_source_for_people
+from appsec_review.review.shown_places import ShownPlaces, shown_places_so_far
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.verifier_models import UNCHECKED, UNCHECKED_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row, standing_answers
@@ -567,6 +568,7 @@ class DownstreamDecisionSnapshot:
     poc_attempt: JobAttemptRef | None = None
     final_attempt: JobAttemptRef | None = None
     risk_exceptions: Any = None      # review.risk_exceptions.TrackerExceptions, when the run has a list
+    places: dict[str, ShownPlaces] = field(default_factory=dict)   # by claim, when the gate recorded places
 
     def link_claims(self, cid_a: str | None, cid_b: str | None) -> None:
         if cid_a and cid_b and cid_a != cid_b:
@@ -1555,6 +1557,9 @@ def collect_downstream_decisions(
                     "rationale": rat_b,
                 }
 
+    if isr_att is None and club_att is not None:    # the club has its own gate, and starts first
+        snap.places = shown_places_so_far([club_att.attempt_dir], None)
+
     # 1. Pre-verified & in-flight Club verification items (ISR)
     if isr_att is not None:
         pv_path = isr_att.out_dir / "independent_club_verification" / "preverified-propositions.json"
@@ -1735,6 +1740,8 @@ def collect_downstream_decisions(
 
         # 4. ISR claim_ledger aliases / adjudications / blue-adjudication-summary / findings / sast-alert-accounting
         proj_doc = safe_read_json(isr_att.out_dir / "claim_ledger" / "projection.json")
+        snap.places = shown_places_so_far(
+            [att.attempt_dir for att in (isr_att, club_att) if att is not None], proj_doc)
         if isinstance(proj_doc, Mapping):
             raw_p_claims = proj_doc.get("claims")
             p_iter = raw_p_claims.values() if isinstance(raw_p_claims, Mapping) else (raw_p_claims or ())

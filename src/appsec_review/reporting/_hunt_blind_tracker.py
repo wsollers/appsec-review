@@ -14,6 +14,7 @@ from appsec_review.review.budget_archive import settled_calls
 from appsec_review.review.claims import normalize_claim, normalize_cwe
 from appsec_review.review.models import Lane
 from appsec_review.review.risk_exceptions import keep_rows
+from appsec_review.review.shown_places import locators_to_show, row_fields, symbols_to_show
 
 from ._critical_sast_tracker import (
     FALLBACK_RULE_CWES,
@@ -1412,6 +1413,9 @@ def _collect_isr_blind_hunt(
 
         files_with_lines = {l.split(":", 1)[0] for l in locs if ":" in l}
         locs = [l for l in locs if ":" in l or l not in files_with_lines]
+        shown = downstream.places.get(cid)
+        if shown is not None:
+            locs, syms = locators_to_show(shown, locs), symbols_to_show(shown, syms)
 
         if not area_label:
             if locs:
@@ -1548,6 +1552,7 @@ def _collect_isr_blind_hunt(
             "cited_summary": _format_label_counts(cite_counts),
             "affected_locations": locs[:4],
             "affected_symbols": [s for s in syms if not s.startswith("<anonymous")][:4] or syms[:2],
+            **(row_fields(shown) if shown is not None else {}),
             "gaps": [clean_tracker_str(g) for g in (dec.gaps if dec is not None else ()) if g],
         })
 
@@ -1783,6 +1788,9 @@ def build_hunt_blind_tracker(
             syms = [str(s) for s in (lead.get("affected_symbols") or ()) if s and not str(s).startswith("<anonymous")]
             concrete_stmt = clean_tracker_str(lead.get("neutral_predicate") or lead.get("question") or "").strip()
             c_cid = str(lead["claim_id"]) if lead.get("claim_id") else ""
+            shown = downstream.places.get(c_cid)
+            if shown is not None:
+                locs = locators_to_show(shown, locs)
             c_fid = str(lead["finding_package_id"]) if lead.get("finding_package_id") else ""
             c_pid = str(lead["proposition_id"]) if lead.get("proposition_id") else ""
             c_cids = [c_cid] if c_cid else []
@@ -1892,6 +1900,7 @@ def build_hunt_blind_tracker(
                 "cited_summary": str(lead.get("cited_summary") or "None."),
                 "affected_locations": locs[:4],
                 "affected_symbols": syms[:4],
+                **(row_fields(shown) if shown is not None else {}),
                 "gaps": [clean_tracker_str(g) for g in (lead.get("gaps") or ()) if g],
             })
 
@@ -2242,6 +2251,7 @@ def _render_vuln_record_details(row: Mapping[str, Any]) -> str:
     if row.get("settled_tickets"):
         stop_s = f" ({', '.join(row['stop_reasons'])})" if row.get("stop_reasons") else ""
         id_bits.append(f"Settled tickets: <b>{int(row['settled_tickets'])}</b>{esc(stop_s)}")
+    id_bits.extend(esc(remark) for remark in row.get("location_remarks") or ())
     if row.get("gaps"):
         id_bits.append("Recorded gaps: " + esc("; ".join(str(g) for g in row["gaps"][:3])))
 

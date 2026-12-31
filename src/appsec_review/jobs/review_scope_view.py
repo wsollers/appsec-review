@@ -28,6 +28,7 @@ from appsec_review.review.issue_stream import (
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message_for_people
+from appsec_review.review.shown_places import ShownPlaces, places_to_show, shown_places
 from appsec_review.review.without_input import MISSING_FACT_KEPT
 from appsec_review.storage.rows import read_document
 
@@ -131,10 +132,19 @@ NOTE = "An issue that was not vetted was not examined further. That says nothing
 _MARKER = re.compile(r"<redacted:[^>]*>")
 
 
-def review_scope(source: Any) -> dict[str, Any]:
-    """The view of the accepted review of ``source``, a job context or a run root."""
+def review_scope(source: Any, *, with_places: bool = False) -> dict[str, Any]:
+    """The view of the accepted review of ``source``, a job context or a run root.
+
+    ``with_places`` adds the places to show for each vetted issue. The publication gate certifies them for the other reports.
+    A review whose gate recorded no places has none.
+    """
     run_root = Path(source if isinstance(source, (str, Path)) else source.run_root)
-    return {"schema": SCHEMA, "run_id": run_root.name, "issues": _issues(source, run_root), "owasp": _owasp(source)}
+    shown = shown_places(source) if with_places else {}
+    view = {"schema": SCHEMA, "run_id": run_root.name, "issues": _issues(source, run_root, shown), "owasp": _owasp(source)}
+    if shown:
+        view["places"] = [{"claim_id": claim_id, **shown[claim_id].view()} for claim_id in sorted(
+            {issue.issue_id for issue in vetted_issues(source)} & shown.keys())]
+    return view
 
 
 class _Excerpt:
@@ -155,7 +165,7 @@ class _Excerpt:
         return [row for lane in LANES for _key, row in self._best[lane]]
 
 
-def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
+def _issues(source: Any, run_root: Path, shown: Mapping[str, ShownPlaces]) -> dict[str, Any] | None:
     """The totals and lists; None if the review had no filter and every vetted issue went on."""
     files = artifact_files(source, ISSUE_GATE)
     if SUMMARY_FILE not in files:  # a review that ended degraded has a placeholder instead
@@ -209,12 +219,12 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
         for record in read_records(files[RECORDS_FILE]):
             for name in record.marks if record.outcome is Outcome.PASSED else (record.outcome.value,):
                 excerpts[name].add(record.lane, record.rating, record.issue_id,
-                                   lambda name=name, record=record: _record_row(name, record, titles))
+                                   lambda name=name, record=record: _record_row(name, record, titles, shown))
     for name, issues in listed.items():
         for issue_id, issue in issues.items():
             if issue_id in ids[name]["total"] and (name == FINAL_BELOW or summary is not None):
                 excerpts[name].add(_vetted_lanes(issue)[0], issue.severity, issue_id,
-                                   lambda issue=issue, name=name: _vetted_row(name, issue, titles))
+                                   lambda issue=issue, name=name: _vetted_row(name, issue, titles, shown))
     records = files[RECORDS_FILE].resolve().relative_to(run_root.resolve()).as_posix() if files else None
     chains = _attack_chains(source)
     return {
@@ -340,17 +350,19 @@ def _why(group: str, record: IssueRecord) -> str:
     return _words(reason for reason in reasons if reason != MISSING_FACT_KEPT)      # the list's title says that one
 
 
-def _record_row(group: str, record: IssueRecord, titles: Mapping[str, str]) -> dict[str, Any]:
+def _record_row(group: str, record: IssueRecord, titles: Mapping[str, str],
+                shown: Mapping[str, ShownPlaces]) -> dict[str, Any]:
     return _row(record.issue_id, record.lanes, record.rating, record.rating.basis, _why(group, record),
-                record.weaknesses, record, titles)
+                record.weaknesses, record, titles, shown)
 
 
-def _vetted_row(group: str, issue: FilteredIssue, titles: Mapping[str, str]) -> dict[str, Any]:
+def _vetted_row(group: str, issue: FilteredIssue, titles: Mapping[str, str],
+                shown: Mapping[str, ShownPlaces]) -> dict[str, Any]:
     rating = issue.severity
     weakness = str(issue.claim.get("weakness_cwe") or "")
     return _row(issue.issue_id, _vetted_lanes(issue), rating, "review" if issue.final else rating.basis,
                 "severity after vetting below the setting" if group == FINAL_BELOW else "no earlier score or decision",
-                (weakness,) if weakness else (), issue.record, titles)
+                (weakness,) if weakness else (), issue.record, titles, shown)
 
 
 def _function(record: IssueRecord, place: Mapping[str, Any]) -> str:
@@ -364,8 +376,11 @@ def _function(record: IssueRecord, place: Mapping[str, Any]) -> str:
 
 
 def _row(issue_id: str, lanes: Iterable[str], rating: Rating, basis: str, why: str, weaknesses: Iterable[str],
-         record: IssueRecord | None, titles: Mapping[str, str]) -> dict[str, Any]:
-    place = next(iter(record.locations), {}) if record else {}
+         record: IssueRecord | None, titles: Mapping[str, str], shown: Mapping[str, ShownPlaces]) -> dict[str, Any]:
+    place: Mapping[str, Any] = next(iter(record.locations), {}) if record else {}
+    # An issue that went on is shown where it was judged. Any other one stays where it was reported.
+    if record and record.goes_on and record.places:
+        place = next((each.location for each in (shown.get(issue_id) or places_to_show(record)).places), place)
     return {
         "issue_id": issue_id, "lanes": list(lanes), "tools": list(record.tools) if record else [],
         "severity": rating.text, "basis": basis if rating.rated else "", "model": rating.model,
@@ -421,6 +436,11 @@ def _control_result(row: Mapping[str, Any]) -> str:
     if row["control_status"] in ("satisfied", "not_satisfied") and row["assessment_mode"] == "assessment":
         return str(row["control_status"])
     return "not_dispatched" if row["execution_completion"] == "not_dispatched" else "cannot_verify"
+
+
+def certified_places(run_root: Path, gate: Mapping[str, Any]) -> dict[str, ShownPlaces]:
+    """By claim, the places to show that the gate certified. Empty if the review recorded none."""
+    return {str(row["claim_id"]): ShownPlaces.from_view(row) for row in (certified_scope(run_root, gate) or {}).get("places", ())}
 
 
 def certified_scope(run_root: Path, gate: Mapping[str, Any]) -> Mapping[str, Any] | None:

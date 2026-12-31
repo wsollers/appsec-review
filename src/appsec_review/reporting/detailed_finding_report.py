@@ -1813,6 +1813,18 @@ def _load_ledger_and_club_fallbacks(
     return claims_by_id, rels_by_claim, promoted_findings, promoted_rels
 
 
+def _with_primary_location(dossier: Mapping[str, Any], places: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The dossier with the place that the publication gate certified for its claim, if there is one."""
+    shown = places.get(str((dossier.get("finding") or {}).get("claim_id") or ""))
+    return {**dossier, "primary_location": shown.places[0].location} if shown and shown.places else dossier
+
+
+def _certified_places(gate: Mapping[str, Any], run_root: Path | None) -> Mapping[str, Any]:
+    from appsec_review.jobs.review_scope_view import certified_places
+
+    return certified_places(run_root, gate) if run_root is not None else {}
+
+
 def _synthesize_fallback_dossier(
     pkg_id: str,
     pkg_row: Mapping[str, Any],
@@ -1919,7 +1931,8 @@ def collect_report_dossiers(
                 promoted_findings=prom_f,
                 promoted_rels=prom_r,
             )
-    return out
+    places = _certified_places(gate, run_root)
+    return {pid: _with_primary_location(doc, places) for pid, doc in out.items()} if places else out
 
 
 def build_detailed_finding_report(
@@ -2022,6 +2035,10 @@ def build_detailed_finding_report(
                 continue
             dossier_doc, dossier_ref = bound_dossiers[pkg_id]
             selected_rows.append((section, pkg_id, packages_by_id[pkg_id], dossier_doc, dossier_ref))
+
+    places = _certified_places(gate, run_root)
+    selected_rows = [(section, pkg_id, pkg, _with_primary_location(doc, places), ref)
+                     for section, pkg_id, pkg, doc, ref in selected_rows]
 
     cpg_queries: list[dict[str, Any]] = []
     prelim_locs: dict[str, tuple[str, int, int, str]] = {}
@@ -2154,7 +2171,8 @@ def build_detailed_finding_report(
             else:
                 fallback_cfg += 1
 
-            notes: list[str] = []
+            shown = places.get(str((dossier_doc.get("finding") or {}).get("claim_id") or ""))
+            notes: list[str] = [sanitize_report_text(remark, max_len=400) for remark in (shown.remarks() if shown else ())]
             if prov_3a == "dossier_invariant_fallback":
                 notes.append("3a synthesized from gate-bound dossier location and violated invariant (sparse taint hops).")
             if note_3b:

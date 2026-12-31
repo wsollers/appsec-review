@@ -275,6 +275,31 @@ never holds one:
 A cited line can be mere support for the rating, such as a caller. An issue can then go on although nothing reaches the
 fault itself. The gate accepts that, because it is worse to set a real defect aside.
 
+#### The places that reports show
+
+The trackers, the dossiers, the detailed and the final report and `findings.sarif` take the places of an issue from
+[`shown_places.py`](../../src/appsec_review/review/shown_places.py), in this order:
+
+1. At most three places of the defect that a verifier or the judge cited with exact lines. Those at the lines of the
+   severity rating come first. A finder's citation or one of a whole file doesn't count.
+2. The places that the gate judged and didn't rule out, up to four places in all.
+3. The finder's own places, if the gate judged none.
+
+If the first place isn't one of the finder's, the finder's is kept as "First reported at". A place that the gate ruled out is
+listed as "Set aside for this issue" with the reason, and never as an affected location. If a verifier cited such a place
+nevertheless, it is shown with that reason. An issue that is held as a whole stays at the finder's place with these remarks.
+
+| Report | Where the first place is | Where the remarks are |
+| --- | --- | --- |
+| Hunt and blind tracker, verifier leads tracker | Location and functions of the row | `location_remarks` and `other_locations` in the JSON, the record's details in the HTML |
+| Final report | `primary_location` and the location in the list of issues | `places` of the gate's scope view |
+| SARIF | `locations`, further places in `relatedLocations` | Message of the related location |
+| Detailed finding report | First of `affected_locations` | Provenance notes |
+| Dossier | First code excerpt | None |
+
+The tracker for critical SAST alerts shows the line that the tool reported. A run whose gate recorded no `places` is shown
+as before, at the finder's places.
+
 ### The club's propositions
 
 `job_independent_review_club` rates its propositions and checks their reachability itself, after a team has settled an area

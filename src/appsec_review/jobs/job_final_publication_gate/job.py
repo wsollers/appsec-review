@@ -218,7 +218,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             document["bindings"].append(source_only)
         # Also for display only: what was not examined further, and the OWASP control results.
         document["bindings"].append(_artifact(
-            unit, SCOPE_FILE, review_scope(unit.job.run_root), artifact=REVIEW_SCOPE))
+            unit, SCOPE_FILE, review_scope(unit.job.run_root, with_places=True), artifact=REVIEW_SCOPE))
         document["bindings"] += published_library_refs(unit.job.run_root)
         poc = document["capabilities"]["poc_generation"]
         if "job_poc_generation" in upstream and "job_poc_generation" not in lost:

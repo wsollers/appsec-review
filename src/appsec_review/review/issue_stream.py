@@ -684,16 +684,39 @@ def _limits(attempt_root: Path, total: _Counts) -> list[str]:
     return found
 
 
-def _written_rows(rows: Path, lanes: Iterable[str] = LANES) -> Iterator[tuple[IssueRecord, bytes]]:
+def _written_rows(rows: Path, lanes: Iterable[str] = LANES, *, live: bool = False) -> Iterator[tuple[IssueRecord, bytes]]:
+    """``live``: the lanes still write. A last line without its end isn't there yet, and a lane that starts again removes its files."""
     for lane in lanes:
         for path in sorted((rows / lane).glob("*.jsonl")):
-            with path.open("rb") as stream:
+            try:
+                opened = path.open("rb")
+            except FileNotFoundError:
+                if live:
+                    continue
+                raise
+            with opened as stream:
                 for number, line in enumerate(stream, start=1):
+                    if live and not line.endswith(b"\n"):
+                        continue
                     try:
                         record = IssueRecord.from_view(json.loads(line))
                     except (KeyError, TypeError, ValueError) as exc:
                         raise IntegrityError(f"issue gate row {path.name}:{number} is damaged: {exc}") from exc
                     yield record, line
+
+
+def rows_so_far(attempts: Iterable[Path]) -> list[IssueRecord]:
+    """The issues in the rows of the review's and the club's running attempt, for views of a review that isn't done.
+
+    A club claim gets the id that its statement has next to the lanes' claims so far.
+    """
+    rows = [record for root in attempts for record, _line in _written_rows(_rows_root(root), live=True)]
+    own_id = ids_beside_lanes({item.issue_id: item.statement for item in rows if item.lane in SAST_LANES and not item.is_lead})
+    groups: dict[str, list[IssueRecord]] = {}
+    for record in rows:
+        issue_id = record.issue_id if record.lane in SAST_LANES else own_id(record.issue_id, record.statement)
+        groups.setdefault(issue_id, []).append(record)
+    return [_merged(issue_id, group) for issue_id, group in sorted(groups.items())]
 
 
 def gate_decisions(attempt_root: Path, claims: Mapping[str, Any] | None = None) -> dict[str, bool]:

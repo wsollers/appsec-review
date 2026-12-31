@@ -68,7 +68,8 @@ The accepted handoff binds
 both SARIF artifacts and the existing `final-report.html`. Publication reassembles the
 gate-derived JSON/SARIF and checks the Markdown and HTML renderings before accepting them.
 
-SARIF source locations come only from gate-certified dossiers, never a target scan or the
+SARIF source locations come only from gate-certified dossiers and the gate's certified
+[places of the issue](../architecture/filtered-issue-stream.md#the-places-that-reports-show), never a target scan or the
 run-owned finding-package filename. Records missing a usable severity or location are omitted
 with explicit export gaps while valid siblings remain. Inspect `sarif-export-result.json`
 for missing records and required-data gaps even when the gate permits publication. A finding whose

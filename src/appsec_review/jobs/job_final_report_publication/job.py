@@ -40,7 +40,7 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs import library_reachability_view, verifier_results_view
-from appsec_review.jobs.review_scope_view import certified_scope
+from appsec_review.jobs.review_scope_view import certified_places, certified_scope
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
 from appsec_review.observability.funnel import (
@@ -59,6 +59,7 @@ from appsec_review.reporting.executive_report import render_executive_html, with
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.risk_exceptions import pruned, pruned_lean, shown_chains, shown_gate, write_record
+from appsec_review.review.shown_places import dicts_to_show
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.runtime.capacity import CapacityExecutor
@@ -594,6 +595,7 @@ def bind_gate_render_context(
                     claim_meta.setdefault(fid, {}).update(meta_row)
 
     rmeta_map = rem_meta or {}
+    places = certified_places(run_root, gate)
     all_pkgs = [
         *(report.get("findings") or ()),
         *(report.get("verification_backlog") or ()),
@@ -620,6 +622,8 @@ def bind_gate_render_context(
             if loc_dict not in target_list:
                 target_list.append(loc_dict)
         chosen_locs = src_locs or art_locs
+        if cid in places:
+            chosen_locs = dicts_to_show(places[cid], chosen_locs)
         if not chosen_locs:
             rm = rmeta_map.get(fid) or rmeta_map.get(cid) or {}
             ep = rm.get("exact_patch")

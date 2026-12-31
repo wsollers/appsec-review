@@ -459,6 +459,14 @@ def _primary_location(finding: Mapping[str, Any]) -> tuple[str, int, int, str]:
     return uri, start_line, end_line, symbol
 
 
+def _related_location(number: int, place: Mapping[str, Any]) -> dict[str, Any]:
+    region = {"startLine": _pos_int(place["start_line"])}
+    if place["end_line"] > place["start_line"]:
+        region["endLine"] = place["end_line"]
+    return {"id": number, "message": {"text": place["text"]},
+            "physicalLocation": {"artifactLocation": {"uri": _normalize_uri(place["path"])}, "region": region}}
+
+
 def build_sarif_log(
     findings: Sequence[Mapping[str, Any]],
     *,
@@ -614,6 +622,8 @@ def build_sarif_log(
         }
         if item["symbol"]:
             loc_entry["logicalLocations"] = [{"name": item["symbol"], "kind": "function"}]
+        if finding.get("location_note"):
+            loc_entry["message"] = {"text": finding["location_note"]}
 
         taxa_refs: list[dict[str, Any]] = [
             {
@@ -669,6 +679,9 @@ def build_sarif_log(
             "partialFingerprints": {"primaryFindingId/v1": item["finding_id"]},
             "properties": props,
         }
+        related = [_related_location(number, place) for number, place in enumerate(finding.get("related_places") or (), start=1)]
+        if related:
+            result_obj["relatedLocations"] = related
         if taxa_refs:
             result_obj["taxa"] = taxa_refs
         if code_flows:

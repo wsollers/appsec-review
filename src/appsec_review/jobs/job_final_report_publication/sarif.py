@@ -7,9 +7,11 @@ from typing import Any, Mapping
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import REMEDIATION_VALIDATION_SCHEMA, verify_nonexecution_assurance
+from appsec_review.jobs.review_scope_view import certified_places
 from appsec_review.reporting.sarif_contracts import SarifExportBundle
 from appsec_review.reporting.sarif_export import export_sarif_bundle
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.shown_places import SET_ASIDE, ShownPlaces
 
 from .pdf import bind_dossiers
 
@@ -91,10 +93,26 @@ def chain_manifest_items(run_root: Path, gate: Mapping[str, Any]) -> list[dict[s
     return manifest["items"]
 
 
+def _located(shown: ShownPlaces | None) -> dict[str, Any]:
+    """The place of the finding, and the other ones with what a reader has to know about each. SARIF needs a line."""
+    places = [place for place in shown.places if place.line] if shown else []
+    if shown is None or not places:
+        return {}
+    first = shown.first_reported_at
+    others = [(place, f"Also at this place: {place.note}" if place.note else "Also at this place") for place in places[1:]]
+    if first and first.line:
+        others.append((first, "First reported here" + (f". {SET_ASIDE}: {first.note}" if first.note else "")))
+    return {"path": places[0].path, "start_line": places[0].line, "end_line": places[0].end_line,
+            "symbol": places[0].function, "location_note": places[0].note,
+            "related_places": [{"path": place.path, "start_line": place.line, "end_line": place.end_line, "text": text}
+                               for place, text in others]}
+
+
 def gate_sarif(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any]) -> SarifExportBundle:
     dossiers = bind_dossiers(run_root, report, gate["bindings"])
     by_finding = {row.finding["finding_package_id"]: row.document for row in dossiers
                   if row.document and row.kind == "confirmed_finding"}
+    shown = certified_places(run_root, gate)
     findings = []
     limitations = []
     gaps = [
@@ -115,6 +133,7 @@ def gate_sarif(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any
             "path": source.get("path"),
             "start_line": source.get("start_line"),
             "end_line": source.get("end_line"),
+            **_located(shown.get(package["claim_id"])),
         }
         if dossier:
             identity = package["finding_package_id"]
