@@ -176,12 +176,12 @@ def test_cli_resume_restores_frozen_target_before_constructing_the_graph(tmp_pat
         config = real_load(path, **kwargs)
         return replace(config, runtime=replace(config.runtime, runs_dir=tmp_path))
 
-    def graph(config, jobs):
+    def graph(config, jobs, *, dependencies):
+        assert {job.job_id for job in jobs} == set(dependencies)
         selected.append(config.compiler_target)
         return SimpleNamespace(plan=lambda *_args, **_kwargs: [])
 
     monkeypatch.setattr(cli, "load_config", load)
-    monkeypatch.setattr(cli, "active_job_ids", lambda *_args: ())
     monkeypatch.setattr(cli, "GraphRunner", graph)
     monkeypatch.setattr(cli, "source_fingerprint", lambda *_args: "test-source")
     assert cli.main(["--config", str(ROOT / "appsec-review.toml"),

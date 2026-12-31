@@ -213,6 +213,7 @@ def test_operator_cli_ps1_and_schema_parity(tmp_path: Path, monkeypatch: pytest.
 
             sbx = ImageSandbox(tmp_path / "ops_sbx", server)
             (sbx.repo / "targets/appsec-multi-vuln").mkdir(parents=True)
+            (sbx.repo / "targets/appsec-multi-vuln/main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
             (sbx.repo / "profiles").mkdir()
             for prof in ops.PROFILES:
                 if prof != "dev":

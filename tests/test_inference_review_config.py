@@ -424,9 +424,10 @@ def test_review_intake_records_the_overlay_layer(tmp_path: Path) -> None:
     assert manifest["source_sha256"] == config.source_sha256
     assert manifest["selection"]["overlay"] == str(config.overlay_path)
     assert manifest["resolved_sha256"] == config.resolved_sha256
+    assert manifest["sources"] == [dict(layer) for layer in config.layers]
     intake = json.loads(next(run_root.rglob("review-intake.json")).read_text(encoding="utf-8"))
     layers = intake["configuration"]["layers"]
-    assert [layer.get("layer") for layer in layers] == ["base", "capacity_overlay", HOST_PINS_LAYER]
+    assert [layer.get("layer") for layer in layers] == [None, "capacity_overlay", HOST_PINS_LAYER]
     assert layers[1]["sha256"] == config.overlay_sha256
 
 
@@ -443,8 +444,9 @@ def test_review_intake_without_overlay_keeps_a_single_layer(tmp_path: Path) -> N
     intake = json.loads(next(run_root.rglob("review-intake.json")).read_text(encoding="utf-8"))
     # No overlay layer: the base document, then the host image pins every run binds.
     layers = intake["configuration"]["layers"]
-    assert layers[0] == {"layer": "base", "path": "data/configuration/appsec-review.toml", "sha256": config.source_sha256}
-    assert [layer.get("layer") for layer in layers] == ["base", HOST_PINS_LAYER]
+    assert layers[0] == {"path": str(config.source_path), "sha256": config.source_sha256}
+    assert [layer.get("layer") for layer in layers] == [None, HOST_PINS_LAYER]
+    assert layers == [dict(layer) for layer in config.layers]
 
 
 # ---------------------------------------------------------------- semantic view
@@ -826,8 +828,8 @@ def test_the_judge_is_off_by_default_until_it_is_an_escalation_and_the_poc_gate_
     assert judge.require_distinct_from_roles == (Role.HYPOTHESIS_HUNTER, Role.RED_TEAM_ANALYST,
                                                  Role.BLUE_TEAM_REFUTER)
     assert settings.profile_for(Role.ADJUDICATION_JUDGE) is settings.models["default"]
-    assert settings.poc_candidates == PocCandidateSettings(accept_partly=False,
-                                                           risk_ratings=("medium", "high", "critical"))
+    assert settings.poc_candidates == PocCandidateSettings(accept_partly=True,
+                                                           risk_ratings=("low", "medium", "high", "critical"))
     assert settings.as_document()["roles"]["adjudication_judge"]["when"] == "all"
 
 
@@ -841,10 +843,10 @@ def test_judge_and_poc_candidate_settings_are_validated_and_semantic(tmp_path: P
     off = _settings(_variant(tmp_path / "b", (f'{judge}\nenabled = true', f'{judge}\nenabled = false')))
     assert off.judge is None and off.roles[Role.ADJUDICATION_JUDGE].enabled is False
     assert semantic_settings_sha256(off) != semantic_settings_sha256(base)
-    partly = _settings(_variant(tmp_path / "c", ("accept_partly = false", "accept_partly = true")))
-    assert partly.poc_candidates.accept_partly is True
-    assert semantic_settings_sha256(partly) != semantic_settings_sha256(base)
-    ratings = _settings(_variant(tmp_path / "d", ('risk_ratings = ["medium", "high", "critical"]',
+    strict = _settings(_variant(tmp_path / "c", ("accept_partly = true", "accept_partly = false")))
+    assert strict.poc_candidates.accept_partly is False
+    assert semantic_settings_sha256(strict) != semantic_settings_sha256(base)
+    ratings = _settings(_variant(tmp_path / "d", ('risk_ratings = ["low", "medium", "high", "critical"]',
                                                   'risk_ratings = ["high"]')))
     assert ratings.poc_candidates.risk_ratings == ("high",)
     # A model profile of its own changes the judge's profile and nothing else about the other roles.
@@ -866,9 +868,10 @@ def test_judge_and_poc_candidate_settings_are_validated_and_semantic(tmp_path: P
     ("max_why_chars = 600", "max_why_chars = 0", "max_why_chars"),
     ("max_cited_rows_per_side = 12", "max_cited_rows_per_side = 33", "max_cited_rows_per_side"),
     ("enabled = true\nwhen", "enabled = 1\nwhen", "enabled must be a Boolean"),
-    ("accept_partly = false", "accept_partly = 1", "accept_partly must be a Boolean"),
-    ('risk_ratings = ["medium", "high", "critical"]', 'risk_ratings = ["severe"]', "risk_ratings has unknown values"),
-    ('risk_ratings = ["medium", "high", "critical"]', 'risk_ratings = ["high", "high"]', "distinct strings"),
+    ("accept_partly = true", "accept_partly = 1", "accept_partly must be a Boolean"),
+    ('risk_ratings = ["low", "medium", "high", "critical"]', 'risk_ratings = ["severe"]',
+     "risk_ratings has unknown values"),
+    ('risk_ratings = ["low", "medium", "high", "critical"]', 'risk_ratings = ["high", "high"]', "distinct strings"),
 ])
 def test_judge_and_poc_candidate_settings_reject_invalid_values(tmp_path: Path, old: str, new: str,
                                                                   message: str) -> None:

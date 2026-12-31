@@ -299,6 +299,7 @@ def test_cli_and_dagster_ops_cbmc_switches_and_graph_guard(
 
             sbx = ImageSandbox(tmp_path / "ops_sbx", server)
             (sbx.repo / "targets/appsec-multi-vuln").mkdir(parents=True)
+            (sbx.repo / "targets/appsec-multi-vuln/main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
             fake_git = sbx.bin / "git"
             fake_git.write_text(
                 "#!/usr/bin/env python3\nimport sys\nargs = sys.argv[1:]\n"

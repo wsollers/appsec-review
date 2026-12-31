@@ -1459,15 +1459,15 @@ max_cited_row_chars = 400
 The handoff's `poc_candidates` lists claims that are `supported` or `confirmed`, carry a
 `poc_basis` with a resolved entry point and call path, and have a configured
 `application_risk_matrix/3` technical severity. Judging must either be complete with an admitted
-`red_correct` verdict (`partly` is opt-in below), or have no selected judge cells at all
+`red_correct` verdict (or `partly`, unless switched off below), or have no selected judge cells at all
 (`not_convened`). A null verdict alone is not evidence that judging was intentionally omitted:
 failed, timed-out, invalid, untrusted, not-launched or partially completed selected judges block
 candidacy. Missing severity or PoC basis also blocks candidacy; no score is inferred from lead priority.
 
 ```toml
 [jobs.job_inference_security_review.settings.poc_candidates]
-accept_partly = false                        # true also accepts a judge verdict of "partly"
-risk_ratings = ["medium", "high", "critical"]
+accept_partly = true                         # false refuses a judge verdict of "partly"
+risk_ratings = ["low", "medium", "high", "critical"]
 ```
 
 An entry holds the claim and package ids, state, judge verdict, the `poc_basis` (hash and bounded copy), the finding
