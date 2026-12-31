@@ -326,7 +326,7 @@ def places_to_show(record: IssueRecord | None, cited: Cited | None = None) -> Sh
         # A verifier often cites only the start of the function. If the rating and another verifier agree on an exact line
         # that is still open, that is where the reader has to look first.
         unsure = [place.span for place in by_result[VerifierResult.UNDECIDED] if _is_rated(place.span, lines)]
-        first_open = [place for place in open_places if _is_rated(place.span, lines)
+        first_open = [place for place in open_places if not place.note and _is_rated(place.span, lines)
                       and any(place.overlaps(*span) for span in unsure)][:1]
 
     exact = [*confirmed, *open_places]

@@ -206,6 +206,14 @@ def test_a_line_that_the_rating_and_another_verifier_name_goes_before_a_confirme
     assert texts(places_to_show(held, cited_places(relations, {VERIFIER_CELL: CONFIRM, "second": UNDECIDED})))[0] == "src/right.c:31"
 
 
+def test_a_place_that_was_set_aside_never_goes_before_a_confirmed_one() -> None:
+    # The issue goes on only because it is exploited, and the rating and an unsure verifier name the place that was set aside.
+    record = judged(at("src/wrong.c", 3, "wrong", "set_aside_by_model", FINDER, RATING), lines=("src/wrong.c:3",), rating=EXPLOITED)
+    relations = [cites("src/wrong.c:3-3", cell="second"), cites("src/deep.c:71-73")]
+    shown = places_to_show(record, cited_places(relations, {VERIFIER_CELL: CONFIRM, "second": UNDECIDED}))
+    assert texts(shown) == ["src/deep.c:71", "src/wrong.c:3"]
+
+
 def test_a_verifier_that_rejected_the_issue_names_no_place_and_one_that_was_unsure_comes_last() -> None:
     citation = cites("src/deep.c:71-73")
     judge = cites("src/deep.c:71-73", cell="cell-judge", provenance="adjudication_judge")
