@@ -62,7 +62,7 @@ def test_what_is_no_switch_with_one_shipped_value_is_not_given(said, files):
 
 def test_only_a_line_feed_ends_the_line_that_a_switch_decides():
     source = whole({"settings.cpp": "static bool bStrict = true;\n"})
-    entry, = switches.entries(source, ["if (Ready() \f&& bStrict) Run();"], said="The setting bStrict is on.", names=["bStrict"],
+    entry, = switches.entries(source, ["if (\fbStrict) Run();"], said="The setting bStrict is on.", names=["bStrict"],
                               own="", hide=str)
     assert entry["name"] == "bStrict"
 
