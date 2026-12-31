@@ -81,8 +81,10 @@ def test_a_run_cannot_change_its_compiler_target(tmp_path, monkeypatch) -> None:
     from appsec_review.runtime.resume import ResumePlanner
 
     monkeypatch.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
-    clang = load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target="clang")
-    msvc = load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target="msvc")
+    clang, msvc = (
+        replace(config, runtime=replace(config.runtime, runs_dir=tmp_path / "runs"))
+        for config in (load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target=target)
+                       for target in ("clang", "msvc")))
     run_root = msvc.runtime.runs_dir / "2026-10-28-0001"
     run_root.mkdir(parents=True, exist_ok=True)
     job = Job("job_project_build", "fixture", lambda _: {}, units=(Unit("work.only", lambda _: {}),))
