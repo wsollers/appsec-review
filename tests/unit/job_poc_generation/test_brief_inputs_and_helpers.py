@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from appsec_review.jobs.accepted_review import VerifiedReview
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_poc_generation import ast_reduce, brief, buildcheck, buildctx, inputs, package, policy, writer
 from appsec_review.jobs.job_poc_generation.candidates import FIELD, parse_candidates
@@ -30,7 +31,7 @@ from appsec_review.jobs.job_poc_generation.statuses import (
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json, canonical_json
 from tests.fixtures.poc_generation import relay
-from tests.issue_stream_support import GOES_ON, STAYS, claim_ids, every_case
+from tests.issue_stream_support import GOES_ON, STAYS, AcceptedReview, claim_ids, every_case, gate_record
 from tests.poc_support import (
     FIXTURES,
     ROOT,
@@ -177,10 +178,12 @@ def test_one_poc_for_each_issue_of_the_filtered_stream(tmp_path: Path) -> None:
 
 
 def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) -> None:
-    run_root = tmp_path / "run"
-    run_root.mkdir()
-    cand_dict = _candidate_dict(1)
+    review = AcceptedReview(tmp_path / "run")
+    review.gate(gate_record("rated_high"))
+    claim = review.sast("rated_high")
+    run_root = review.publish()
     hex_1 = f"{1:064x}"
+    cand_dict = {**_candidate_dict(1), "claim_id": claim}
 
     def _write_bound(rel_path: str, doc: Any) -> dict[str, str]:
         full = run_root / rel_path
@@ -218,7 +221,7 @@ def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) 
             {
                 "finding_package_id": f"finding-{hex_1}",
                 "sha256": "4" * 64,
-                "claim_id": f"claim-{hex_1}",
+                "claim_id": claim,
                 "state": "confirmed",
                 "direct_evidence": [f"evrel-{hex_1}"],
             }
@@ -229,11 +232,12 @@ def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) 
 
     with patch(
         "appsec_review.jobs.job_poc_generation.inputs.load_accepted_review",
-        return_value=SimpleNamespace(document=verified_review_doc),
+        return_value=VerifiedReview(verified_review_doc),
     ):
         verified = inputs.verify_inputs(run_root, review_schemas=schemas)
 
     assert verified.identity()["manifest_sha256"] == "m" * 64
+    assert [item.claim_id for item in verified.candidates] == [claim]
     loaded_pkg = inputs.load_package(run_root, verified, f"finding_lead-{hex_1}")
     assert loaded_pkg == pkg_doc
     assert inputs.load_package(run_root, verified, "missing") is None
@@ -250,7 +254,7 @@ def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) 
     bad_manifest_doc["review"]["accepted_manifest_sha256"] = "9" * 64
     with patch(
         "appsec_review.jobs.job_poc_generation.inputs.load_accepted_review",
-        return_value=SimpleNamespace(document=bad_manifest_doc),
+        return_value=VerifiedReview(bad_manifest_doc),
     ):
         with pytest.raises(IntegrityError, match="manifest"):
             inputs.verify_inputs(run_root, review_schemas=schemas)
@@ -259,7 +263,7 @@ def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) 
     bad_pkg_doc["packages"] = []
     with patch(
         "appsec_review.jobs.job_poc_generation.inputs.load_accepted_review",
-        return_value=SimpleNamespace(document=bad_pkg_doc),
+        return_value=VerifiedReview(bad_pkg_doc),
     ):
         with pytest.raises(IntegrityError, match="disagree"):
             inputs.verify_inputs(run_root, review_schemas=schemas)
