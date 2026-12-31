@@ -26,7 +26,7 @@ from appsec_review.observability.monitor_inputs import read_json
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.verifier_models import finding_words
 from appsec_review.runtime.artifacts import completed_instances
-from appsec_review.storage import file_sha256
+from appsec_review.storage import file_sha256, refuse_archived
 
 from .dossiers import dossier_document
 from .html import _badge, _block, css as dossier_base_css
@@ -193,13 +193,13 @@ def resolve_run_dir(run: str | Path, runs_root: str | Path | None = None) -> Pat
             raise ValueError(f"run path escapes runs root: {raw!r}")
         if not target.is_dir():
             raise FileNotFoundError(f"run directory not found: {target}")
-        return target
+        return refuse_archived(target)
     if candidate.is_dir():
-        return candidate.resolve()
+        return refuse_archived(candidate.resolve())
     if runs_root is not None:
         fallback = (Path(runs_root) / candidate).resolve()
         if fallback.is_dir():
-            return fallback
+            return refuse_archived(fallback)
     raise FileNotFoundError(f"run directory not found: {raw}")
 
 

@@ -225,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dagster-url", help="also read step times from this GraphQL address")
     parser.add_argument("--dagster-runs", type=int, default=20, help="how many Dagster runs to read")
     options = parser.parse_args(argv)
+    for run in options.runs:
+        if (run / "ARCHIVED.json").is_file():
+            parser.error(f"{run} was archived and its data deleted here; restore it first")
     to_stdout = str(options.out) == "-"
     if not to_stdout:
         target = options.out.resolve()

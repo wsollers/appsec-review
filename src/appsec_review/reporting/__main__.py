@@ -31,6 +31,7 @@ from typing import Sequence
 
 from appsec_review.config.efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from appsec_review.config.telemetry_report import TelemetryReportSettings, parse_telemetry_report
+from appsec_review.storage import refuse_archived
 from .efficacy_finalize import run_efficacy_finalization
 from .executive_candidates import CANDIDATE_IDS, render_executive_candidates
 from .html import render_html
@@ -594,6 +595,13 @@ def _exceptions(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy_renderer=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    try:
+        for run in (getattr(args, "run", None), *getattr(args, "include_live_run", ())):
+            if run:
+                refuse_archived(_resolve_run(run, args.runs_dir))
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.command == "telemetry":
         return _telemetry(args, telemetry_renderer)
     if args.command == "efficacy":

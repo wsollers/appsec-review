@@ -185,6 +185,7 @@ have `Get-Help` text with every parameter.
 
 | Windows host only | What it does |
 | --- | --- |
+| `run-upkeep.ps1` | Archives finished runs in the private archive repository, deletes the originals, removes temporary Docker images and compacts the WSL disk. Shows only the list unless `-Apply` is given; `-Schedule` makes it an hourly task, `-Restore` brings a run back. `run-upkeep.py` is its part inside WSL. Details: [run archive and disk upkeep](../docs/operations/run-archive-and-disk-upkeep.md). |
 | `windows-review-intake.ps1` | Prepares the host before a review. `-WslDistro` is required. Without switches it wakes WSL, starts the keepalive and finds the WSL gateway address. |
 | `setup-windows-docker-context.ps1` | Sets up a Docker engine for Windows containers that the WSL stack can reach over mutual TLS. Needs an elevated shell and `-WslDistro`. |
 | `windows-build-wrapper.ps1` | Runs a build under CodeQL in an isolated Windows container and writes `result.json` and logs. |
@@ -203,7 +204,9 @@ the cache limit and the `.env` keys that they read.
 
 ### Preparing a Windows host
 
-`windows-review-intake.ps1` does only what its switches ask for:
+When space is short, `windows-review-intake.ps1` first runs an outstanding
+[upkeep pass](../docs/operations/run-archive-and-disk-upkeep.md) on a host where that was scheduled, and says that
+it is waiting for space. Apart from that, it does only what its switches ask for:
 
 - `-WindowsImage` checks that the Windows build image exists.
 - `-RecycleWsl` stops the stack, ends the named distribution and refreshes the TLS context, because the
