@@ -352,10 +352,17 @@ $Out = Invoke-Main
     ("Running", "True", ["check", "pass -Apply -Unattended"], "OK: run-upkeep.ps1 ended with exit code 0"),
     ("Restart", "True", ["check", "check", "pass -Apply -Unattended -Except appsec-review/product-a/2026-01-02-0001"],
      "OK: run-upkeep.ps1 ended with exit code 0"),
+    ("Restart without product", "True",
+     ["check", "check", "pass -Apply -Unattended -Except appsec-review/product-a/2026-01-02-0001"],
+     "OK: run-upkeep.ps1 ended with exit code 0"),
+    ("Same ID twice", "True", ["check", "check"], "WARNING: run 2026-01-02-0001 exists more than once "
+     "(runs/2026-01-02-0001, runs/product-a/2026-01-02-0001); name the right one with -Product. No upkeep was done"),
+    ("Runs not found", "True", ["check", "check"], "WARNING: it could not be checked whether run 2026-01-02-0001 exists"),
     ("New run", "True", ["check", "check", "pass -Apply -Unattended"], "OK: run-upkeep.ps1 ended with exit code 0"),
     ("Refused", "True", ["check", "pass -Apply -Unattended"], "SKIPPED: run-upkeep.ps1 ended with exit code 3"),
     ("Compacting", "True", [], "is compacting the WSL disk"),
-], ids=["not-set-up", "enough-space", "no-answer", "short", "restart", "new-run", "refused", "compacting"])
+], ids=["not-set-up", "enough-space", "no-answer", "short", "restart", "restart-without-product", "same-id-twice",
+        "runs-not-found", "new-run", "refused", "compacting"])
 def test_a_review_waits_for_upkeep_only_when_space_is_short(powershell: Callable[..., Any], tmp_path: Path, task: str,
                                                             answer: str, calls: list[str], record: str) -> None:
     intake = (SCRIPT.parent / "windows-review-intake.ps1").read_text(encoding="utf-8")
@@ -370,19 +377,23 @@ def test_a_review_waits_for_upkeep_only_when_space_is_short(powershell: Callable
         (tmp_path / "AppSecReview/upkeep").mkdir(parents=True)
         (tmp_path / "AppSecReview/upkeep/restarting").write_text("{}")
     free = (1, 2) if task in {"", "Ready", "Compacting"} else (2, 1)
+    run = "runs/product-a/2026-01-02-0001"
+    found = {"Restart": run, "Restart without product": run, "Same ID twice": f"runs/2026-01-02-0001`n{run}`n",
+             "Runs not found": "", "New run": ""}
+    product = "product-a" if task in {"Restart", "New run"} else ""
     done = powershell(f"""
 $env:LOCALAPPDATA = '{tmp_path}'
 $env:SystemDrive = 'C:'
-$RunId = '{"2026-01-02-0001" if task in {"Restart", "New run"} else ""}'
-$Product = 'product-a'
+$RunId = '{"2026-01-02-0001" if task in found else ""}'
+$Product = '{product}'
 $DryRun = [switch]$false; $WslDistro = 'Test'; $WslCheckout = '/home/x/projects/appsec-review'
 function Get-ScheduledTask {{ {f"[pscustomobject]@{{ State = '{"Ready" if task == "Ready" else "Running"}' }}" if task else ""} }}
 function Get-ItemProperty {{ [pscustomobject]@{{ DistributionName = 'Test'; BasePath = '\\\\?\\D:\\WSL\\Test' }} }}
 function Get-PSDrive($Name) {{ [pscustomobject]@{{ Free = @{{ C = {free[0]}; D = {free[1]} }}[$Name] }} }}
 function Invoke-WslBash([string]$Script) {{
     $Calls.Add('check')
-    if ($Script -like '*/home/x/projects/appsec-review/runs/product-a/2026-01-02-0001*') {{
-        return [pscustomobject]@{{ ExitCode = 0; Text = '{"new" if task == "New run" else "exists"}'; ErrorText = '' }}
+    if ($Script.Contains('{f"for place in {run};" if product else "for place in runs/2026-01-02-0001 runs/*/2026-01-02-0001;"}')) {{
+        return [pscustomobject]@{{ ExitCode = {int(task == "Runs not found")}; Text = "{found.get(task, "")}"; ErrorText = '' }}
     }}
     $script:asked = $Script
     [pscustomobject]@{{ ExitCode = {0 if answer else 1}; Text = '{answer}'; ErrorText = 'no Python' }}

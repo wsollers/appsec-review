@@ -66,9 +66,9 @@ Packing runs at about 45 MB/s, plus the upload and the download.
 
    **Run data contains copies of source code.** List a product only when its owner has said that this data may be
    stored in the archive. Reviews of all other products stay here.
-3. List the folders outside the checkouts whose scripts or notes use runs, one per line, in
-   `reference-folders`. Every run named in them, or that a link in them leads to, stays. The file must exist, so
-   that nobody forgets this step. If there are no such folders, leave it empty:
+3. List the folders outside the checkouts whose scripts or notes use runs or images, one per line, in
+   `reference-folders`. Every run or image named in them, and every run that a link in them leads to, stays. The
+   file must exist, so that nobody forgets this step. If there are no such folders, leave it empty:
 
    ```bash
    touch ~/.config/appsec-review/upkeep/reference-folders
@@ -100,7 +100,9 @@ the owner of the archive has decided about this target.
 - **Last:** the scheduled task finds a finished run within an hour of the end of the work on the machine.
 - **First:** a review start doesn't wait for a pass, except when space is short. `windows-review-intake.ps1`
   then says `WAITING FOR SPACE` and runs an outstanding pass before it prepares the host. It leaves the run alone
-  that is about to be restarted. Otherwise it records that the pass will be done after this review.
+  that is about to be restarted. If that ID exists more than once and `-Product` doesn't say which run is meant,
+  no pass is done and the review starts. When space is not short, it records that the pass will be done after this
+  review.
 
 Space is short when the system drive or the drive with the WSL disk file has less free space than the host
 readiness check asks for (`MIN_WINDOWS_DRIVE_BYTES` in `deploy/dagster/bin/ops_readiness.py`). Both points need
@@ -151,9 +153,17 @@ left would look like a review that found nothing.
 ## Which images are removed
 
 Only untagged images, replaced copies (`<tag>-replaced-<ID>`) and images that a review built for its target. Such
-an image stays when a container, an image catalog, the host pins, `data/local-exclusions.toml` or an unarchived run
-names it. This includes settings files that `APPSEC_REVIEW_HOST_PINS` or `APPSEC_REVIEW_EXCLUSIONS_FILE` points to.
-Always kept are the newest replaced copy of each image, so that you can go back to it, and every `-candidate`.
+an image stays when a container uses it or when its tag or the first 12 digits of its ID appear in one of these
+places:
+
+- any file of a checkout, a worktree or another clone. Files that Git ignores count in `deploy/dagster`,
+  `docs/tasks`, `docs/walks`, `test/acceptance`, `data/development` and directly in `data`
+- the settings files that `APPSEC_REVIEW_HOST_PINS` or `APPSEC_REVIEW_EXCLUSIONS_FILE` points to
+- the frozen configuration of an unarchived run
+- any file in the `reference-folders`
+
+If one of these files can't be read, no image is removed. Always kept are the newest replaced copy of each image,
+so that you can go back to it, and every `-candidate`. With many worktrees the search takes a few minutes.
 
 The script talks only to the Docker engine inside this WSL distribution, whatever Docker context is selected.
 
@@ -185,7 +195,7 @@ A pass refuses, says why and changes nothing while
 - a Dagster run is active
 - another WSL distribution runs (this blocks only the compaction)
 - somebody placed a hold
-- the file `reference-folders` doesn't exist
+- the file `reference-folders` doesn't exist; this also applies to `run-upkeep.py images --apply`
 - one of these points can't be checked
 
 It also waits for 15 quiet minutes before each deletion and before the disk pass, and checks once more right before
@@ -255,7 +265,7 @@ For a single part, download its zip file from the release and open it.
 | `-Projects` | `~/projects` | folder with the checkouts |
 | `-Repository` | `appsec-review-run-data` of the archive account | archive repository |
 | `products` in `~/.config/appsec-review/upkeep` (WSL) | none | products whose run data may be uploaded |
-| `reference-folders` in the same folder | must exist, may be empty | other folders that use runs |
+| `reference-folders` in the same folder | must exist, may be empty | other folders that use runs or images |
 | `-QuietMinutes` | 15 | quiet time before a pass deletes a run or stops WSL |
 | `$ConnectPauses` in `run-upkeep.ps1` | 5, 15, 30, 60 | seconds between attempts to reach WSL |
 | `$DiskWaitSeconds` in `run-upkeep.ps1` | 120 | how long WSL may take to release its disk file |

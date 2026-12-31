@@ -960,6 +960,69 @@ def test_an_image_that_any_setting_or_stopped_run_names_stays(world: World, monk
         assert ("image", "rm", "--no-prune", IMAGE) in calls
 
 
+def untagged(world: World, monkeypatch: pytest.MonkeyPatch, *images: str) -> list[tuple[str, ...]]:
+    return fake_docker(world, monkeypatch, {"image ls": "\n".join(
+        json.dumps({"ID": image, "Repository": "<none>", "Tag": "<none>", "Size": "1GB"}) for image in images)})
+
+
+@pytest.mark.parametrize(("place", "digits"), [
+    ("appsec-review/appsec-review.toml", 64),
+    ("appsec-review/profiles/small.toml", 12),
+    ("appsec-review/deploy/dagster/native/windows.toml", 64),
+    ("appsec-review/containers/tools/x/assets.lock.json", 20),
+    ("appsec-review/docs/walks/this-host/state.md", 64),
+    ("appsec-review/test/acceptance/this-host/overlay.toml", 64),
+    ("clone/test/acceptance/x-capacity-overlay.toml", 64),
+    ("../keep/trial/start.sh", 64),
+], ids=["settings", "profile", "native", "lock", "walk", "overlay-of-this-host", "no-git", "reference-folder"])
+def test_an_image_without_a_tag_stays_when_any_file_names_its_id(world: World, monkeypatch: pytest.MonkeyPatch, place: str,
+                                                                 digits: int, capsys: pytest.CaptureFixture[str]) -> None:
+    needed, other = "sha256:" + hashlib.sha256(b"needed").hexdigest(), "sha256:" + hashlib.sha256(b"other").hexdigest()
+    checkout = world.projects / "appsec-review"
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    (checkout / ".gitignore").write_text("/docs/walks/\n/test/acceptance/*/\n")
+    (world.projects / "clone/containers").mkdir(parents=True)
+    (world.projects / "clone/containers/catalog.toml").touch()
+    (world.root / "keep").mkdir()
+    (world.script.STATE / "reference-folders").write_text(f"{world.root}/keep\n")
+    calls = untagged(world, monkeypatch, needed, other)
+    assert world.run("images") == 0
+    shown = capsys.readouterr().out
+    assert needed in shown and other in shown
+
+    file = world.projects / place
+    file.parent.mkdir(parents=True, exist_ok=True)
+    # The ID lies across the border between two reads of the file.
+    file.write_text(" " * (world.script.CHUNK - 15) + f"image={needed.removeprefix('sha256:')[:digits]}\n")
+    assert world.run("images", "--apply") == 0
+    assert [call for call in calls if call[:2] == ("image", "rm")] == [("image", "rm", "--no-prune", other)]
+
+
+@pytest.mark.parametrize("place", ["projects/appsec-review/notes.txt", "keep/notes.txt"])
+def test_images_stay_when_a_file_that_may_name_them_cannot_be_read(world: World, monkeypatch: pytest.MonkeyPatch, place: str,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    subprocess.run(["git", "init", "-q", str(world.projects / "appsec-review")], check=True)
+    (world.root / "keep").mkdir()
+    (world.script.STATE / "reference-folders").write_text(f"{world.root}/keep\n")
+    calls = untagged(world, monkeypatch, "sha256:" + "a" * 64)
+    (world.root / place).write_text("sha256:" + "a" * 64)
+    (world.root / place).chmod(0)
+    assert world.run("images", "--apply") == 1
+    assert "so it is unknown" in capsys.readouterr().err
+    assert not any(call[:2] == ("image", "rm") for call in calls)
+
+
+def test_no_image_is_removed_before_the_reference_folders_are_listed(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    world.projects.mkdir()
+    calls = untagged(world, monkeypatch, "sha256:" + "a" * 64)
+    (world.script.STATE / "reference-folders").unlink()
+    assert world.run("images", "--apply") == 3
+    assert "reference-folders does not exist" in capsys.readouterr().err
+    assert not any(call[:2] == ("image", "rm") for call in calls)
+    assert world.run("images") == 0 and len(world.result()["images"]) == 1
+
+
 def test_images_stay_when_a_runs_folder_is_a_link(world: World, monkeypatch: pytest.MonkeyPatch,
                                                   capsys: pytest.CaptureFixture[str]) -> None:
     run = make_run(world, events=event("RUN_COMPLETED", "CANCELED"))

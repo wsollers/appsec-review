@@ -443,6 +443,16 @@ def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
         yield from ((found, path) for found in RUN_ID.findall(text))
 
 
+def reference_folders() -> list[Path]:
+    folders = []
+    for name in host_list(REFERENCE_FOLDERS):
+        folder = Path(name).expanduser()
+        if not folder.is_dir():
+            raise UpkeepError(f"{STATE / REFERENCE_FOLDERS} lists {name}, which is no folder")
+        folders.append(folder.resolve())
+    return folders
+
+
 def used_runs(projects: Path) -> dict[str, str]:
     """Run IDs that something on this machine still refers to, each with the reason."""
     used: dict[str, str] = {}
@@ -456,22 +466,19 @@ def used_runs(projects: Path) -> dict[str, str]:
         for run_id, _ in run_ids_below(run.path / "data/configuration"):
             if run_id != run.run_id:
                 used.setdefault(run_id, f"the configuration of {run.label} names it")
-    for name in host_list(REFERENCE_FOLDERS):
-        folder = Path(name).expanduser()
-        if not folder.is_dir():
-            raise UpkeepError(f"{STATE / REFERENCE_FOLDERS} lists {name}, which is no folder")
-        for run_id, place in run_ids_below(folder.resolve()):
+    for folder in reference_folders():
+        for run_id, place in run_ids_below(folder):
             used.setdefault(run_id, f"{place} refers to it")
     return used
 
 
 def missing_reference_folders() -> str | None:
-    """Why nothing may be deleted yet: an unknown user of a run would go unnoticed."""
+    """Why nothing may be deleted yet: an unknown user of a run or an image would go unnoticed."""
     path = STATE / REFERENCE_FOLDERS
     if path.is_file():
         return None
-    return (f"{path} does not exist. It lists the folders outside the appsec-review checkouts whose files use runs, "
-            "one path per line, so that those runs stay. Create it, empty if there is no such folder.")
+    return (f"{path} does not exist. It lists the folders outside the appsec-review checkouts whose files use runs "
+            "or images, one path per line, so that those stay. Create it, empty if there is no such folder.")
 
 
 def not_allowed(run: Run, review: bool, allowed: Iterable[str]) -> str | None:
@@ -1563,13 +1570,39 @@ IMAGE_JOBS = ("job_image_pin_verification", "job_project_build", "job_language_b
 IMAGE_SETTINGS = ("APPSEC_REVIEW_HOST_PINS", "APPSEC_REVIEW_EXCLUSIONS_FILE")
 
 
-def image_settings(checkout: Path) -> Iterator[Path]:
-    """The files of a checkout that may name an image."""
-    deployment = checkout / "deploy/dagster"
-    yield from (path for path in (checkout / "containers/catalog.toml", deployment / ".env") if path.exists())
-    for folder in (deployment, checkout / "data"):
-        if folder.is_dir():
-            yield from (path for path in sorted(folder.iterdir()) if path.suffix in {".toml", ".yaml", ".yml"})
+def file_text(path: Path) -> Iterator[str]:
+    """A file in pieces, because it may be large. They overlap, so that no name is cut in two."""
+    tail = b""
+    try:
+        with path.open("rb") as stream:
+            while chunk := stream.read(CHUNK):
+                yield (tail + chunk).decode("utf-8", errors="replace")
+                tail = chunk[-512:]
+    except FileNotFoundError:
+        return
+    except PermissionError as error:
+        raise UpkeepError(f"{path} can't be read, so it is unknown what it refers to") from error
+
+
+def lines_with(names: list[str], checkout: Path) -> str:
+    """The lines of a checkout that contain one of the names, in all files that Git doesn't ignore."""
+    kind = "--untracked" if (checkout / ".git").exists() else "--no-index"
+    result = subprocess.run(["git", "-C", str(checkout), "grep", kind, "--no-color", "-h", "-a", "-F",
+                             *(part for name in names for part in ("-e", name)), "--", ".", ":(exclude)runs"],
+                            capture_output=True, check=False)
+    # Git skips a file it can't read, says so and still reports success.
+    if result.returncode not in (0, 1) or result.stderr:
+        problem = last_line(result.stderr.decode("utf-8", errors="replace"))
+        raise UpkeepError(f"{checkout} can't be searched, so it is unknown which images it names: {problem}")
+    return result.stdout.decode("utf-8", errors="replace")
+
+
+def ignored_settings(checkout: Path) -> Iterator[Path]:
+    """The files of this machine that may name an image and that Git ignores."""
+    if (checkout / "data").is_dir():
+        yield from (path for path in sorted((checkout / "data").iterdir()) if path.is_file())
+    for folder in ("data/development", "deploy/dagster", "docs/tasks", "docs/walks", "test/acceptance"):
+        yield from (path for path in everything_below(checkout / folder) if path.is_file())
 
 
 def named_settings(checkouts: list[Path]) -> Iterator[Path]:
@@ -1585,11 +1618,14 @@ def named_settings(checkouts: list[Path]) -> Iterator[Path]:
                 yield from sorted(found)
 
 
-def image_references(projects: Path, gone: set[Path]) -> Iterator[str]:
-    """Every text that may name an image which is still needed."""
+def image_references(projects: Path, gone: set[Path], names: list[str]) -> Iterator[str]:
+    """Every text that may contain one of the names of an image which is still needed."""
     checkouts = all_checkouts(projects)
-    for path in [path for checkout in checkouts for path in image_settings(checkout)] + list(named_settings(checkouts)):
-        yield path.read_text(encoding="utf-8", errors="replace")
+    for checkout in checkouts:
+        yield lines_with(names, checkout)
+    for path in [*(path for checkout in checkouts for path in ignored_settings(checkout)), *named_settings(checkouts),
+                 *(path for folder in reference_folders() for path in everything_below(folder) if path.is_file())]:
+        yield from file_text(path)
     for run in runs_of(checkouts):
         if run.path in gone or load(run.path / MARKER):
             continue
@@ -1597,7 +1633,7 @@ def image_references(projects: Path, gone: set[Path]) -> Iterator[str]:
                   *(run.path / "jobs" / job for job in IMAGE_JOBS)]
         for path in (run.path / "run.json", *(path for place in places for path in everything_below(place))):
             if path.suffix in {".json", ".toml"} and path.is_file():
-                yield path.read_text(encoding="utf-8", errors="replace")
+                yield from file_text(path)
     listed = docker("ps", "-aq", "--no-trunc").split()
     if listed:
         yield docker("inspect", "--format", "{{.Image}} {{.Config.Image}}", *listed)
@@ -1637,15 +1673,20 @@ def unneeded_images(projects: Path, gone: set[Path]) -> list[dict[str, str]]:
     images = {image: tags for image, tags in names.items() if all(TEMPORARY_IMAGE.fullmatch(tag) for tag in tags)}
     for image in rollback_copies(names) & set(images):
         del images[image]
-    for text in image_references(projects, gone) if images else ():
-        for image, tags in list(images.items()):
-            if image.removeprefix("sha256:") in text or any(tag in text for tag in tags if tag != "<none>:<none>"):
+    # Docker shows and accepts the first 12 digits of an ID, and every longer form begins with them.
+    known_as = {image: [image.removeprefix("sha256:")[:12], *(tag for tag in tags if tag != "<none>:<none>")]
+                for image, tags in images.items()}
+    for text in image_references(projects, gone, sum(known_as.values(), [])) if images else ():
+        for image in list(images):
+            if any(name in text for name in known_as[image]):
                 del images[image]
     sizes = {image: size for (image, _), size in listed.items()}
     return [{"id": image, "names": ", ".join(tags), "size": sizes[image]} for image, tags in sorted(images.items())]
 
 
 def command_images(args: argparse.Namespace) -> int:
+    if args.apply and (missing := missing_reference_folders()):
+        raise Refused(missing)
     if not docker_is_on():
         say("Docker is off, so its images were not checked.")
         write_result(args, {"images": [], "checked": False})
@@ -1659,7 +1700,7 @@ def command_images(args: argparse.Namespace) -> int:
         say(f"Temporary Docker images nothing refers to: {len(images)}")
         code = OK
         for image in images:
-            say(f"  {image['names']}  {image['id'][7:19]}  {image['size']}")
+            say(f"  {image['names']}  {image['id']}  {image['size']}")
             if args.apply:
                 tags = [name for name in image["names"].split(", ") if name != "<none>:<none>"]
                 try:
