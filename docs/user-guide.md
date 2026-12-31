@@ -116,6 +116,8 @@ classes:
   C++ code. It makes no model calls, but compiles again what the compiled analysis did not keep.
   [`job_program_reachability`](operations/job_program_reachability.md) prepares, for each C++ database, what the check needs
   that decides which issues untrusted input can reach. The review stops before the paid part if that fails.
+  [`job_input_route_index`](operations/job_input_route_index.md) makes from it an index of where outside input enters and what it
+  gets to, which the reviewers look up.
   [`job_linked_binary_index`](operations/job_linked_binary_index.md) reads the linked binaries of a Windows build for it, and is off
   until the host has the image for it.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe

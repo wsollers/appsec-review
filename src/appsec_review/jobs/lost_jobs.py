@@ -27,6 +27,7 @@ NOT_CHECKED: Mapping[str, str] = {
     "job_document_issue_analysis": "the target's documents were not compared with its code",
     "job_dossier_publication": "no evidence dossiers were written",
     "job_esbmc_analysis": "ESBMC checked no finding",
+    "job_input_route_index": "reviewers could not look up where outside input enters and what it gets to",
     "job_lean_finding_verification": "no finding was checked with a formal proof",
     "job_lean_formalization": "the baseline formal proofs were not checked",
     "job_library_reachability": "whether the code reaches known vulnerabilities of its libraries was not determined",

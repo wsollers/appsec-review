@@ -2876,6 +2876,40 @@ PROGRAM_REACHABILITY_SUMMARY = Artifact(
     description='The program store of each C++ CodeQL database: its hash, what it was made from, how each query ran, and what is missing.',
 )
 
+# 33c. job_input_route_index
+INPUT_ROUTE_SUMMARY = Artifact(
+    job='job_input_route_index',
+    name='input_route_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/input-route-index/1',
+    step='acceptance',
+    family='codeql',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_input_routes',
+    description='The index of input routes of each C++ program store: its hash, its store, what it holds, and which databases have none.',
+)
+INPUT_ROUTE_INDEXES = Artifact(
+    job='job_input_route_index',
+    name='input_route_indexes',
+    pattern='*.routes',
+    kind='file',
+    optional=True,
+    schema='appsec-review/input-routes/1',
+    step='index',
+    family='codeql',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_input_routes',
+    description='Where outside input enters one C++ program, and the step before each function on the best known way from there.',
+)
+
 # 33b. job_linked_binary_index
 LINKED_BINARY_INDEX_SUMMARY = Artifact(
     job='job_linked_binary_index',
@@ -5081,6 +5115,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     ),
     "job_threat_model_report": (THREAT_MODEL_REPORTS,),
     "job_program_reachability": (PROGRAM_REACHABILITY_SUMMARY,),
+    "job_input_route_index": (INPUT_ROUTE_SUMMARY, INPUT_ROUTE_INDEXES),
     "job_linked_binary_index": (LINKED_BINARY_INDEX_SUMMARY, LINKED_BINARY_RECORDINGS),
     "job_library_reachability": (
         LIBRARY_REACHABILITY_SUMMARY,

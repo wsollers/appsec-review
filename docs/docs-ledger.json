@@ -2908,6 +2908,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_input_route_index.md",
+      "reason": "Canonical operational job contract for job_input_route_index.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_program_reachability.md",
       "reason": "Canonical operational job contract for job_program_reachability.",
       "subsystem": "scanners and evidence collection"

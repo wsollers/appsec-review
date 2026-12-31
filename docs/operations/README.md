@@ -122,6 +122,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [image_pin_verification](job_image_pin_verification.md) | images and deployment | current |
 | [Independent Review Club](job_independent_review_club.md) | review inference and guidance | current |
 | [inference_security_review](job_inference_security_review.md) | review inference and guidance | current |
+| [Routes of outside input for the reviewers](job_input_route_index.md) | scanners and evidence collection | current |
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [Collecting findings for Lean to decide](job_lean_claim_intake.md) | scanners and evidence collection | current |
 | [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |

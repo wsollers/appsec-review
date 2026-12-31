@@ -88,7 +88,7 @@ def test_a_function_without_a_known_route_has_none_and_is_far(make):
 def test_input_that_a_caller_may_get_back_is_only_a_possible_step(make):
     routes = make()
     route, = routes.routes(number(routes, "main"))
-    assert way(route)[-1] == "main" and not route.established and route.steps[-1].how == "input may be handed back to the caller"
+    assert way(route)[-1] == "main" and not route.established and route.steps[-1].how == "assumed: input may be handed back to the caller"
     assert routes.near_distance[number(routes, "main")] == FAR
 
 

@@ -123,6 +123,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_project_build import build_job as build_project_build
     from appsec_review.jobs.job_linked_binary_index import build_job as build_linked_binary_index
     from appsec_review.jobs.job_program_reachability import build_job as build_program_reachability
+    from appsec_review.jobs.job_input_route_index import build_job as build_input_route_index
     from appsec_review.jobs.job_remediation_planning import build_job as build_remediation_planning
     from appsec_review.jobs.job_remediation_validation import build_job as build_remediation_validation
     from appsec_review.jobs.job_results_repository_push import build_job as build_results_repository_push
@@ -211,6 +212,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_threat_model_report", build_threat_model_report)
     registry.register("job_linked_binary_index", build_linked_binary_index)
     registry.register("job_program_reachability", build_program_reachability)
+    registry.register("job_input_route_index", build_input_route_index)
     registry.register("job_library_reachability", build_library_reachability)
     registry.register("job_review_data_indexing", build_review_data_indexing)
     registry.register("job_review_package_assembly", build_review_package_assembly)

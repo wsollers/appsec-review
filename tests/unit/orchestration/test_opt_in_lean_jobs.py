@@ -28,8 +28,8 @@ OPT_IN = tuple(f"job_{name}" for name in (
     "esbmc_analysis", "lean_claim_intake", "lean_correspondence", "lean_coverage_indexing", "lean_determination",
     "lean_fact_proof", "lean_history", "lean_model_generation", "lean_proposition_freeze", "lean_round_record",
     "lean_statement_check", "memory_introspection"))
-# These work out their identity from the run's own files, which this test does not have.
-OWN_IDENTITY = {"job_codeql_analysis", "job_cpp_compiled_analysis", "job_debug_symbol_indexing",
+# These work out their identity from the run's own files, which this test does not have, or from the version of their result.
+OWN_IDENTITY = {"job_codeql_analysis", "job_cpp_compiled_analysis", "job_debug_symbol_indexing", "job_input_route_index",
                 "job_program_reachability", "job_review_intake", "job_source_history_analysis"}
 SOURCE = "target-sha256:" + "5" * 64
 

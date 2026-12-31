@@ -60,6 +60,8 @@ from appsec_review.jobs.artifacts import (
     DOCUMENT_VALIDATION_SNAPSHOT,
     INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    INPUT_ROUTE_INDEXES,
+    INPUT_ROUTE_SUMMARY,
     ISSUE_GATE,
     LEAD_TRIAGE,
     OWASP_CONTROL_GAPS,
@@ -200,6 +202,8 @@ CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
     OWASP_DOCUMENTS,
     OWASP_CONTROL_GAPS,
     PROGRAM_REACHABILITY_SUMMARY,
+    INPUT_ROUTE_SUMMARY,
+    INPUT_ROUTE_INDEXES,
 )
 
 SCHEMA = "appsec-review/inference-security-review/1"

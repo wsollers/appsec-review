@@ -584,6 +584,9 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_program_reachability', ('settings', 'query_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'query_total_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'wait_timeout_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_input_route_index', ('settings', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_input_route_index', ('settings', 'build_memory_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_input_route_index', ('settings', 'build_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_linked_binary_index', ('settings', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_linked_binary_index', ('settings', 'docker_context'), category='execution', value_type='linked_binary'),
     OperationalSetting('job_linked_binary_index', ('settings', 'docker_host'), category='execution', value_type='linked_binary'),
@@ -1311,6 +1314,16 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             },
             "steps": {
                 "analyse": {"workers": 1, "tasks": {"databases": {}}},
+                "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
+            },
+        },
+        # A run frozen before this job existed: the same as the job switched off.
+        ("jobs", "job_input_route_index"): {
+            "name": "input_route_index",
+            "workers": 1,
+            "settings": {"enabled": False, "build_memory_mb": 4096, "build_timeout_seconds": 3600},
+            "steps": {
+                "index": {"workers": 1, "tasks": {"stores": {}}},
                 "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
             },
         },

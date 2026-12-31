@@ -59,6 +59,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_image_pin_verification` | 0 | [image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification) |
 | `job_independent_review_club` | 9 | [job_independent_review_club](job_independent_review_club.md#resume-and-invalidation) |
 | `job_inference_security_review` | 141 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
+| `job_input_route_index` | 3 | [job_input_route_index](job_input_route_index.md#settings) |
 | `job_language_build` | 10 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
 | `job_lean_claim_intake` | 3 | [job_lean_claim_intake](job_lean_claim_intake.md#turn-it-on) |
 | `job_lean_correspondence` | 6 | [job_lean_correspondence](job_lean_correspondence.md#settings) |

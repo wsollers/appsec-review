@@ -46,10 +46,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L540) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L573) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L679) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L663) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L544) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L577) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L683) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L667) |
 
 ### Accepted input declarations
 
@@ -137,6 +137,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_document_issue_analysis` | `document_issue_ledger` | `appsec-review/document-issue-ledger/1` | current_out | required | reject |
 | `job_document_issue_analysis` | `document_drift_issues` | `appsec-review/document-drift-issue/1` | current_out | required | reject |
 | `job_program_reachability` | `program_reachability_summary` | `appsec-review/program-reachability/1` | current_out | optional | gap |
+| `job_input_route_index` | `input_route_summary` | `appsec-review/input-route-index/1` | current_out | optional | gap |
+| `job_input_route_index` | `input_route_indexes` | `appsec-review/input-routes/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -199,7 +201,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_document_issue_analysis`.
+Declared predecessors: `job_document_issue_analysis`, `job_input_route_index`.
 
 ### Declared dataflow
 
@@ -616,6 +618,16 @@ flowchart LR
   input_schema81["appsec-review/program-reachability/1"]
   producer81 --> input81 --> job
   input81 -. schema .-> input_schema81
+  producer82["job_input_route_index"]
+  input82["input_route_summary"]
+  input_schema82["appsec-review/input-route-index/1"]
+  producer82 --> input82 --> job
+  input82 -. schema .-> input_schema82
+  producer83["job_input_route_index"]
+  input83["input_route_indexes"]
+  input_schema83["appsec-review/input-routes/1"]
+  producer83 --> input83 --> job
+  input83 -. schema .-> input_schema83
   output0["autonomous_followup_ledger"]
   output_schema0["appsec-review/independent-club-followup-ledger/1"]
   job --> output0

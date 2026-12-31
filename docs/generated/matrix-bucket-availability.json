@@ -1217,6 +1217,8 @@
           "clangd_tool_io",
           "debug_symbol_summary",
           "declaration_symbols",
+          "input_route_indexes",
+          "input_route_summary",
           "lean_model_source_map",
           "lean_object_access",
           "lean_snapshot_inventory",
@@ -1235,12 +1237,15 @@
       },
       "definition": "Declarations, symbols, layouts and directly resolved calls describe named program entities and their relationships.",
       "gap": [
+        "T-147",
         "T-157"
       ],
       "mcp_tools": {
         "basis": "union of detailed declaration rows",
-        "gaps": [],
-        "state": "declared",
+        "gaps": [
+          "T-147"
+        ],
+        "state": "partial",
         "values": [
           "coverage",
           "find",
@@ -1267,6 +1272,7 @@
           "job_cpp_compiled_analysis",
           "job_cpp_symbol_index",
           "job_debug_symbol_indexing",
+          "job_input_route_index",
           "job_lean_model_generation",
           "job_linked_binary_index",
           "job_program_reachability",
@@ -16686,6 +16692,102 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "input_route_indexes",
+      "description": "Where outside input enters one C++ program, and the step before each function on the best known way from there.",
+      "family": "codeql",
+      "gap": [
+        "T-147",
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_input_routes",
+        "gaps": [
+          "T-147"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "producer": "job_input_route_index",
+      "producer_languages": {
+        "basis": "job_input_route_index: typed contract.target_access=none; target-independent job",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "schema": "appsec-review/input-routes/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_input_route_index.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "none"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "input_route_summary",
+      "description": "The index of input routes of each C++ program store: its hash, its store, what it holds, and which databases have none.",
+      "family": "codeql",
+      "gap": [
+        "T-147",
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_input_routes",
+        "gaps": [
+          "T-147"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "producer": "job_input_route_index",
+      "producer_languages": {
+        "basis": "job_input_route_index: typed contract.target_access=none; target-independent job",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "schema": "appsec-review/input-route-index/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_input_route_index.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "none"
     },
     {
       "access": "sanitized_metadata_only",
@@ -35163,17 +35265,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "C",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35183,15 +35289,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35204,13 +35310,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35251,17 +35359,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "C#",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35271,15 +35383,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35292,13 +35404,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35339,17 +35453,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "C++",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35359,15 +35477,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35380,13 +35498,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35427,17 +35547,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "C/C++",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35447,15 +35571,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35468,13 +35592,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35515,17 +35641,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "GitHub Actions",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35535,15 +35665,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35556,13 +35686,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35603,17 +35735,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Go",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35623,15 +35759,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35644,13 +35780,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35691,17 +35829,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Java",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35711,15 +35853,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35732,13 +35874,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35779,17 +35923,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "JavaScript",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35799,15 +35947,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35820,13 +35968,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35867,17 +36017,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Kotlin",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35887,15 +36041,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35908,13 +36062,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -35955,17 +36111,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "PHP",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -35975,15 +36135,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -35996,13 +36156,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36043,17 +36205,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "PowerShell",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36063,15 +36229,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36084,13 +36250,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36131,17 +36299,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Python",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36151,15 +36323,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36172,13 +36344,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36219,17 +36393,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Ruby",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36239,15 +36417,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36260,13 +36438,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36307,17 +36487,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Rust",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36327,15 +36511,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36348,13 +36532,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36395,17 +36581,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Shell",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36415,15 +36605,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36436,13 +36626,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36483,17 +36675,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "Swift",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36503,15 +36699,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36524,13 +36720,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",
@@ -36571,17 +36769,21 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index/input_route_indexes",
+          "job_input_route_index/input_route_summary"
+        ]
       },
       "gap": [
+        "T-147",
         "T-157"
       ],
       "language": "TypeScript",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
         "gaps": [
-          "T-157"
+          "T-147"
         ],
         "state": "gap",
         "values": []
@@ -36591,15 +36793,15 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_input_route_index"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
@@ -36612,13 +36814,15 @@
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_input_route_index"
+      ],
       "unbound_datasets": [
         "job_cpp_compiled_analysis/binary_symbols",
         "job_cpp_compiled_analysis/llvm_ir",

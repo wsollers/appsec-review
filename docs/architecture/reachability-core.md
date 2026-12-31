@@ -3,7 +3,7 @@ title: "Reachability core"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_program_reachability"]
+jobs: ["job_input_route_index", "job_program_reachability"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Reachability core
@@ -17,6 +17,7 @@ link between two findings.
 
 The package uses the Python standard library only and imports nothing else from this repository.
 [`job_program_reachability`](../operations/job_program_reachability.md) makes the stores and `job_inference_security_review` asks them.
+[`job_input_route_index`](../operations/job_input_route_index.md) makes an [index of the routes](#routes-of-outside-input) for the reviewers.
 `callers.py` reads the callers of one function from them for `job_owasp_control_assessment`, which decides nothing by reachability; it only asks first about places that network input reaches.
 `input_routes.py` works out once, for all reviewers, [where outside input enters and what it gets to](#routes-of-outside-input).
 The binary call graph is a separate change that builds on this page.
