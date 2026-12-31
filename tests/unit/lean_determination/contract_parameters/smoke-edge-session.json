@@ -1,0 +1,22 @@
+{
+  "sources": [
+    "src/session.cpp",
+    "src/worker.cpp"
+  ],
+  "parameters": {
+    "session_open": "name:Ptr",
+    "session_touch": "session:Ptr arg:Ptr",
+    "session_set_tag": "session:Ptr tag:Ptr",
+    "session_rekey": "session:Ptr seed:Ptr seed_len:64",
+    "session_close": "session:Ptr",
+    "emit_session_audit": "session:Ptr status_code:32 out:Ptr out_cap:64",
+    "sample_pid_rss": "pid_arg:Ptr out:Ptr out_cap:64"
+  },
+  "outside": {
+    "__errno_location": "ptr ()",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "popen": "ptr (ptr, ptr)",
+    "fread": "i64 (ptr, i64, i64, ptr)",
+    "pclose": "i32 (ptr)"
+  }
+}

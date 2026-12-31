@@ -66,7 +66,7 @@ from appsec_review.jobs.engineering_contracts import (
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.library_reachability_view import published_refs as published_library_refs
 from appsec_review.jobs.lost_jobs import lost_jobs
-from appsec_review.jobs.review_scope_view import FILE_NAME as SCOPE_FILE, review_scope
+from appsec_review.jobs.review_scope_view import FILE_NAME as SCOPE_FILE, record_place_gaps, review_scope
 from appsec_review.jobs.source_only_view import published_summary_ref
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.review.models import IntegrityError
@@ -217,8 +217,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         if source_only is not None:
             document["bindings"].append(source_only)
         # Also for display only: what was not examined further, and the OWASP control results.
-        document["bindings"].append(_artifact(
-            unit, SCOPE_FILE, review_scope(unit.job.run_root), artifact=REVIEW_SCOPE))
+        scope = review_scope(unit.job.run_root, with_places=True)
+        document["bindings"].append(_artifact(unit, SCOPE_FILE, scope, artifact=REVIEW_SCOPE))
         document["bindings"] += published_library_refs(unit.job.run_root)
         poc = document["capabilities"]["poc_generation"]
         if "job_poc_generation" in upstream and "job_poc_generation" not in lost:
@@ -254,7 +254,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             omitted_counts={name: row["omitted_count"] for name, row in sorted(document["capabilities"].items())},
             enabled={name: row["enabled"] for name, row in sorted(document["capabilities"].items())},
             explicit_poc_admission="job_poc_generation" in upstream)
-        load_gaps: list[str] = []
+        load_gaps: list[str] = list(scope.get("place_gaps", ()))
+        record_place_gaps(unit, load_gaps)
         if verified.degraded_after_retry_fault or document.get("degraded_after_retry_fault") is True:
             deg_msg = (
                 "upstream_review_degraded_after_retry_fault: "

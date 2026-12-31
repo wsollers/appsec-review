@@ -3,7 +3,7 @@ title: "Finding-seeded CBMC bounded analysis"
 kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly"]
+jobs: ["job_cbmc_analysis", "job_esbmc_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Finding-seeded CBMC bounded analysis
@@ -17,6 +17,9 @@ evidence, before review indexing and package assembly. The job is off in the che
 harnesses. When an operator turns it on, it runs automatically on eligible C/C++ targets, within
 strict budgets. Enabling this job does not authorize an agent
 to launch a review, run live validation or execute a target binary.
+
+[`job_esbmc_analysis`](esbmc-bounded-analysis.md) is a second, separate checker for the C++11 and later
+code that CBMC refuses. It shares this job's seed selection, staging, publication and resume code.
 
 The useful question is: **can CBMC exhibit a violation of a selected safety property in the
 original accepted translation unit, starting from the function containing a scanner lead,

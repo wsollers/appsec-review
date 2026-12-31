@@ -517,9 +517,9 @@ final_publication_gate -> openvex_export, final_report_publication, detailed_fin
 
 The list leaves out an edge when a longer path already implies it: `codeql_analysis`, for example, also reads
 `language_build`. The edges come from the `Artifact` objects that each job consumes and from
-`schedule_after`, not from a list kept by hand. Five jobs are off as shipped and are not shown:
-`cbmc_analysis`, `cpg_analysis`, `svf_alias_analysis`, `results_repository_push` and `library_reachability`, which
-runs between `threat_model_generation` and `review_data_indexing` when it is on.
+`schedule_after`, not from a list kept by hand. These jobs are off as shipped and are not shown:
+`cbmc_analysis`, `esbmc_analysis`, `cpg_analysis`, `svf_alias_analysis`, `results_repository_push`, the ten jobs
+that decide findings with Lean models, and `library_reachability`, which runs between `threat_model_generation` and `review_data_indexing` when it is on.
 
 Disabled jobs are transparent: their edges disappear and dependents keep their remaining inputs.
 `wave1_review` contains every registered, enabled job except the standalone
@@ -836,10 +836,13 @@ limit and is bounded only by `max_concurrent`.
 | `APPSEC_REVIEW_SYSTEM`, `APPSEC_REVIEW_PRODUCT` | The declared system to review and the product name of its runs. |
 | `APPSEC_REVIEW_EXCLUSIONS_FILE` | Host limits and exclusions, a file under `data/`; see [job tuning](../../docs/operations/job-tuning.md#shared-timeouts). `start` and `reload` stop with exit code 3 when it is missing or lies elsewhere. |
 | `APPSEC_REVIEW_CBMC` | `true` adds `job_cbmc_analysis`. |
+| `APPSEC_REVIEW_ESBMC` | `true` adds `job_esbmc_analysis`. |
 | `APPSEC_REVIEW_*MEMORY`, `APPSEC_REVIEW_WSL_CACHE_LIMIT`, `APPSEC_REVIEW_CAPACITY` | Host limits; see [Native WSL review-host limits](#native-wsl-review-host-limits). |
 | `APPSEC_DAGSTER_WEB_PORT` | Port of the web page on this host (default 3000). |
 | `APPSEC_COPILOT_CONFIG_DIR` | Copilot sign-in directory of the code location. |
 | `APPSEC_MSVC_CONTEXTS_DIR` | Adds `compose.msvc.yaml`, which mounts the Docker context of the Windows engine; see [Windows scripts](../../scripts/README.md#preparing-a-windows-host). |
+| `APPSEC_REVIEW_LEAN_FLEET` | Folder with the Lean fleet client (`fleet.py` and `spool/`). Adds `compose.lean-fleet.yaml`, and all Lean checks then run on the fleet. Needed only for the opt-in jobs that model the target's code; see [Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs). |
+| `APPSEC_REVIEW_LEAN_CONTAINERS` | How many Lean containers this stack may have on the fleet at once (default 8). |
 | `APPSEC_XBOX_PUSH_TOKEN` | Token for the results push. Only the code location gets it. |
 
 `lifecycle.py start` records

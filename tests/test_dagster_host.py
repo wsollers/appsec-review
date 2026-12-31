@@ -227,6 +227,27 @@ def test_lifecycle_supplies_github_token_only_when_creating_containers(tmp_path,
     assert environment[host.IMAGE_VARIABLE] == (verified if supplied else host.UNVERIFIED_IMAGE)
 
 
+@pytest.mark.parametrize("where", ["shell", "recorded", "nowhere"])
+def test_lean_fleet_client_is_mounted_only_when_configured(tmp_path, monkeypatch, where):
+    import lifecycle
+
+    recorded, environ = tmp_path / ".env", {"PATH": "/usr/bin"}
+    recorded.write_text("APPSEC_REVIEW_LEAN_FLEET=/srv/fleet\n" if where == "recorded" else "", encoding="utf-8")
+    if where == "shell":
+        environ["APPSEC_REVIEW_LEAN_FLEET"] = "/srv/fleet"
+    monkeypatch.setattr(lifecycle, "environment_file", recorded)
+    seen = []
+
+    def runner(argv, **_kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    assert lifecycle.run_action("stop", "wsl", "dev", environ, runner=runner) == lifecycle.OK
+    overlay = str(lifecycle.deployment / "compose.lean-fleet.yaml")
+    assert (overlay in seen[0]) is (where != "nowhere")
+    assert Path(overlay).is_file()
+
+
 def test_projects_have_separate_names() -> None:
     assert project_name("windows") != project_name("wsl")
     assert project_name("wsl") != project_name("linux")

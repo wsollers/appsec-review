@@ -29,7 +29,7 @@ from appsec_review.jobs.job_inference_security_review import job as isr_job_mod
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     _select_club_origin_red_actors,
 )
-from appsec_review.jobs.job_review_intake.job import configured_models
+from appsec_review.jobs.job_review_intake.job import configured_models, required_models
 from appsec_review.retrieval import (
     MAX_POOLED_SHARDS_PER_THREAD,
     EntityKind,
@@ -175,8 +175,8 @@ def test_copilot_prod_neon_and_hybrid_tri_family_routing_and_operator_parity() -
         resolved = json.loads(cfg.resolved_json)
         models = configured_models(resolved)
         assert {m["provider"] for m in models} == {"copilot-sdk"}
-        assert {m["model"] for m in models} == {"gemini-4-neon", verifier_model, "gpt-6.3-astra",
-                                                "claude-haiku-5.5"}      # haiku: only the first check
+        assert {m["model"] for m in required_models(resolved)[0]} == {"gemini-4-neon", verifier_model, "gpt-6.3-astra",
+                                                                      "claude-haiku-5.5"}  # only the first check
 
         isr = cfg.job("job_inference_security_review").typed_settings
         assert isinstance(isr, InferenceSecurityReviewSettings)

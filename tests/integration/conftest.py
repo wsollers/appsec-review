@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 import json
 import os
 from pathlib import Path
@@ -11,9 +11,40 @@ from typing import Any, Mapping
 import pytest
 
 from appsec_review.runtime.artifacts import ATTEMPT_DIR_RE, resolve_artifact_inputs, unseal_tree
+from tests import time_budgets
 from tests.host_pins_support import write_host_pins
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _waiting_for_the_lean_container_is_not_charged() -> Iterator[None]:
+    """A machine runs few Lean containers at once on the fleet, so a test may have to wait for other sessions."""
+    from appsec_review.lean.extract import library
+
+    take_slot = library.take_slot
+
+    def waiting(*files: Any) -> None:
+        with time_budgets.not_charged():
+            take_slot(*files)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(library, "take_slot", waiting)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _lean_tests_need_the_fleet() -> Iterator[None]:
+    """Lean runs on the servers of the fleet only, so a test that starts Lean is skipped without one."""
+    from appsec_review.lean import fleet
+
+    def missing(*_: Any) -> None:
+        pytest.skip(f"{fleet.LEAN_FLEET_ENV} is not set, and Lean does not run on this machine")
+
+    with pytest.MonkeyPatch.context() as patch:
+        if not os.environ.get(fleet.LEAN_FLEET_ENV):
+            patch.setattr(fleet.FleetExecutor, "execute", missing)
+        yield
 
 
 class _CompatResolvedList(list):

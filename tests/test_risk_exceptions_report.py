@@ -18,6 +18,7 @@ import pytest
 
 from appsec_review.config.risk_exceptions import RiskExceptions, parse_risk_exceptions
 from appsec_review.indexing.store import ShardSet
+from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE
 from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate
 from appsec_review.jobs.job_final_report_publication.job import SCHEMA_ROOT, build_job
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
@@ -30,6 +31,7 @@ from appsec_review.reporting.executive_candidates import _short_id
 from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.risk_exceptions import ExceptionPolicy, build_record, gate_view, write_record
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.storage import file_sha256, shard_receipts
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.risk_exceptions_fixture import BLINT, BUILD_RULES, BUNDLED, publish_binaries
@@ -342,6 +344,17 @@ def test_listed_findings_leave_the_reports_and_an_unknown_id_is_only_noted(finis
     assert {name: row["status"] for name, row in result["pdf"].items()} == {
         name: "rendered" for name in ("final-report.pdf", *(f"executive-report-candidate-{item}.pdf" for item in "abc"))}
     assert result["not_regenerated"] == ["detailed finding report: the run published none"]
+
+
+def test_the_post_filter_says_that_it_shows_no_lean_decisions(finished, capsys) -> None:
+    attempt = finished.root / "jobs" / LEAN_CLAIM_INTAKE.job / "default" / "attempt_0001"
+    attempt.mkdir(parents=True)
+    (attempt.parent / "current").symlink_to(attempt.name)
+    (attempt / "status.json").write_text(json.dumps(
+        {"schema": INSTANCE_STATUS_SCHEMA, "terminal_status": "SUCCEEDED"}), encoding="utf-8")
+    finished.apply("lean", "--suppress-finding", CFG_ONLY["finding_package_id"])
+    result = json.loads(capsys.readouterr().out)
+    assert "Lean decisions: only the run's own reports show them" in result["not_regenerated"]
 
 
 def test_the_post_filter_refuses_a_used_or_run_directory_a_bad_date_and_an_empty_list(finished, capsys) -> None:

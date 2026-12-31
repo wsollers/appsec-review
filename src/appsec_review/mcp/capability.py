@@ -10,8 +10,10 @@ import re
 import time
 from typing import Any, Mapping
 
+from appsec_review import private_index
 from appsec_review.graph.contract import FAMILY_KINDS, GRAPH_INDEX, QUERY_CODE_GRAPH
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
+from appsec_review.retrieval.core import active_caller
 from appsec_review.retrieval.graph import request_error as graph_request_error
 from appsec_review.retrieval.model import canonical_json
 from appsec_review.debug_symbols.contract import INDEX_NAME as DEBUG_SYMBOL_INDEX, QUERY_TOOL as QUERY_DEBUG_SYMBOLS
@@ -179,6 +181,8 @@ class ScopedRetrievalMcpAdapter:
 
     def call(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         grant = self._grant()
+        private_index.log_request(self._adapter.core.run_root, name, arguments,
+                                  job_id=active_caller().get("job_id"), role=self._role)
         if name not in grant["tools"] or not isinstance(arguments, Mapping):
             raise ValueError("tool is outside review capability")
         args = dict(arguments)

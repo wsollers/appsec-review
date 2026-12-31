@@ -1,0 +1,439 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/statement-check-request.schema.json",
+  "title": "Everything the Checking Agent Is Given, without Outcomes",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (statement_check).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "subject",
+    "question",
+    "formal_context",
+    "reading",
+    "conditions",
+    "excerpts",
+    "omitted"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/statement-check-request/1"
+    },
+    "subject": {
+      "type": "string",
+      "enum": [
+        "lean_statement",
+        "assumption",
+        "assumption_kind",
+        "reported_input",
+        "outside_answer",
+        "failure_class",
+        "harness",
+        "harness_condition",
+        "input_limits",
+        "harness_limits",
+        "harness_setup"
+      ]
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S"
+    },
+    "finding": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/finding"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "formal_text": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200000,
+      "pattern": "\\S"
+    },
+    "formal_context": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "maxLength": 32768
+      }
+    },
+    "reading": {
+      "type": "array",
+      "maxItems": 32768,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 40000,
+        "pattern": "\\S"
+      }
+    },
+    "conditions": {
+      "type": "array",
+      "maxItems": 32768,
+      "items": {
+        "$ref": "#/$defs/condition"
+      }
+    },
+    "excerpts": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/excerpt"
+      }
+    },
+    "omitted": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "uniqueItems": true
+    },
+    "lists": {
+      "type": "array",
+      "description": "Which lists of source the question had and what of each was missing. Only for the record: the agent reads omitted. A request without it does not say what was missing.",
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/$defs/source_list"
+      }
+    },
+    "caller_question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S",
+      "description": "A second question, about what the direct callers hand on. Only for a condition about the direct callers."
+    }
+  },
+  "$defs": {
+    "location": {
+      "type": "object",
+      "description": "line_sha256: split the file's bytes at LF, strip ASCII whitespace from both ends of each located line, join with one LF and no final LF, then SHA-256.",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "start_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "end_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "start_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "function": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "line_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "flow_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "location": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/location"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "description": "The finding in its own words, without its source.",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "locations",
+        "data_flows"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "statement": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        },
+        "history_signal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "cwe": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^CWE-[1-9][0-9]{0,5}$"
+        },
+        "rule_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "rule_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "locations": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/location"
+          }
+        },
+        "data_flows": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "array",
+            "maxItems": 100000,
+            "items": {
+              "$ref": "#/$defs/flow_step"
+            }
+          }
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "description": "Something the statement relies on.",
+      "additionalProperties": false,
+      "required": [
+        "statement",
+        "about",
+        "source_refs"
+      ],
+      "properties": {
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "guarantor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "caller",
+            "component_owner",
+            "library",
+            "toolchain",
+            "operating_system",
+            "deployment",
+            "translator",
+            null
+          ]
+        },
+        "guarantor_detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "about": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "source_refs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "lean_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 8000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "excerpt": {
+      "type": "object",
+      "description": "Source lines as they are in the snapshot.",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "start_line",
+        "end_line",
+        "text"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "source_list": {
+      "type": "object",
+      "description": "One list of source that a question had. missing names the parts that were not shown, nearest first, and count is their number. settled: code worked the whole list out by following every pointer.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "settled",
+        "count",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "may_change",
+            "can_call",
+            "caller_without_source",
+            "is_called",
+            "calls_caller",
+            "other_writes",
+            "other_threads",
+            "other"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  }
+}

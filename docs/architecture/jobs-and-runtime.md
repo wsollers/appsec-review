@@ -3,7 +3,7 @@ title: "Jobs and runtime"
 kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Jobs and runtime
@@ -175,14 +175,14 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers **56** jobs, matching the 56 `[jobs.<job_id>]` tables in
+`runtime/registry.py` registers **68** jobs, matching the 68 `[jobs.<job_id>]` tables in
 `appsec-review.toml` and `ARTIFACTS_BY_JOB` in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
-job is named from that table's `name`. Fifty-three are `REVIEW_GRAPH` jobs, while
+job is named from that table's `name`. Sixty-six are `REVIEW_GRAPH` jobs, while
 `job_build_iteration` (`INTERNAL_TRANSACTION`) and `job_third_party_data_sync`
-(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns four
-review-graph jobs off: `job_cbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_analysis` and
-`job_results_repository_push`.
+(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns 16
+review-graph jobs off: `job_cbmc_analysis`, `job_esbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_analysis`,
+`job_library_reachability`, `job_results_repository_push` and the ten jobs that decide findings with Lean models.
 
 | Job | Purpose | Operations |
 | --- | --- | --- |
@@ -209,6 +209,7 @@ review-graph jobs off: `job_cbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_a
 | `job_cpp_compiled_analysis` | C/C++ compiled analysis publishing zero-copy `CPP_CASE_MATERIAL` (`kind="dir"`) | [cpp-compiled-analysis](../operations/cpp-compiled-analysis.md) |
 | `job_clang_static_analysis` | Clang-Tidy and Clang Static Analyzer over accepted compile scopes | [clang-static-analysis](../operations/clang-static-analysis.md) |
 | `job_cbmc_analysis` | Bounded function-entry analysis of exact accepted C/C++ scanner seeds, off in the checked-in recipe; conditional judgments, not security verdicts | [CBMC bounded analysis](../operations/job_cbmc_analysis.md) |
+| `job_esbmc_analysis` | Opt-in bounded function-entry analysis of exact accepted C and modern C++ scanner seeds; conditional judgments, not security verdicts; a host without the image records a gap | [ESBMC bounded analysis](../operations/job_esbmc_analysis.md) |
 | `job_svf_alias_analysis` | Opt-in SVF points-to cross-check producer over linked `-O0` bitcode | [svf-alias-analysis](../operations/svf-alias-analysis.md) |
 | `job_sanitizer_build` | ASan/UBSan rebuild of accepted native units in a separate zero-copy `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`) clump; proves instrumentation from the ELF, never executes them | [sanitizer-build](../operations/sanitizer-build.md) |
 | `job_cpp_symbol_index` | clangd symbol index | [cpp-index-jobs](../operations/cpp-index-jobs.md) |
@@ -234,6 +235,16 @@ review-graph jobs off: `job_cbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_a
 | `job_source_only_judgment` | One blind verdict per finding (real, not real, can't tell) from its text and the target source alone; recorded for the report and the metrics, read by no other agent and by no decision | [job_source_only_judgment](../operations/job_source_only_judgment.md) |
 | `job_lean_formalization` | Finds Lean 4 projects in the target, builds them in a network-isolated container and records theorem coverage; not applicable when there are none | [job_lean_formalization](../operations/job_lean_formalization.md) |
 | `job_lean_finding_verification` | Tries to state each selected finding as a Lean 4 proof obligation, checks the proof in a container and records the outcome and any counterexample as evidence | [job_lean_finding_verification](../operations/job_lean_finding_verification.md) |
+| `job_lean_claim_intake` | Opt-in collection of findings into one claim set; decides nothing | [job_lean_claim_intake](../operations/job_lean_claim_intake.md) |
+| `job_lean_model_generation` | Opt-in Lean models of the compiled C and C++ functions that a component contract names | [job_lean_model_generation](../operations/job_lean_model_generation.md) |
+| `job_lean_proposition_freeze` | Opt-in Lean statement for each claim, fixed before any proof search | [job_lean_proposition_freeze](../operations/job_lean_proposition_freeze.md) |
+| `job_lean_statement_check` | Opt-in independent check that each statement says what its finding claims | [job_lean_statement_check](../operations/job_lean_statement_check.md) |
+| `job_lean_correspondence` | Opt-in comparison of each Lean model with its native code | [job_lean_correspondence](../operations/job_lean_correspondence.md) |
+| `job_lean_fact_proof` | Opt-in proofs of facts about objects that some claims need | [job_lean_fact_proof](../operations/job_lean_fact_proof.md) |
+| `job_lean_determination` | Opt-in result for each claim: refuted, confirmed or undecided, with its reason and cost | [job_lean_determination](../operations/job_lean_determination.md) |
+| `job_lean_round_record` | Opt-in record of a finished round, from which a later run continues | [job_lean_round_record](../operations/job_lean_round_record.md) |
+| `job_lean_coverage_indexing` | Opt-in index of what Lean covers, for the user and the report jobs only | [job_lean_coverage_indexing](../operations/job_lean_coverage_indexing.md) |
+| `job_lean_history` | Opt-in comparison of external assumptions and Lean declarations with an earlier submission; replays no proof | [job_lean_history](../operations/job_lean_history.md) |
 | `job_final_publication_gate` | Deterministic, model-free gate: verifies completed review and engineering artifacts and classifies every finding package as publishable, verification backlog or withheld, with named limitations | [final-report](../operations/final-report.md) |
 | `job_poc_generation` | Default enabled for new configurations; reads completed review directly, writes immutable protected compile-only test/control functions and `/2` outcome/provenance before the gate | [poc-generation](../operations/poc-generation.md) |
 | `job_remediation_planning` | Inert exact patches for the confirmed and supported findings in the [filtered issue stream](filtered-issue-stream.md), separate regression specifications and accounted manual/insufficient/capped outcomes | [remediation](../operations/remediation.md) |

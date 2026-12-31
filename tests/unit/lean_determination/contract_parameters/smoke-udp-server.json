@@ -1,0 +1,40 @@
+{
+  "sources": [
+    "gameserver/src/udp_server.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::CameraRig::CameraRig": "this_:Ptr",
+    "(anonymous namespace)::CameraRig::~CameraRig": "this_:Ptr",
+    "(anonymous namespace)::SessionState::SessionState": "this_:Ptr",
+    "(anonymous namespace)::SessionState::~SessionState": "this_:Ptr",
+    "(anonymous namespace)::StudioUdpServer::StudioUdpServer": "this_:Ptr storage_host:Ptr storage_port:Ptr",
+    "(anonymous namespace)::StudioUdpServer::~StudioUdpServer": "this_:Ptr",
+    "(anonymous namespace)::StudioUdpServer::handle_datagram": "agg_result:Ptr this_:Ptr data:Ptr len:64 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::ensure_session": "this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_client_join": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_ticket_join": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr op_name:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_state_tick": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_camera_sync": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_diag_console": "agg_result:Ptr this_:Ptr req:Ptr"
+  },
+  "outside": {
+    "_ZNSt6chrono3_V212system_clock3nowEv": "i64 ()",
+    "__errno_location": "ptr ()",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "__isoc99_sscanf": "i32 (ptr, ptr, ptr)",
+    "close": "i32 (i32)",
+    "connect": "i32 (i32, ptr, i32)",
+    "fcntl": "i32 (i32, i32, i32)",
+    "freeaddrinfo": "void (ptr)",
+    "getaddrinfo": "i32 (ptr, ptr, ptr, ptr)",
+    "getenv": "ptr (ptr)",
+    "getsockopt": "i32 (i32, i32, i32, ptr, ptr)",
+    "poll": "i32 (ptr, i64, i32)",
+    "recv": "i64 (i32, ptr, i64, i32)",
+    "send": "i64 (i32, ptr, i64, i32)",
+    "socket": "i32 (i32, i32, i32)",
+    "strtod": "double (ptr, ptr)"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "sources": [
+    "gameserver/src/motion.hpp"
+  ],
+  "parameters": {
+    "studio_udp::LeadEstimator::set_window": "this_:Ptr window_ms:64",
+    "studio_udp::LeadEstimator::set_unit_scale": "this_:Ptr units_per_cm:32",
+    "studio_udp::LeadEstimator::set_speed": "this_:Ptr speed_cms:64",
+    "studio_udp::LeadEstimator::LeadEstimator": "this_:Ptr",
+    "studio_udp::LinkStats::report": "this_:Ptr rtt_us:64 lost:64",
+    "studio_udp::LinkStats::LinkStats": "this_:Ptr",
+    "studio_udp::RttFilter::fold": "this_:Ptr rtt_us:32",
+    "studio_udp::RttFilter::RttFilter": "this_:Ptr",
+    "studio_udp::LeadEstimator::lead_units": "this_:Ptr",
+    "studio_udp::LeadEstimator::aim_at": "this_:Ptr position_units:64",
+    "studio_udp::LeadEstimator::speed_cms": "this_:Ptr",
+    "studio_udp::LeadEstimator::window_ms": "this_:Ptr",
+    "studio_udp::LinkStats::retry_after_us": "this_:Ptr",
+    "studio_udp::LinkStats::rtt": "this_:Ptr",
+    "studio_udp::LinkStats::lost": "this_:Ptr",
+    "studio_udp::LinkStats::reports": "this_:Ptr",
+    "studio_udp::RttFilter::smoothed_us": "this_:Ptr",
+    "studio_udp::RttFilter::deviation_us": "this_:Ptr"
+  },
+  "outside": {}
+}

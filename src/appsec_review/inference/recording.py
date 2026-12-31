@@ -70,7 +70,7 @@ from .errors import (
     shows_machine_fault,
 )
 from .cyber_filter import _ACTIVE_DISPATCH, is_json_embedded_cyber_refusal, render_wire_prompts
-from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
+from .request import FixedTextRequest, Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .usage import Usage, token_count
 
 MODE_ENVIRONMENT = "APPSEC_REVIEW_MODEL_RECORDING"
@@ -420,7 +420,7 @@ def _encoded(value: Any, *, ordered: bool = False) -> bytes:
 
 def _identified(request: ModelRequest | ReviewModelRequest, literals: tuple[tuple[str, str], ...],
                 cell: str | None = None) -> tuple[str, dict[str, Any]]:
-    if type(request) not in (ModelRequest, ReviewModelRequest):
+    if type(request) not in (ModelRequest, FixedTextRequest, ReviewModelRequest):
         raise ExecutionContractError("unsupported model recording request")
     content = asdict(request)
     if cell is not None and isinstance(request, ReviewModelRequest):

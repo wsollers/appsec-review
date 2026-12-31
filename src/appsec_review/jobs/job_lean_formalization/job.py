@@ -36,7 +36,7 @@ from appsec_review.lean.fault_barrier import (
     wrap_non_halting_job,
     wrap_non_halting_unit,
 )
-from appsec_review.lean.runner import LeanContainerRunner
+from appsec_review.lean.runner import LeanContainerRunner, fleet_or_local
 from appsec_review.runtime.artifacts import iter_instance_gaps
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import Job, JobContext
@@ -329,6 +329,7 @@ def build_job(
             lean_num_threads=settings.lean_num_threads,
             lean_memory_mb=settings.lean_memory_mb,
             lean_max_heartbeats=settings.lean_max_heartbeats,
+            executor_factory=fleet_or_local,
         )
 
     def _discover_handler(unit: UnitContext) -> Mapping[str, Any]:

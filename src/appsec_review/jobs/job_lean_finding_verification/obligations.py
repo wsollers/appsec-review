@@ -32,13 +32,13 @@ from appsec_review.inference.refusal_fallback import RefusalFallback, refusal_fa
 from appsec_review.inference.request import plan_prompt
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.interchange import ProducerStatus
-from appsec_review.jobs.accepted_review import open_source_context_core
 from appsec_review.jobs.artifacts import (
     LEAN_BUILD_CACHE,
     LEAN_FORMALIZATION_COVERAGE,
     LEAN_VERIFICATION_CELLS,
     REVIEW_INDEX_MANIFEST,
 )
+from appsec_review.jobs.source_context import open_source_context_core
 from appsec_review.lean import (
     LEAN_OBLIGATION_PROPOSAL_SCHEMA,
     LeanFindingVerificationSettings,

@@ -62,6 +62,7 @@ The command prints what it could not make again, under `not_regenerated`:
   written, and the message gives the reason.
 - **Binary control-flow pictures** in the detailed report are left out, because drawing them writes into the
   run.
+- **Lean decisions** are only in the run's own reports.
 - **A detailed report** is made only when the run published one.
 
 The separate dossier files are not copied. They stay in the run, and they still include suppressed findings.
