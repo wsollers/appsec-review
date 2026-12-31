@@ -256,6 +256,13 @@ def _ship_block_reader(run_root: Path, folder: Path, findings: Sequence[Mapping[
     return lambda claim_id: _read(run_root, packages[claim_id])["ship_block"] if claim_id in packages else None
 
 
+def _rating_before_reader(records: Path | None) -> Callable[[str], dict[str, str] | None]:
+    """Give the rating that a claim had before vetting, from the issue gate's records."""
+    ratings = {} if records is None else {record.issue_id: {"range": record.rating.text, "basis": record.rating.basis}
+                                          for record in read_records(records) if record.rating.rated}
+    return ratings.get
+
+
 def _write(unit: UnitContext, name: str, document: Any, *, artifact: Artifact | None = None) -> dict[str, Any]:
     path = (unit.job.output_dir(artifact) if artifact is not None else unit.unit_root) / name
     if isinstance(document, Mapping):
@@ -2036,7 +2043,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 adjudications=adjudications,
                 titles={claim_id: view.claim.statement for claim_id, view in projection.claims.items()},
                 club=club_rows,
-                chains=verified_chain_manifest["items"], ship_block_of=ship_block_of), artifact=SCORES_AND_FINDINGS)
+                chains=verified_chain_manifest["items"], ship_block_of=ship_block_of,
+                rating_before_of=_rating_before_reader(
+                    unit.job.output_dir(ISSUE_GATE) / RECORDS_FILE if issue_gate is not None else None)),
+                artifact=SCORES_AND_FINDINGS)
             handoff["verifier_results"] = {"path": results_ref["path"], "sha256": results_ref["sha256"]}
             schemas.validate("handoff", handoff)
         artifact = _write(unit, "inference-review-handoff.json", handoff, artifact=SCORES_AND_FINDINGS)

@@ -330,7 +330,9 @@ above the rest of the backlog as findings that need a human decision before ship
 verifiers, automatic check incomplete", directly after the confirmed findings: title, severity, place, what each verifier
 said and what the machine check lacked. They are likely real and a person should look at them first, but they are in no count
 of confirmed issues, no tracker and no OpenVEX statement. Only standing claims that every verifier confirmed are in the list, no
-duplicates and nothing out of scope. An accepted risk is left out as everywhere, and a claim that a Lean proof set apart
+duplicates and nothing out of scope. A claim that the review and the club both have is in `verifier-results.json` once: the
+review's result counts, and the club's only when the review neither decided the claim nor got an answer from a verifier. The
+reports hide secrets in titles and in what the verifiers wrote; the JSON file has their words unchanged. An accepted risk is left out as everywhere, and a claim that a Lean proof set apart
 stays in the Lean section. For a run from before the list, the final and executive reports show what its finding
 packages have and the model comparison only the count. The missing machine check alone
 starts no further round of questions; another open point still does.

@@ -95,3 +95,56 @@ def test_a_claim_moved_by_a_lean_proof_or_accepted_as_a_risk_is_not_listed():
     assert [row["claim_id"] for row in listed_claims(report)] == ["claim-b"]
     assert dict(view.summary_lines(accepted))["Confirmed by all verifiers, machine check missing"] == "1"
     assert left_out_note(report, listed_claims(report)) is None
+
+
+def _none_answered():
+    return [{**_answer(slot, result="missing"), "reason": "no answer"} for slot in SLOTS[:2]]
+
+
+@pytest.mark.parametrize(("review", "listed", "open_claim"), [
+    (_claim("a", *BOTH, outcome="confirmed", state="confirmed"), None, None),
+    (_claim("a", *BOTH, outcome="refuted", state="contradicted"), None, None),
+    (_claim("a", *BOTH, outcome="confirmed_then_ruled_out", state="contradicted"), None, None),
+    (_claim("a", *BOTH, state="duplicate"), None, None),
+    (_claim("a", *BOTH), "review", None),
+    (_claim("a", BOTH[0], _answer(SLOTS[1], "reject"), outcome="verifiers_disagree"), None, "review"),
+    (_claim("a", *_none_answered(), outcome="no_verifier_answered", state="insufficient_evidence"),
+     "independent_club", None),
+], ids=["confirmed", "refuted", "ruled-out", "duplicate", "unchecked", "disagree", "no-answer"])
+def test_a_claim_of_the_review_and_the_club_counts_once(review, listed, open_claim):
+    document = _document(review, club=[_claim("a", *BOTH)])
+    assert [row["source"] for row in document[view.UNCHECKED_LIST]] == ([listed] if listed else [])
+    assert [row["source"] for row in document["claims"]] == ([open_claim] if open_claim else [])
+    assert sum(sum(part.values()) for part in document["counts"].values()) == 1
+
+
+def test_the_reviews_result_also_counts_in_the_list_of_claims_that_not_all_confirmed():
+    disagree = _claim("a", BOTH[0], _answer(SLOTS[1], "reject"), outcome="verifiers_disagree")
+    confirmed = _claim("a", *BOTH, outcome="confirmed", state="confirmed")
+    assert _document(confirmed, club=[disagree])["claims"] == []
+    assert [row["source"] for row in _document(disagree, club=[disagree])["claims"]] == ["review"]
+    unanswered = _claim("a", *_none_answered(), outcome="no_verifier_answered", state="insufficient_evidence")
+    assert [row["source"] for row in _document(unanswered, club=[unanswered])["claims"]] == ["review"]
+
+
+def test_no_secret_of_a_title_or_a_verifiers_text_is_shown():
+    secret = "Zq8vTn4LmX2pRw7K"
+    said = {**BOTH[0], "rationale": f'The token index is 5 and password = "{secret}" is in the file.'}
+    unchecked = {**_claim("a", said, BOTH[1]), "statement": f'password = "{secret}" is written to the log'}
+    disagree = {**_claim("b", said, _answer(SLOTS[1], "reject"), outcome="verifiers_disagree"),
+                "statement": unchecked["statement"]}
+    document = _document(unchecked, disagree)
+    assert secret in str(document)
+    shown = str([view.unchecked_rows(document), listed_claims(_report(document)), view.table_rows(document)])
+    assert secret not in shown and shown.count("The token index is 5") == 3 and "is written to the log" in shown
+
+
+def test_the_severity_before_vetting_is_shown_only_without_a_later_one():
+    claims = _claim("a", *BOTH), _claim("b", *BOTH)
+    ratings = {"claim-a": {"range": "medium to high", "basis": "model"}, "claim-b": {"range": "low", "basis": "model"}}
+    document = view.build(run_id="r", ledger_head_sha256="0" * 64, slots=SLOTS[:2], adjudications=claims, titles={},
+                          ship_block_of={"claim-b": {"inputs": {"technical_severity": {"rating": "high"}}}}.get,
+                          rating_before_of=ratings.get)
+    facts = {row["claim_id"]: dict(row["facts"]) for row in listed_claims(_report(document))}
+    assert facts["claim-a"]["Severity before vetting"] == "medium to high, rated by a model; not a final rating"
+    assert "Severity before vetting" not in facts["claim-b"]

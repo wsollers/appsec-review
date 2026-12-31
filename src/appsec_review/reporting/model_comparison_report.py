@@ -19,7 +19,6 @@ from appsec_review.jobs.verifier_results_view import (
     UNCHECKED_NOTE,
     UNCHECKED_TITLE,
     published,
-    unchecked_facts,
     unchecked_rows,
 )
 from appsec_review.observability.findings import contracts, history, stability
@@ -48,6 +47,7 @@ from appsec_review.reporting.smoke_effectiveness import (
 )
 from appsec_review.reporting.text import clean
 from appsec_review.reporting.tokens import BoxKind, Limits
+from appsec_review.reporting.unchecked_claims import claim_facts
 from appsec_review.review.independent_club import (
     COHORT_ACCOUNTING_SCHEMA as INDEPENDENT_CLUB_ACCOUNTING_SCHEMA,
     HANDOFF_SCHEMA as INDEPENDENT_CLUB_HANDOFF_SCHEMA,
@@ -2140,7 +2140,7 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
             lines.append(f"- `{run_id}`: {len(claims)} claim(s)")
             for index, claim in enumerate(claims, 1):
                 lines.append(f"  {index}. {_markdown_text(claim['title'] or claim['claim_id'])}")
-                lines += [f"     - {label}: {_markdown_text(text)}" for label, text in unchecked_facts(claim)]
+                lines += [f"     - {label}: {_markdown_text(text)}" for label, text in claim_facts(claim)]
 
     lines.extend(
         [
@@ -2485,7 +2485,7 @@ def build_model_comparison_document(
               for run_id, claims in unchecked)))]
         for run_id, claims in unchecked:
             blocks += [Box(BoxKind.CLAIM, clean(claim["title"] or claim["claim_id"]), items=(
-                Fields(tuple(Field(label, clean(text)) for label, text in (("Run", run_id), *unchecked_facts(claim)))),))
+                Fields(tuple(Field(label, clean(text)) for label, text in (("Run", run_id), *claim_facts(claim)))),))
                 for claim in (() if isinstance(claims, str) else claims)]
 
     blocks.extend(

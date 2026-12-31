@@ -69,7 +69,7 @@ For each run in `<history-dir>/<target-id>/`, `extract_run_model_telemetry` read
    `data/logs/cyber-filter-rejections/*.meta.json`).
 5. `verifier-results.json` of the review, in a run with several verifiers -- how many claims they confirmed, disagreed on
    or confirmed without a machine check that could judge them. The last group is also listed claim by claim after the
-   table, under "Confirmed by all verifiers, automatic check incomplete", without accepted risks. As long as the final report has not
+   table, under "Confirmed by all verifiers, automatic check incomplete", with its severity or the rating before vetting, without accepted risks. As long as the final report has not
    decided which findings are accepted risks, only the count is shown.
 
 Completed runs persist a compact `appsec-review/run-model-telemetry/1` summary at

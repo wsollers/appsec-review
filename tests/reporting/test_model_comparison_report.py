@@ -845,7 +845,8 @@ def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_ar
     results["counts"]["review"]["confirmed_without_machine_check"] = 2
     results["confirmed_unchecked"] = [
         {"source": "review", "claim_id": f"claim-{name}", "title": f"Index of the {name}", "places": ["src/a.c:7-7"],
-         "severity": {"rating": "high", "floor": None, "ceiling": None}, "reason": "machine check missing: not settled",
+         "severity": {"rating": None, "floor": None, "ceiling": None,
+                      "before_vetting": {"range": "high", "basis": "model"}}, "reason": "machine check missing: not settled",
          "verifiers": [{"configured": {"provider": "p", "model": model}, **said} for model in ("model-b", "model-a")]}
         for name in ("accepted", "shown")]
     _write_json(results_path, results)
@@ -864,4 +865,6 @@ def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_ar
     assert "### Confirmed by all verifiers, automatic check incomplete" in markdown
     assert "1. Index of the shown" in markdown and "The index is \\| not limited." in markdown
     assert "Index of the accepted" not in markdown
+    before = "high, rated by a model; not a final rating"
+    assert f"Severity before vetting: {before}" in markdown and before in render_html(document)
     assert "Index of the shown" in render_html(document) and "Index of the shown" in render_latex(document)
