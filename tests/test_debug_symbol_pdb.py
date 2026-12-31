@@ -315,6 +315,25 @@ def test_a_malformed_large_export_is_refused_as_a_whole(tmp_path, monkeypatch, c
         parse_pdb(b"".join(lines), pe(IMAGE.read_bytes(), 1000), settings(tmp_path, "native_pdb"))
 
 
+@pytest.mark.parametrize("batch", [50, 100_000])
+def test_a_repeated_line_record_refuses_the_export_whatever_its_size(tmp_path, monkeypatch, batch):
+    path = tmp_path / "large.pdb"
+    path.write_bytes(_pdb(modules=[(f"unit{number}.obj", _functions("f", 30)) for number in range(3)]))
+    export = export_pdb(tmp_path, path)
+    monkeypatch.setattr(_reader_pdb, "_BATCH_RECORDS", batch)
+    parsed = parse_pdb(export, pe(IMAGE.read_bytes(), 1000), settings(tmp_path, "native_pdb"))
+    assert isinstance(parsed, BatchedExtraction if batch == 50 else Extraction), "the same rows in another module are fine"
+    lines = export.splitlines(keepends=True)
+    record = next(line for line in lines if line.startswith(b'["l"'))
+    # Not next to each other, and counted by the closing line, which is checked on its own.
+    last = max(place for place, line in enumerate(lines) if line.startswith(b'["l",0,'))
+    trailer = json.loads(lines[-1])
+    trailer["emitted"]["source_lines"] += len(json.loads(record)[-1])
+    damaged = [*lines[:last + 1], record, *lines[last + 1:-1], json.dumps(trailer).encode()]
+    with pytest.raises(ReaderFailure, match="duplicate_record_keys"):
+        parse_pdb(b"".join(damaged), pe(IMAGE.read_bytes(), 1000), settings(tmp_path, "native_pdb"))
+
+
 def test_a_retained_export_that_changes_between_the_two_reads_stops_the_job(tmp_path, monkeypatch):
     path, dump = tmp_path / "large.pdb", tmp_path / "dump"
     path.write_bytes(_pdb(modules=[(f"unit{number}.obj", _functions("f", 30)) for number in range(3)]))

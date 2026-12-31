@@ -29,6 +29,7 @@ from appsec_review.debug_symbols.contract import (
     SymbolIntegrityError, record_fingerprint, selected_path,
 )
 from appsec_review.debug_symbols.filtering import (
+    DuplicateRecordKeys,
     artifact_basename,
     extraction_symbol_fingerprint,
     filter_extraction_records,
@@ -2079,6 +2080,10 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                     raise
                 except LookupLimitError as exc:
                     gaps.append(exc.gap)
+                except DuplicateRecordKeys:
+                    # A key is a position in the debug file, so a repeated one means the export or the
+                    # reader is wrong. None of this extraction's records is trusted then.
+                    gaps.append("duplicate_record_keys")
                 except Exception as exc:
                     gaps.append(f"reader_failed: {type(exc).__name__}")
             # A linker can write a stripped copy that keeps the full PDB's GUID and age. The one full
