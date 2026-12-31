@@ -7,8 +7,9 @@ head instead. What it can't read either is returned with its lines, so that it i
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 CONTAINER, TYPE, FUNCTION = "container", "type", "function"
@@ -32,7 +33,9 @@ _OPEN_INITIALISERS = re.compile(r"\)\s*(?:(?:const|try|noexcept(?:\s*\([^()]*\))
 _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(ifdef|ifndef|if|elif|else|endif)\b(.*)")
 _BRACE = re.compile(r"[{}]")
 _BOUNDARY = re.compile(r"[;{}]")
-_MEMBER = re.compile(r"[\w>]\s*\Z")
+# Every nested type is read with all that it holds. Blocks deeper than this are unread, so that no file costs more
+# than this many readings of its text.
+_MOST_NESTED = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +62,10 @@ class _Tokens:
     starts: list[int]
     # Index behind the group that opens at an index: parentheses, brackets, braces and template arguments.
     behind: dict[int, int]
+    # The other way round, for template arguments only.
+    opened: dict[int, int] = field(default_factory=dict)
+    # From here on something stands that can't follow a parameter list (``_ends_head``).
+    no_end: set[int] = field(default_factory=set)
 
 
 def _tokens(head: str) -> _Tokens:
@@ -73,32 +80,33 @@ def _tokens(head: str) -> _Tokens:
                 if closing == value:
                     behind[opened] = number + 1
                     break
-    result = _Tokens(values, [item.start() for item in found], behind)
+    angles = _angles(values, behind)
+    return _Tokens(values, [item.start() for item in found], {**behind, **angles},
+                   {end: start for start, end in angles.items()})
+
+
+def _angles(values: list[str], behind: Mapping[int, int]) -> dict[int, int]:
+    """The template arguments: index of each ``<`` behind a name to the index behind its ``>``."""
+    found: dict[int, int] = {}
+    levels: list[list[int]] = [[]]  # The open ``<`` of every group around the token.
+    closers: list[int] = []
     for number, value in enumerate(values):
-        if value == "<" and number and _WORD.match(values[number - 1]) and values[number - 1] != "operator":
-            if (end := _angle(result, number)) is not None:
-                behind[number] = end
-    return result
-
-
-def _angle(tokens: _Tokens, number: int) -> int | None:
-    depth = 0
-    while number < len(tokens.words):
-        value = tokens.words[number]
         if value == "<":
-            depth += 1
-        elif value == ">":
-            depth -= 1
-            if depth == 0:
-                return number + 1
-        elif value in _CLOSES:
-            if (number := tokens.behind.get(number, -1)) < 0:
-                return None
-            continue
-        elif value in {";", ")", "]", "}"}:
-            return None
-        number += 1
-    return None
+            levels[-1].append(number)
+        elif value == ">" and levels[-1]:
+            opened = levels[-1].pop()
+            if opened and _WORD.match(values[opened - 1]) and values[opened - 1] != "operator":
+                found[opened] = number + 1
+        elif value in _CLOSES and number in behind:
+            levels.append([])
+            closers.append(behind[number] - 1)
+        elif value in _CLOSES or value in {";", ")", "]", "}"}:
+            if closers and closers[-1] == number:
+                closers.pop()
+                levels.pop()
+            else:
+                levels[-1].clear()
+    return found
 
 
 def _top(tokens: _Tokens, start: int, end: int | None = None) -> Iterator[int]:
@@ -259,18 +267,18 @@ def _function(tokens: _Tokens, lead: int, at: int) -> tuple[str, int] | None:
 
 def _back_over_arguments(tokens: _Tokens, at: int, lead: int) -> int:
     if at >= lead and tokens.words[at] == ">":
-        return next((opened - 1 for opened, end in tokens.behind.items()
-                     if end == at + 1 and tokens.words[opened] == "<"), lead - 1)
+        return tokens.opened.get(at + 1, lead) - 1
     return at
 
 
 def _ends_head(tokens: _Tokens, at: int) -> bool:
     """Whether only what can follow a parameter list stands from ``at`` to the end."""
-    values = tokens.words
+    values, seen = tokens.words, []
     if at > len(values):
         return False
-    while at < len(values):
+    while at < len(values) and at not in tokens.no_end:
         value = values[at]
+        seen.append(at)
         if value in _AFTER_PARAMETERS:
             at += 1
         elif value == "[" and at in tokens.behind:
@@ -283,12 +291,15 @@ def _ends_head(tokens: _Tokens, at: int) -> bool:
             at += 1
             while at < len(values) and values[at] != ":":
                 if not (_WORD.match(values[at]) or values[at] in {"::", "*", "&", "&&", "<", "(", "["}):
+                    tokens.no_end.update(seen)
                     return False
                 at = tokens.behind.get(at, at + 1)
-        elif value == ":":
-            return values[-1] in {")", "}", "..."}
+        elif value == ":" and values[-1] in {")", "}", "..."}:
+            return True
         else:
-            return False
+            break
+    if at != len(values):
+        tokens.no_end.update(seen)
     return at == len(values)
 
 
@@ -316,13 +327,20 @@ def one_branch(text: str, blanked: str) -> str:
     groups: list[list[tuple[int, str]]] = []
     blanks = []
 
+    braces = [match.start() for match in _BRACE.finditer(blanked)]
+    depths = [0]
+    for place in braces:
+        depths.append(depths[-1] + (1 if blanked[place] == "{" else -1))
+    # For each depth, where the text first comes out below it.
+    below, waiting = [len(depths)] * len(depths), []
+    for place, depth in enumerate(depths):
+        while waiting and depths[waiting[-1]] > depth:
+            below[waiting.pop()] = place
+        waiting.append(place)
+
     def balanced(first: int, last: int) -> bool:
-        depth = 0
-        for match in _BRACE.finditer(blanked, starts[first], starts[last]):
-            depth += 1 if match.group() == "{" else -1
-            if depth < 0:
-                return False
-        return depth == 0
+        begin, end = bisect_left(braces, starts[first]), bisect_left(braces, starts[last])
+        return depths[begin] == depths[end] and below[begin] > end
 
     for number, row in enumerate(rows):
         match = _DIRECTIVE.match(row) if "#" in row else None
@@ -341,10 +359,11 @@ def one_branch(text: str, blanked: str) -> str:
             groups[-1].append((number, ""))
     if not blanks:
         return blanked
-    lines = blanked.split("\n")
-    for first, last in blanks:
-        for number in range(first, last):
+    lines, done = blanked.split("\n"), 0
+    for first, last in sorted(blanks):
+        for number in range(max(first, done), last):
             lines[number] = " " * len(lines[number])
+        done = max(done, last)
     return "\n".join(lines)
 
 
@@ -352,7 +371,7 @@ def read_blocks(text: str, blanked: str, known: Mapping[int, str]) -> tuple[list
     """The definitions that ``known`` (offset behind a definition -> its kind) does not have, and the unread blocks.
 
     An unread block is given by the offsets of its head and its end. A block without a statement, such as a list of
-    values, holds no code and is not one of them.
+    values, holds no code and is not one of them. The work grows with the length of the text, whatever stands in it.
     """
     partners, balanced = _partners(blanked)
     if not balanced:
@@ -362,40 +381,51 @@ def read_blocks(text: str, blanked: str, known: Mapping[int, str]) -> tuple[list
             partners = _closed(blanked)
     found: list[Block] = []
     unread: list[tuple[int, int]] = []
-    regions = [(0, len(blanked), "")]
+    regions = [(0, len(blanked), "", 0)]
     while regions:
-        begin, end, owner = regions.pop()
+        begin, end, owner, depth = regions.pop()
         head_start = at = begin
+        members = False
         while (match := _BOUNDARY.search(blanked, at, end)) is not None:
             at = match.start()
             if match.group() != "{":
                 at = head_start = at + 1
+                members = False
                 continue
             close = partners.get(at, end)
             stop = min(close + 1, end)
-            head = blanked[head_start:at]
-            if (known.get(stop) != FUNCTION and close < end and _MEMBER.search(head)
-                    and _OPEN_INITIALISERS.search(head)):
-                at = stop  # ``Name() : member{1} {``: the body is still to come.
-                continue
             kind = known.get(stop)
+            if kind != FUNCTION and close < end and _after_name(blanked, head_start, at):
+                members = members or _OPEN_INITIALISERS.search(blanked, head_start, at) is not None
+                if members:
+                    at = stop  # ``Name() : member{1} {``: the body is still to come.
+                    continue
+            head = blanked[head_start:at]
             read = read_head(head) if kind != FUNCTION else None
             if kind == TYPE and (read is None or read.kind != TYPE):
                 read = Head(TYPE, "<anonymous>")
             if kind == FUNCTION:
                 pass
-            elif read is not None and read.kind in {CONTAINER, TYPE}:
+            elif read is not None and read.kind in {CONTAINER, TYPE} and depth < _MOST_NESTED:
                 named = read.kind == TYPE and read.name != "<anonymous>"
                 if read.kind == TYPE and kind is None and close < end:
                     found.append(Block(TYPE, read.name, read.name, head_start + read.start, stop))
-                regions.append((at + 1, min(close, end), f"{owner}{read.name}::" if named else owner))
+                regions.append((at + 1, min(close, end), f"{owner}{read.name}::" if named else owner,
+                                depth + 1))
             elif read is not None and read.kind == FUNCTION and close < end:
                 name = read.name if "::" in read.name else owner + read.name
                 found.append(Block(FUNCTION, name, read.name, head_start + read.start, stop))
             elif ";" in blanked[at:stop]:
                 unread.append((head_start + len(head) - len(head.lstrip()), stop))
             at = head_start = stop
+            members = False
     return found, sorted(unread)
+
+
+def _after_name(blanked: str, start: int, at: int) -> bool:
+    while at > start and blanked[at - 1].isspace():
+        at -= 1
+    return at > start and (blanked[at - 1] in "_>" or blanked[at - 1].isalnum())
 
 
 def _closed(blanked: str) -> dict[int, int]:

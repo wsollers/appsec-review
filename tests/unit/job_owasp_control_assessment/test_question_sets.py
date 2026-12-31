@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.machine_faults import MachineFault
 from appsec_review.owasp_workbench.evidence import component_evidence
+from appsec_review.owasp_workbench.obligations import PROCEDURES, subjects
 from appsec_review.owasp_workbench.question_sets import handler_gap, question_sets, uncovered_handlers
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
 
@@ -77,6 +78,31 @@ def test_every_declared_handler_is_known_and_asked_or_named(accepted, settings) 
     assert begin["reference"]["locator"]["lines"] == [1, 3] and "AddOffer(link, itemCount)" in begin["excerpt"]
 
 
+def test_an_inherited_handler_is_asked_and_places_without_a_certain_handler_are_named(accepted, settings) -> None:
+    classes = """class TakeMsg {
+ public:
+  virtual void Execute(const Link& link) const;
+};
+class TakeOneMsg : public TakeMsg {
+};
+class LostMsg : public OtherLibraryMsg {
+};
+"""
+    code = """void TakeMsg::Execute(const Link& link) const {
+  RemoveCoins(link, coinAmount);
+}
+"""
+    table = "void Hub::Start() {\n  handlers[OP_JUMP] = [this](Link& link) { Jump(link); };\n}\n"
+    found = sets(accepted, settings, {
+        **FILES, "list.inl": LIST + "MSG_TO_SERVER(TakeOneMsg)\nMSG_TO_SERVER(LostMsg)\n", "take.h": classes,
+        "take.cpp": code, "hub.cpp": table})
+    assert asks(found)["TakeMsg::Execute"]["V2.2.1"] == [2]
+    assert next(item for item in found.handlers if item["function"] == "TakeMsg::Execute")["messages"] == ["TakeOneMsg"]
+    lost, = (item for item in found.gaps if "LostMsg" in item)
+    assert "no handler of its own" in lost and "may be inherited from OtherLibraryMsg" in lost
+    assert any("OP_JUMP" in item and "hub.cpp" in item for item in found.gaps) and found.unsure == found.undefined == 1
+
+
 def test_a_handler_is_not_asked_an_access_question_that_the_normal_questions_ask(accepted, settings) -> None:
     code = """void TakeItemMsg::Execute(const Connection& sender) const {
   storage.TransferItem(sender, itemId, itemCount);
@@ -120,6 +146,7 @@ def test_a_block_that_cannot_be_read_is_a_named_gap_and_a_late_function_gets_its
     late, = found.evidence
     assert late["question_set"] == {"name": "late-read"} and late["source_subject"]["name"] == "copy"
     assert late["reference"]["locator"]["lines"] == [3, 5]
+    assert {rule.control for rule in PROCEDURES if subjects(rule, late)} == {"V1.4.1"}
 
 
 @pytest.mark.parametrize("cause, stops", [(OSError(errno.EIO, "I/O error"), True), (KeyError("content"), False)],
@@ -175,13 +202,18 @@ def sent(transport) -> list[str]:
     return sorted(json.dumps([call.role, call.task_input], sort_keys=True, default=str) for call in transport.calls)
 
 
-def test_the_job_asks_about_the_handlers_beside_unchanged_questions(server, tmp_path) -> None:
-    before, plain, _ = run(server, tmp_path, "without", handler_questions=False, network_first=False)
-    after, asked, published = run(server, tmp_path, "with", handler_questions=True, network_first=True)
+def test_the_other_questions_stay_the_same_beside_the_ones_about_handlers(server, tmp_path) -> None:
+    few = {"only_controls": ["V2.2.1", "V2.3.1", "V16.5.3", "V1.2.5"]}
+    before, plain, _ = run(server, tmp_path, "without", handler_questions=False, network_first=False, **few)
+    after, asked, _ = run(server, tmp_path, "with", handler_questions=True, network_first=True, **few)
     assert set(sent(plain)) < set(sent(asked))
     old, new = (outputs["batching.partition_work"]["work"]["batches"] for outputs in (before, after))
     assert [item["batch_id"] for item in new][:len(old)] == [item["batch_id"] for item in old]
-    assert {item["question_set"] for item in new[len(old):]} == {"messages"}
+    assert old and {item["question_set"] for item in new[len(old):]} == {"messages"}
+
+
+def test_the_job_asks_about_the_handlers_and_publishes_what_it_did_not_ask(server, tmp_path) -> None:
+    _, asked, published = run(server, tmp_path, "with")
     questions = {(package["control"]["id"], item["subject"]["name"]) for call in asked.calls
                  for package in call.task_input["packages"] for item in package["proof_obligations"] if item["supported"]}
     assert {("V2.2.1", "remote message in BeginTradeMsg::Execute"), ("V2.3.1", "remote message in EndTradeMsg::Execute"),
@@ -192,7 +224,7 @@ def test_the_job_asks_about_the_handlers_beside_unchanged_questions(server, tmp_
     assert (handlers["declared"], handlers["with_a_question"]) == (4, 3)
     assert [item["function"] for item in handlers["not_checked"]] == ["PingMsg::Execute"]
     gaps = json.dumps(published)
-    assert "native/src/odd.cpp lines 1-3" in gaps and "changes and calls nothing but a log" in gaps
+    assert "native/src/odd.cpp lines 1-3" in gaps and "in the reviewed builds it changes and calls nothing but a log" in gaps
 
 
 def test_a_limit_on_the_questions_is_published_with_what_it_leaves_out(server, tmp_path) -> None:

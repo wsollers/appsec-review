@@ -546,11 +546,12 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
     functions = list(scan.functions)
     scan_gaps = scan.gaps
     if asked.get("name") == LATE_READ:
-        functions, scan_gaps = [*functions, *scan.late], ()
+        functions, scan_gaps = [*functions, *c_subjects.scan_late_excerpt(excerpt)], ()
     if off := evidence.get("switched_off_lines"):
         # What is recognised only on lines no reviewed build compiled is no question.
-        compiled_scan = c_subjects.scan_excerpt(without_lines(excerpt, off, span[0]))
-        compiled = [*compiled_scan.functions, *(compiled_scan.late if asked else ())]
+        kept = without_lines(excerpt, off, span[0])
+        compiled = [*c_subjects.scan_excerpt(kept).functions,
+                    *(c_subjects.scan_late_excerpt(kept) if asked else ())]
         functions = compiled_definitions(functions, compiled, off, span[0])
     result = []
     for item in functions:

@@ -1,6 +1,8 @@
 """The handlers of remote messages come from what the program declares, whatever their code looks like."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from appsec_review.owasp_workbench import c_subjects
@@ -79,3 +81,95 @@ def test_a_registered_function_counts_if_something_says_that_the_message_is_remo
 def test_messages_of_one_subject_are_partners() -> None:
     found = partners(["BeginTradeRequest", "EndTradeRequest", "ConfirmOrder", "MoveBox", "CreateNote"])
     assert found == {"BeginTradeRequest": ["EndTradeRequest"], "EndTradeRequest": ["BeginTradeRequest"], "ConfirmOrder": []}
+
+
+LIST = "MSG_TO_SERVER(BuyMsg)\nMSG_TO_SERVER(SellMsg)\nMSG_TO_SERVER(MoveMsg)\nMSG_TO_SERVER(bets, ConfirmMsg)\n"
+KNOWN = methods("BuyMsg", "SellMsg", "MoveMsg")
+BASE = "namespace bets { class BetMsg : public Msg {\npublic:\n  void Execute(const Link& link) const;\n}; }\n"
+
+
+@pytest.mark.parametrize("declared, files, handler, why", [
+    ("class ConfirmMsg final : public BetMsg {\n  bool Check() const;\n};\n", BASE + methods("BetMsg"), "BetMsg::Execute", None),
+    ("class ConfirmMsg : public Middle<int, Link> {\n};\ntemplate <class A, class B> struct Middle : BetMsg {\n};\n",
+     BASE + methods("BetMsg"), "BetMsg::Execute", None),
+    # Two classes of that name, two bases with a handler, a handler that is named and not found, and one a macro writes.
+    ("class ConfirmMsg : public BetMsg {\n};\nclass ConfirmMsg : public Other {\n};\n", BASE + methods("BetMsg"), None,
+     "may be inherited from BetMsg, Other"),
+    ("class ConfirmMsg : public BetMsg, private Other {\n};\nclass Other {\n};\n", BASE + methods("BetMsg", "Other"), None,
+     "may be inherited from BetMsg, Other"),
+    ("class ConfirmMsg : public BetMsg {\n  void Execute(const Link& link) const;\n};\n", BASE + methods("BetMsg"), None,
+     "may be inherited from BetMsg"),
+    ("class ConfirmMsg : public BetMsg {\n};\nIMPLEMENT_TRAP_EXECUTE(ConfirmMsg)\n", BASE + methods("BetMsg"), None,
+     "the macro IMPLEMENT_TRAP_EXECUTE seems to write its handler at bets.cpp:3"),
+    ("class ConfirmMsg : public BetMsg {\n};\n", "class BetMsg : public ConfirmMsg {\n};\n", None, "may be inherited from BetMsg"),
+    ("class ConfirmMsg : public BetMsg {\n};\n", "", None, "may be inherited from BetMsg"),
+    ("class ConfirmMsg {\n};\n", "", None, None),
+], ids=["base", "through-a-template", "two-classes", "two-handlers", "declares-its-own", "macro", "cycle", "unknown-base", "none"])
+def test_a_message_without_a_handler_has_the_one_of_its_base_class_if_only_one_fits(declared, files, handler, why) -> None:
+    lists, handlers = read({"list.inl": LIST, "known.cpp": KNOWN, "bets.cpp": declared, "base.cpp": files})
+    inherited = [item for item in handlers if "ConfirmMsg" in item.messages]
+    assert [item.definition.name for item in inherited] == ([handler] if handler else [])
+    assert [item[0] for item in lists.undefined] == ([] if handler else ["ConfirmMsg"])
+    assert why in lists.instead["ConfirmMsg"] if why else lists.instead == {}
+
+
+BUY = "void Bank::handle_buy(int id) {\n  Apply(id);\n}\n"
+
+
+@pytest.mark.parametrize("text, message", [
+    (BUY + "static const Entry kTable[] = {\n  {OP_BUY, &Bank::handle_buy},\n};\n", "OP_BUY"),
+    (BUY + "void Bank::Setup() {\n  handlers[OP_BUY] = &Bank::handle_buy;\n}\n", "OP_BUY"),
+    (BUY + "void Bank::Run(int op) {\n  switch (op) {\n  case CMSG_BUY: handle_buy(id); break;\n  }\n}\n", "CMSG_BUY"),
+    ("grpc::Status Bank::Buy(grpc::ServerContext* context, const BuyRequest* request, BuyReply* reply) {\n  Apply(request);\n"
+     "  return grpc::Status::OK;\n}\n", "Buy"),
+], ids=["table", "array", "switch", "remote-call"])
+def test_other_forms_that_name_a_message_and_its_handler_are_recognised(text, message) -> None:
+    lists, handlers = read({"bank.cpp": text.replace("(int id)", "(Session& session, int id)")})
+    assert [item.messages for item in handlers] == [[message]] and lists.unsure == []
+
+
+def test_what_an_interpreter_or_a_client_does_is_no_remote_handler() -> None:
+    lists, handlers = read({
+        "vm.cpp": "void Vm::Run(int op) {\n  switch (op) {\n  case OP_ADD: a += b; break;\n  case OP_SUB: a -= b; break;\n"
+                  "  case OP_MUL: a *= b; break;\n  }\n}\nstatic const Key kKeys[] = { {KEY_A, &Vm::Run} };\n",
+        "names.cpp": 'const char* Name(int op) {\n  switch (op) {\n  case CMSG_BUY: return "buy";\n  case CMSG_SELL: return "sell";\n'
+                     '  case CMSG_MOVE: return "move";\n  }\n}\n',
+        "client.cpp": "void Client::on_sold(Session& session) {\n  Apply(session);\n}\n"
+                      "void Client::Setup() {\n  handlers[SMSG_SOLD] = &Client::on_sold;\n}\n"})
+    assert handlers == [] and lists.unsure == []
+
+
+@pytest.mark.parametrize("files, expected", [
+    ({"a.cpp": "static const Entry kTable[] = {\n  {OP_BUY, &Bank::buy},\n};\n"}, [("OP_BUY", 2)]),
+    ({"a.cpp": "void Setup() {\n  router.register_handler(OP_BUY, [](Session& session) { Apply(session); });\n}\n"}, [("OP_BUY", 2)]),
+    ({"a.cpp": "void Setup() {\n  handlers[CMSG_BUY] = [this](auto& data) { Apply(data); };\n}\n"}, [("CMSG_BUY", 2)]),
+    ({"a.cpp": "void Run(int op) {\n  switch (op) {\n  case CMSG_BUY: buy(data); break;\n  case CMSG_SELL: { n = 1; break; }\n"
+               "  case CMSG_MOVE:\n    move(data);\n  }\n}\n"}, [("CMSG_BUY", 3), ("CMSG_SELL", 4), ("CMSG_MOVE", 5)]),
+    ({"a.cpp": "DECLARE_PACKET(Buy)\nDECLARE_PACKET(Sell)\nDECLARE_PACKET(Move)\n"}, [("Buy", 1), ("Sell", 2), ("Move", 3)]),
+    ({"a.inl": "DECLARE_PACKET(Buy)\nDECLARE_PACKET(Sell)\nDECLARE_PACKET(Move)\n", "b.cpp": methods("Buy")},
+     [("Buy", 1), ("Sell", 2), ("Move", 3)]),
+], ids=["unknown-function", "lambda", "stored-lambda", "switch", "list", "list-with-one-handler"])
+def test_what_may_be_a_remote_handler_is_named(files, expected) -> None:
+    lists, handlers = read(files)
+    assert handlers == [] and sorted((item[3], item[2]) for item in lists.unsure) == sorted(
+        (name.replace("OP_BUY", "Bank::buy") if "kTable" in files.get("a.cpp", "") else name, line) for name, line in expected)
+
+
+def test_a_short_list_to_the_service_keeps_its_known_handlers() -> None:
+    lists, handlers = read({"list.inl": "MSG_TO_SERVER(BuyMsg)\nMSG_TO_SERVER(SellMsg)\nMSG_TO_SERVER(LostMsg)\n",
+                            "a.cpp": methods("BuyMsg", "SellMsg")})
+    assert [item.messages for item in handlers] == [["BuyMsg"], ["SellMsg"]]
+    assert [item[0] for item in lists.undefined] == ["LostMsg"] and lists.unsure == []
+
+
+@pytest.mark.parametrize("text", [
+    "a" * 200_000, "{" * 60_000, "[" * 60_000, "f(" * 60_000, "a::" * 60_000, "{OP_A, " * 30_000, "case OP_A: " * 30_000,
+    "[](int a) " * 20_000, "class A : B<" * 20_000, "&A::b, " * 30_000, "MSG_TO_SERVER(A)\n" * 20_000, "x[" + "a" * 200_000,
+    "register" * 20_000, "case " + "a::" * 60_000, " " * 200_000, "&" + " " * 200_000, "subscribe(" * 20_000, "[]" * 60_000,
+], ids=lambda text: f"{text[:12].strip()}-{len(text)}")
+def test_odd_source_never_stalls_the_reading(text) -> None:
+    began = time.process_time()
+    lists = MessageLists()
+    lists.read(0, "odd.cpp", text)
+    lists.handlers(lambda item: "")
+    assert time.process_time() - began < 4
