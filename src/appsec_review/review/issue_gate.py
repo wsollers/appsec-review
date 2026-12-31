@@ -8,7 +8,7 @@ pass runs, the issues of all other packages wait together and share the next one
 of its places, with what it says: a place in no C++ function is decided by the issue, not by the calls that lead there.
 
 A finder can name the wrong place, or only the file. So an issue is also judged in the functions around the lines that its
-rating cites and at the lines that its evidence cites, unless input leads to a place of the finder: the best place decides, and
+rating cites and in those that its evidence cites, unless input leads to a place of the finder: the best place decides, and
 only an issue that is ruled out at every one of them is held. The finder's places are asked about first, on their own, so
 the further ones change no question about them.
 """
@@ -34,6 +34,7 @@ from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
 
+from .cited_code import Cited, CitedCode
 from .issue_stream import (
     REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, lacks_score, record_reachability_limits,
     start_records,
@@ -69,6 +70,8 @@ KNOWN_EXPLOITED = "known_exploited"
 FINDER, RATING, EVIDENCE = "finder", "rating", "evidence"
 #: The rating or the evidence cites a line in no function, so the issue may be about code that nothing was asked about.
 NO_FUNCTION_CITED = "no_function_at_cited_line"
+#: The evidence cites a range with too many functions to judge each. It also says so in ``places_note``.
+RANGE_TOO_LONG = "cited_range_too_long"
 #: Why no line of the rating was judged.
 NO_LINE_CITED, FINDER_REACHED = "rating_cites_no_line", "finder_place_reachable"
 #: An issue with several places is as reachable as the best of them. A place that is unknown and goes on only for its weakness
@@ -239,10 +242,11 @@ class _Place:
 
     __slots__ = ("asked", "found", "function", "key", "line", "origin", "path")
 
-    def __init__(self, origin: str, path: str | None, line: int | None, asked: Asked | None, function: str = "") -> None:
+    def __init__(self, origin: str, path: str | None, line: int | None, asked: Asked | None, function: str = "",
+                 reason: str = NO_FUNCTION_CITED) -> None:
         self.origin, self.path, self.line, self.asked, self.function = [origin], path, line, asked, function
         self.key = hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest() if asked is not None else ""
-        self.found = Reachability("unknown", reasons=(NO_FUNCTION_CITED,))
+        self.found = Reachability("unknown", reasons=(reason,))
 
     def named_by(self, origin: str) -> None:
         if origin not in self.origin:
@@ -272,15 +276,15 @@ class IssueGate:
     ``allow_missing_reachability``, or in a run without a C++ database, it stays unknown instead, and every issue that is
     severe enough goes on. ``limits`` says so, also in the summary of the attempt.
 
-    ``function_at`` returns the name, first and last line of the function around a line, or None. Without it, issues are only
-    judged at the finder's places.
+    ``cited_code`` says to which functions a line, or a range from a first to a last line, of a file belongs. Without it,
+    issues are only judged at the finder's places.
     """
 
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
                  judge: Judge | None, parsed: bool = True, record: Callable[..., Any] | None = None,
                  close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep,
                  store_job: bool | None = None,
-                 function_at: Callable[[str, int], tuple[str, int, int] | None] | None = None) -> None:
+                 cited_code: Callable[..., Cited] | None = None) -> None:
         self.vetting, self.stores, self._parsed, self._store_job = vetting, stores, parsed, store_job
         self.limits = reachability_limits(vetting, stores, parsed=parsed)
         self._missing = () if vetting.allow_missing_reachability else missing_reachability(vetting, stores, parsed=parsed)
@@ -289,7 +293,7 @@ class IssueGate:
         if self.limits:
             record_reachability_limits(self._root, self.limits)
         self._judge, self._record, self._close, self._pause = judge, record, close, pause
-        self._function_at = function_at
+        self._cited_code = cited_code
         self._turn = threading.Condition()
         self._waiting: list[_Ticket] = []
         self._running = False
@@ -384,52 +388,53 @@ class IssueGate:
         full: list[_Place] = []
         free: list[_Place] = []
         for issue in asked:
-            state = _best(places[issue.issue_id]).state
+            state = _best(issue, places[issue.issue_id]).state
             notes[issue.issue_id] = "" if issue.rating.lines else NO_LINE_CITED
             if state in _REACHED:
                 notes[issue.issue_id] = FINDER_REACHED
                 continue
             further = self._further_places(issue, places[issue.issue_id])
+            if any(RANGE_TOO_LONG in place.found.reasons for place in further):
+                notes[issue.issue_id] = ", ".join(filter(None, (notes[issue.issue_id], RANGE_TOO_LONG)))
             # A model is only paid when its answer decides: not if the issue goes on anyway.
             held = REACHABILITY_STATES[state] != "goes_on" and all(place.asked is not None for place in further)
             (full if held else free).extend(further)
         self._judge_places(full, stop)
         self._judge_places(free, stop, free=True)
         for issue in asked:
-            reached[issue.issue_id] = _without_build(issue, _best(places[issue.issue_id]))
+            reached[issue.issue_id] = _best(issue, places[issue.issue_id])
         return reached, {found: {"places": tuple(place.view() for place in group), "places_note": notes[found]}
                          for found, group in places.items()}
 
     def _further_places(self, issue: ScoredIssue, places: list[_Place]) -> list[_Place]:
-        """Add the functions around the lines that the rating and the evidence cite to ``places``, each once and unless it is
-        there already, and return them."""
-        cited = [(RATING, *_split(line)) for line in issue.rating.lines] + [
-            (EVIDENCE, item["path"], item["start_line"]) for item in issue.evidence
+        """Add the functions that the lines of the rating and the evidence are in to ``places``, each once and unless it is there
+        already, and return them."""
+        cited = [(RATING, *_split(line), None) for line in issue.rating.lines] + [
+            (EVIDENCE, item["path"], item["start_line"], item.get("end_line")) for item in issue.evidence
             if item.get("path") and item.get("start_line")]
-        if self._function_at is None or not cited:
+        if self._cited_code is None or not cited:
             return []
         known: dict[tuple[Any, ...], _Place] = {}
         for place in places:
-            spot, place.function = self._spot(place.path, place.line)
-            known.setdefault(spot, place)
-        first = len(places)
-        for origin, path, line in sorted(cited, key=lambda item: (item[0] != RATING, item[1], item[2])):
-            spot, function = self._spot(path, line)
-            if spot in known:
-                known[spot].named_by(origin)
-                continue
-            in_function = len(spot) == _FUNCTION
-            known[spot] = _Place(origin, path, line, _item(issue, {"path": path, "line": line}) if in_function else None, function)
-            places.append(known[spot])
-        return places[first:]
-
-    def _spot(self, path: str | None, line: int | None) -> tuple[tuple[Any, ...], str]:
-        """What makes two lines the same place, and the name of its function: the function, or outside of one the line. In a
-        file that isn't C or C++, all lines outside its functions are one place, as a question about one shows the file."""
-        found = self._function_at(path, line) if self._function_at is not None and path and line else None
-        if found is not None:
-            return (path, *found[1:]), found[0]
-        return (path, line if PurePosixPath(path or "").suffix.casefold() in C_FAMILY else None), ""
+            code = self._cited_code(place.path, place.line).parts[0] if place.path and place.line else None
+            place.function = code.name if code is not None else ""
+            known.setdefault(_spot(place.path, code), place)
+        added: list[_Place] = []
+        for origin, path, line, last in sorted(cited, key=lambda item: (item[0] != RATING, *item[1:3], item[3] or 0)):
+            found = self._cited_code(path, line, last)
+            here = {_spot(path, code): _Place(
+                origin, path, code.line, _item(issue, {"path": path, "line": code.line}) if code.function else None, code.name)
+                for code in found.parts}
+            if not found.whole:
+                here[path, line, last, RANGE_TOO_LONG] = _Place(origin, path, line, None, reason=RANGE_TOO_LONG)
+            for spot, place in here.items():
+                if spot in known:
+                    known[spot].named_by(origin)
+                else:
+                    known[spot] = place
+                    added.append(place)
+        places.extend(added)
+        return added
 
     def _judge_places(self, places: Sequence[_Place], stop: Stop | None, *, free: bool = False) -> None:
         asked = {place.key: place.asked for place in places if place.asked is not None}
@@ -548,7 +553,6 @@ class IssueGate:
 
 
 _REACHED = frozenset({"reachable", "model_judged"})
-_FUNCTION = 3                   # so many parts has the ``_spot`` of a function
 _GONE = frozenset({UNAVAILABLE, *BUSY, "model_profile_disabled"})
 
 
@@ -572,8 +576,16 @@ def _best_first(found: Reachability) -> tuple[int, bool]:
     return BEST.index(found.state), MISSING_FACT_KEPT in found.reasons
 
 
-def _best(places: Iterable[_Place]) -> Reachability:
-    return min((place.found for place in places), key=_best_first)
+def _best(issue: ScoredIssue, places: Iterable[_Place]) -> Reachability:
+    return min((_without_build(issue, place.found) for place in places), key=_best_first)
+
+
+def _spot(path: str | None, code: CitedCode | None) -> tuple[Any, ...]:
+    """What makes lines the same place: the function, or outside of one the line. In a file that isn't C or C++, all lines
+    outside its functions are one place, as a question about one shows the file."""
+    if code is not None and code.function:
+        return path, code.function
+    return path, code.line if code is not None and PurePosixPath(path or "").suffix.casefold() in C_FAMILY else None
 
 
 def _split(line: str) -> tuple[str, int]:
@@ -660,9 +672,9 @@ class ReachStep:
                 self._sources = self._open()
             return self._sources[0]
 
-    def function_at(self, path: str, line: int) -> tuple[str, int, int] | None:
-        """Name, first and last line of the function around a line. A fault of the machine is raised."""
-        return self._opened().function_span(path, line)
+    def cited_code(self, path: str, first: int, last: int | None = None) -> Cited:
+        """The functions that a cited line, or a range of them, belongs to. A fault of the machine is raised."""
+        return self._opened().cited_code(path, first, last)
 
     def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path,
                  stop: Stop | None = None, *, free: bool = False) -> Mapping[str, Any]:
@@ -705,7 +717,7 @@ def open_issue_gate(job: Any, *, vetting: VettingSettings, stores: PublishedStor
         allow_files_not_built=vetting.allow_files_not_built)
     configured = run_configuration(job.run_root, job.resolved_config_sha256) if stores.gaps else None
     return IssueGate(job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed, record=job.events.write,
-                     close=step.close, store_job=store_job(configured), function_at=step.function_at)
+                     close=step.close, store_job=store_job(configured), cited_code=step.cited_code)
 
 
 def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str, Any]:

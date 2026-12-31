@@ -150,22 +150,25 @@ def test_a_proposition_that_no_input_reaches_gets_no_verifier_and_is_listed(club
     assert [row["outcome"] for row in report["not_vetted"]] == ["not_reachable"]
 
 
+@pytest.mark.parametrize("cite", ["exec_shell_sink", "int run("], ids=["rating", "evidence"])
 @pytest.mark.parametrize(("reached", "outcome"), [(WORKER, "passed"), ("elsewhere", "not_reachable")])
-def test_a_proposition_about_the_wrong_function_is_judged_where_its_rating_points(
-        club, tmp_path, settings, reached, outcome) -> None:  # noqa: F811
+def test_a_proposition_about_the_wrong_function_is_judged_where_its_rating_and_its_evidence_point(
+        club, tmp_path, settings, cite, reached, outcome) -> None:  # noqa: F811
     files = {LONG: _long(), WORKER: WORKER_LINES}
     judge = PathJudge({LONG: "not_reachable", WORKER: "not_reachable", reached: "reachable"})
     sources = AcceptedFunctionSources(Core(files), job_id="job")
+    sources.parsed = lambda _path, *, name: None                                     # this core has no syntax index
     record, = gate_propositions(
-        gate(tmp_path, judge, function_at=sources.function_span), [club["prop"]],
+        gate(tmp_path, judge, cited_code=sources.cited_code), [club["prop"]],
         places=[ClaimPlaces((IssueLocation(LONG, 1, 1),), evidence=(IssueLocation(WORKER, 5, 5),))],
-        context=_context(tmp_path, settings, Model(cite="exec_shell_sink")), settings=settings,
+        context=_context(tmp_path, settings, Model(cite=cite)), settings=settings,
         open_sources=lambda: (sources, lambda: None), slots=1)
     assert record.outcome == outcome
     published = decision(record)
     assert [(place["path"], place["line"], place["from"], place["state"]) for place in published["places"]] == [
-        (LONG, 1, ["finder"], "not_reachable"),
-        (WORKER, 5, ["rating"], "reachable" if outcome == "passed" else "not_reachable")]
+        (LONG, 1, ["finder"] if cite == "exec_shell_sink" else ["finder", "rating"], "not_reachable"),
+        (WORKER, 5, ["rating", "evidence"] if cite == "exec_shell_sink" else ["evidence"],
+         "reachable" if outcome == "passed" else "not_reachable")]
 
 
 def test_a_credential_that_lies_open_is_verified_even_if_nothing_calls_the_code(club, tmp_path, settings) -> None:  # noqa: F811

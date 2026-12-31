@@ -279,10 +279,15 @@ def _definitions(lines: tuple[str, ...]) -> tuple[MacroDefinition, ...]:
     return _Scan("\n".join(line.rstrip("\r\n") for line in lines)).definitions()
 
 
+def macro_definitions(lines: Sequence[str]) -> tuple[MacroDefinition, ...]:
+    """Every macro-style function definition of a C or C++ file, in line order."""
+    return _definitions(tuple(lines))
+
+
 def macro_definition(lines: Sequence[str], line: int) -> MacroDefinition | None:
     """The innermost macro-style function definition of a C or C++ file whose header or body holds ``line``."""
     return max((item for item in _definitions(tuple(lines)) if item.first <= line <= item.last),
                key=lambda item: item.first, default=None)
 
 
-__all__ = ["MacroDefinition", "macro_definition"]
+__all__ = ["MacroDefinition", "macro_definition", "macro_definitions"]

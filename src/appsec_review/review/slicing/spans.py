@@ -345,6 +345,14 @@ def _header_name(language: _Language, text: str) -> tuple[bool, str | None]:
     return False, None
 
 
+def c_header_name(text: str) -> tuple[str, int, int] | None:
+    """What the header rule for C and C++ takes for the name in ``text``, where it starts, and where the ``(`` behind it is.
+
+    The rule reads only this far, so it can be a macro or a base class before the real name."""
+    found = _GENERIC.match(text)
+    return (found[1], found.start(1), found.end() - 1) if found is not None else None
+
+
 def _has_body(kind: str) -> bool:
     return kind in ("body", "expression")
 
@@ -656,5 +664,5 @@ def basis_rank(basis: str) -> int:
 
 __all__ = ["BINDINGS", "BOUND_LITERALS", "CALLABLES", "Extent", "GAP_FUNCTION_FALLBACK", "GRAMMARS", "Header",
            "LANGUAGES", "MAX_FUNCTION_LINES", "Resolution", "SPAN_BASES", "SPAN_GRAPH_SYMBOL", "SPAN_TEXT",
-           "SPAN_TREE_SITTER", "UNKNOWN_WINDOW", "basis_rank", "function_extents",
+           "SPAN_TREE_SITTER", "UNKNOWN_WINDOW", "basis_rank", "c_header_name", "function_extents",
            "language_of", "macro_extent", "resolve", "text_extent"]

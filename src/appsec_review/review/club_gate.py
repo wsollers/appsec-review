@@ -171,7 +171,7 @@ def _scored(issue_id: str, claim: _Claim, rating: Rating) -> ScoredIssue:
     prop = claim.prop
     return ScoredIssue(
         issue_id=issue_id, weaknesses=(prop.cwe_id,) if prop.cwe_id else (), statement=prop.neutral_predicate,
-        locations=place_rows(claim.affected),
+        locations=place_rows(claim.affected), evidence=place_rows(claim.evidence),
         rating=rating, facts={"family": SECRET_FAMILY} if not rating.rated and _names_secret(prop) else {})
 
 

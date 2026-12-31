@@ -21,6 +21,7 @@ from appsec_review.jobs.job_inference_security_review.teams import run_lane
 from appsec_review.machine_faults import MachineFault
 from appsec_review.retrieval import RetrievalGap
 from appsec_review.review import claim_gate
+from appsec_review.review.cited_code import Cited, CitedCode
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.issue_stream import IssueGateWriter, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
@@ -194,7 +195,8 @@ def test_a_claim_about_the_wrong_function_is_judged_where_its_rating_points(revi
 
     monkeypatch.setattr(claim_gate, "score_issues", score)
     judge = PathJudge({ISOLATED: "not_reachable", SQL: "reachable"})
-    review.run(gate(review.root / "attempt", judge, function_at=lambda path, _line: (path, 1, 999)))
+    review.run(gate(review.root / "attempt", judge,
+                    cited_code=lambda path, line, _last=None: Cited((CitedCode(line, (1, 999), path),))))
     merge_records(review.root / "attempt", review.root / "out", vetting=VettingSettings())
     record, = (each for each in read_records(review.root / "out" / "records.jsonl") if each.package_id == "hunt_pkg-isolated")
     assert record.outcome == outcome
