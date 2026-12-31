@@ -195,8 +195,10 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         original = before["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             settings, original = settings[key], original[key]
+        first_check = item["setting"] == "settings.models.first_check"
         expected_in, expected_out = (
-            (200000, 64000) if item["job_id"] == "job_independent_review_club" else (800000, 256000)
+            (200000, 64000) if item["job_id"] == "job_independent_review_club"
+            else (128000, 32000) if first_check else (800000, 256000)
         )
         assert settings["max_input_tokens"] == expected_in
         assert settings["max_output_tokens"] == expected_out
@@ -205,7 +207,10 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
             inherited.append((item["job_id"], item["setting"]))
             assert (settings["provider"], settings["model"]) == (original["provider"], original["model"])
         else:
-            assert (item["provider"], item["model"]) == ("copilot-sdk", "claude-haiku-5.5")
+            model = {("job_inference_security_review", "settings.models.first_check"): "gemini-4-hydrogen",
+                     ("job_lean_statement_check", "settings.models.default"): "claude-sonnet-5.5"}.get(
+                         (item["job_id"], item["setting"]), "claude-haiku-5.5")
+            assert (item["provider"], item["model"]) == ("copilot-sdk", model)
     assert sorted(inherited) == [
         ("job_inference_security_review", "settings.models.planner"),
         ("job_inference_security_review", "settings.models.verifier"),
@@ -214,12 +219,12 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
     review_settings = after["jobs"]["job_inference_security_review"]["settings"]
     assert review_settings["lanes"]["exploration_enabled"] is True
     assert review_settings["lanes"]["exploration_reserve"] == 20
-    assert review_settings["teams"]["review_teams"] == 7
+    assert review_settings["teams"]["review_teams"] == "auto"
     assert review_settings["rounds"]["max_active_claims"] == 1000
     budgets = review_settings["budgets"]
     assert budgets == {
-        "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
-        "max_model_turns": 100000, "max_retrieval_queries": 400000,
+        "max_input_tokens": "all", "max_output_tokens": "all",
+        "max_model_turns": "all", "max_retrieval_queries": "all",
         "budget_team_packages": "all", "timeout_seconds": 0, "stage_stall_seconds": 7200,
         "min_requests_per_turn": 1, "max_requests_per_turn": 32,
         "max_window_lines": 240,
@@ -648,14 +653,14 @@ def test_remediation_substitution_is_one_unanswered_candidate(sdk, monkeypatch, 
         return result, read_bound_json(root, published["artifact"])
 
     plan_result, plans = execute(planning.build_job(infer=dispatch, core_factory=lambda *_: index,
-                                                    builds_factory=builds, repository_root=ROOT))
+                                                    builds_factory=builds, repository_root=ROOT, max_workers=1))
     handoff = {"job_id": support.PLAN, "outputs": plan_result["outputs"]}
     handoff_ref = store("planning-handoff.json", handoff)
     monkeypatch.setattr(validation_inputs, "accepted_handoff_binding",
                         lambda *_args, **_kwargs: (SimpleNamespace(handoff=handoff), handoff_ref))
     compiler = support.Executor()
     val_result, validations = execute(validation.build_job(infer=dispatch, builds_factory=builds,
-                                      executor_factory=lambda *_: compiler, repository_root=ROOT))
+                                      executor_factory=lambda *_: compiler, repository_root=ROOT, max_workers=1))
     writer_failed = rejected_role == "remediation_writer"
     assert calls == ([("remediation_writer", k) for k in "ABC"] +
                      [("remediation_reviewer", k) for k in ("AC" if writer_failed else "ABC")])
@@ -752,12 +757,14 @@ def test_verification_refuses_any_inherited_non_copilot_model_before_catalog_acc
 ])
 def test_uniform_production_verification_checks_model_without_inference(sdk, monkeypatch, profile, model):
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-dev")
-    sdk.models = [model]
+    # Every production profile gives the leads their first check on the small model.
+    names = sorted([model, "claude-haiku-5.5"])
+    sdk.models = names
     sdk.reasoning = ["low", "medium", "high"]
     assert copilot_sdk.verify(profile) == {
         "provider": "copilot-sdk",
         "method": "catalog",
-        "models": [model],
+        "models": names,
     }
     assert sdk.options is None
 
@@ -1029,6 +1036,8 @@ def test_scoped_turns_share_only_healthy_transport_and_bounded_catalog(sdk, monk
         sdk.policy = "disabled"
         assert not copilot_sdk.models([model], timeout_seconds=5)["models"][model]["available"]
         assert (sdk.starts, sdk.listings, sdk.stops) == (1, 2, 0)
+    assert sdk.stops == 0  # The process-wide pool keeps the client warm for the next scope.
+    _copilot_worker.shutdown_copilot_worker_pool()
     assert sdk.stops == 1 and all(loop.is_closed() for loop in sdk.loops)
 
 
@@ -1041,6 +1050,8 @@ def test_failed_reused_transport_is_closed_without_resending(sdk):
         assert error.value.code == "network" and (sdk.starts, sdk.stops, sdk.sends) == (1, 1, 1)
         sdk.ping_error = None
         copilot_sdk.send(request(), timeout_seconds=5)
+    assert (sdk.starts, sdk.stops, sdk.sends) == (2, 1, 2)
+    _copilot_worker.shutdown_copilot_worker_pool()
     assert (sdk.starts, sdk.stops, sdk.sends) == (2, 2, 2)
 
 
@@ -1057,18 +1068,20 @@ def test_session_deletion_failure_quarantines_and_blocks_worker_reuse(sdk, monke
     assert quarantined == ["copilot_teardown_unconfirmed"] and sdk.starts == sdk.stops == 1
 
 
-def test_scope_exit_fails_closed_on_stop(sdk, monkeypatch):
+def test_pool_shutdown_fails_closed_on_stop(sdk, monkeypatch):
     from appsec_review.runtime import resources
     quarantined = []
     monkeypatch.setattr(resources, "quarantine_resources", quarantined.append)
+    with worker_scope():
+        copilot_sdk.send(request(), timeout_seconds=5)
+        sdk.stop_error = RuntimeError("private stop failure")
+    assert quarantined == [] and sdk.stops == 0
     with pytest.raises(ExecutionContractError, match="client teardown failed"):
-        with worker_scope():
-            copilot_sdk.send(request(), timeout_seconds=5)
-            sdk.stop_error = RuntimeError("private stop failure")
+        _copilot_worker.shutdown_copilot_worker_pool()
     assert quarantined == ["copilot_teardown_unconfirmed"] and sdk.loops[0].is_closed()
 
 
-def test_scopes_do_not_share_transport_across_threads(sdk):
+def test_threads_and_scopes_reuse_one_idle_client_until_the_pool_shuts_down(sdk):
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
 
@@ -1077,9 +1090,12 @@ def test_scopes_do_not_share_transport_across_threads(sdk):
         copilot_sdk.models([model], timeout_seconds=5)
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(copy_context().run, copilot_sdk.models, [model], timeout_seconds=5).result()
-        assert sdk.starts == 2 and sdk.stops == 1 and sdk.loops[1].is_closed()
         copilot_sdk.models([model], timeout_seconds=5)
-    assert sdk.starts == sdk.stops == 2
+    with worker_scope():
+        copilot_sdk.models([model], timeout_seconds=5)
+    assert (sdk.starts, sdk.stops) == (1, 0) and not sdk.loops[0].is_closed()
+    _copilot_worker.shutdown_copilot_worker_pool()
+    assert (sdk.starts, sdk.stops) == (1, 1) and sdk.loops[0].is_closed()
 
 
 def test_review_wire_prefix_survives_changed_cell_input_and_turn(sdk):
@@ -1387,17 +1403,25 @@ def test_sdk_session_error_422_content_filter_is_non_retryable_sanitized_provide
             execution.call(copilot_sdk.send, request(), timeout_seconds=5)
         err = raised.value
         assert err.code == "content_filter" and err.retryable is False
-        assert err.__cause__ is None
-        assert "Daybreak" not in str(err) and "D508" not in str(err)
+        assert isinstance(err.__cause__, ProviderError) and err.__cause__.code == "content_filter"
+        chain, reason = [], err
+        while reason is not None:
+            chain.append(reason)
+            reason = reason.__cause__ or (None if reason.__suppress_context__ else reason.__context__)
+        assert not any(word in str(item) for item in chain for word in ("Daybreak", "D508"))
         assert policy.allows(1, err) is False
-        assert execution.receipts[-1].category == "provider"
-        assert execution.receipts[-1].failure_code == "content_filter"
+        # The account lists none of the models that stand in for a refusal, so only the first call was sent.
+        refused, *stand_ins = execution.receipts
+        assert (refused.category, refused.failure_code) == ("provider", "content_filter")
+        assert stand_ins and {row.failure_code for row in stand_ins} == {"model_unavailable"}
+        assert sdk.sends == 1 and sdk.starts == sdk.stops == len(execution.receipts)
         # Subsequent turn on the same worker_scope recovers cleanly with a fresh client.
         sdk.session_events = []
         sdk.failure = None
         recovered = copilot_sdk.send(request(), timeout_seconds=5)
         assert recovered.proposal == VALUE
-    assert (sdk.starts, sdk.stops, sdk.sends) == (2, 2, 2)
+    _copilot_worker.shutdown_copilot_worker_pool()
+    assert sdk.sends == 2 and sdk.starts == sdk.stops == len(execution.receipts) + 1
 
 
 def test_sdk_policy_blocked_warning_without_assistant_message_is_content_filter(sdk):
@@ -1693,6 +1717,8 @@ def test_long_context_tier_selected_when_request_exceeds_standard_prompt_limit(s
     copilot_sdk.send(replace(request(), max_input_tokens=128_000), timeout_seconds=5)
     assert "context_tier" not in sdk.options
 
+    # A warm client keeps its model list for a while, so the changed prices need a new client.
+    _copilot_worker.shutdown_copilot_worker_pool()
     sdk.billing = SimpleNamespace(token_prices=SimpleNamespace(max_prompt_tokens=272_000, long_context=None))
     copilot_sdk.send(replace(request(), max_input_tokens=800_000), timeout_seconds=5)
     assert "context_tier" not in sdk.options
@@ -2020,7 +2046,8 @@ def test_unrequested_prompt_budget_downgrade_rotates_client_and_recovers(sdk, mo
         assert res.proposal == VALUE
         assert sdk.session_count == 3 and sdk.sends == 3
         assert sdk.starts == 2 and sdk.stops == 1
-    assert sdk.stops == 2
+    _copilot_worker.shutdown_copilot_worker_pool()
+    assert sdk.starts == sdk.stops == 2
 
 
 def test_genuine_prompt_budget_or_compaction_overflow_raises_model_token_cap(sdk):
