@@ -3016,6 +3016,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   Progress (2026-12-16, `feat/audit-remediation`): the 3.12-only nested-quote f-string in
   `reporting/html.py` was removed (`452de29d2`) and its stale `ruff:invalid-syntax` baseline entry
   pruned; execution on an actual Python 3.11 interpreter remains open.
+  Progress (2026-12-31, `7de4f665f`): the nested quotes in `lean/determination/frame.py` were
+  removed. `ruff check src scripts tests tools --target-version py311 --select F7` still reports
+  3.12-only f-strings in four places: `src/appsec_review/config/loader.py:2612`,
+  `src/appsec_review/inference/response_contract.py:1337`,
+  `src/appsec_review/reporting/suite/model_lane.py:2091` and
+  `tests/test_run_upkeep_windows.py:390`.
 ### T-161 — Revalidate unchanged descendants at dispatch instead of invalidating them at plan time
 
 - **State:** done (2026-11-13, repair-reuse: REVALIDATE in `runtime/resume.py`, `equivalent_upstreams` in `runtime/equivalence.py`)
