@@ -2,11 +2,14 @@
 
 ``build`` makes a small file from a program store. It has every place where outside input is known to enter, and for each
 function the function before it on the best known way from such a place. So a route is read step by step, and none is stored in
-full. There are two ways for a function:
+full. There are four ways for a function:
 
 - the one of the issue gate (``sweep.run``): from any function that is known to hold outside data,
 - ``near``: from a function that reads or receives the data itself. It is there because the first way often starts where a data
-  flow was shown to end, and that doesn't say where the data came in.
+  flow was shown to end, and that doesn't say where the data came in,
+- ``remote`` and ``local``: the one with the fewest steps, however well they are established, from a function that receives the
+  data from a network or another process, or gets it from this machine (``LOCAL``). The first two ways prefer proved steps, so
+  they can be much longer, and one from a file can hide one from a network.
 
 ``Routes`` reads such a file together with its store. Whatever is missing here is unknown and never ruled out: the stores don't
 have all calls.
@@ -32,11 +35,13 @@ from .query import View
 from .store import CORE_VERSION, KINDS, Meter, Program, Progress, StoreError, numbers, packed, short_name
 from .sweep import CERTAIN, DATA, HANDED_BACK, POSSIBLE, RULES, Graph, Pass, run
 
-FORMAT = "appsec-review/input-routes/1"
+FORMAT = "appsec-review/input-routes/2"
 READ, DECLARED, PASSED_ON = "read", "declared", "passed_on"
 #: How the input gets into the function of an entry place. Only the first two are places where it comes in from outside.
 ARRIVALS = (READ, DECLARED, PASSED_ON)
 SOURCES = ("network", "ipc", "file", "command_line", "environment")
+#: Input that is already on the machine. Everything else counts as remote, also input from a place that isn't known.
+LOCAL = frozenset(("file", "command_line", "environment"))
 FAR = 0xFFFFFFFF                    # the distance of a function without a known route
 WALK = 5_000                        # functions that ``reaches`` finds at most
 OTHER_WAYS = 500                    # callers of a function that are looked at for another route
@@ -136,6 +141,10 @@ def build(store: Path, output: Path, progress: Progress | None = None) -> dict[s
         entries = _entries(program)
         with meter.phase("near"):
             near = _near(graph, {entry.function for entry in entries if entry.arrival != PASSED_ON})
+        with meter.phase("shortest"):
+            shortest = {name: _shortest(graph, {entry.function for entry in entries
+                                                if entry.arrival != PASSED_ON and (entry.source in LOCAL) == (name == "local")})
+                        for name in ("remote", "local")}
         with meter.phase("turn_round"):
             start, sources = graph.callers()
         gate_distance = distances(found.order, found.parent)
@@ -150,11 +159,14 @@ def build(store: Path, output: Path, progress: Progress | None = None) -> dict[s
             "functions": program.count, "entries": len(entries), "entries_by_arrival": by_arrival,
             "functions_with_route": sum(distance != FAR for distance in gate_distance),
             "functions_with_route_from_arrival": sum(distance != FAR for distance in near_distance),
+            "functions_with_remote_route": sum(map(bool, shortest["remote"].order)),
         }
         with meter.phase("write"):
             _write(output, meta, entries, {
                 "order": found.order, "near_order": near.order, "parent": found.parent, "near_parent": near.parent,
-                "distance": gate_distance, "near_distance": near_distance, "callers_start": array("I", start), "callers": sources})
+                "distance": gate_distance, "near_distance": near_distance,
+                **{f"{name}_parent": way.parent for name, way in shortest.items()},
+                **{f"{name}_distance": distances(way.order, way.parent) for name, way in shortest.items()}, "callers_start": array("I", start), "callers": sources})
     return {**meta, "seconds": meter.phases}
 
 
@@ -174,6 +186,19 @@ def _near(graph: Graph, arrivals: Iterable[int]) -> Pass:
     found = Pass(graph)
     reached = found.certain(found.start(arrivals, CERTAIN), CERTAIN)
     found.spread(found.step(reached, True, POSSIBLE), POSSIBLE, reached)
+    return found
+
+
+def _shortest(graph: Graph, arrivals: Iterable[int]) -> Pass:
+    """The way with the fewest recorded steps. Among those of one length, one with proved steps only comes first."""
+    found = Pass(graph)
+    proved, other = found.start(arrivals, CERTAIN), []
+    binaries = (False, True) if graph.from_binaries else (False,)
+    while proved or other:
+        following = [number for binary in binaries for number in found.step(proved, False, CERTAIN, binary)]
+        other = [number for sources, possible in ((proved, True), (other, False), (other, True))
+                 for binary in binaries for number in found.step(sources, possible, POSSIBLE, binary)]
+        proved = following
     return found
 
 
@@ -270,13 +295,18 @@ class Routes:
             self.close()
             raise
         count = self.program.count
-        self.distance, self.near_distance = (_Numbers(self.index, name, count) for name in ("distance", "near_distance"))
+        self.distance, self.near_distance, self.remote_distance, self.local_distance = (
+            _Numbers(self.index, name, count) for name in ("distance", "near_distance", "remote_distance", "local_distance"))
         self._start = _Numbers(self.index, "callers_start", count + 1)
         self._sources = _Numbers(self.index, "callers", self._start[count] if count else 0)
         self.gate = View(self.program, _Numbers(self.index, "order", count), _Numbers(self.index, "parent", count),  # type: ignore[arg-type]
                          self.meta["anywhere"], self.meta["open_calls"])
         self.near = View(self.program, _Numbers(self.index, "near_order", count), _Numbers(self.index, "near_parent", count),  # type: ignore[arg-type]
                          (), ())
+        self.remote, self.local = (View(self.program, b"", _Numbers(self.index, f"{name}_parent", count), (), ())  # type: ignore[arg-type]
+                                   for name in ("remote", "local"))
+        self._distances = {self.gate: self.distance, self.near: self.near_distance, self.remote: self.remote_distance,
+                           self.local: self.local_distance}
 
     def __enter__(self) -> Routes:
         return self
@@ -326,19 +356,21 @@ class Routes:
         return found
 
     def inside(self, path: str, ranges: Iterable[tuple[int, int]] = ()) -> list[int]:
-        """The functions with a body that start in a file, or in one of these parts of it."""
+        """The functions with a body that are in a file, or have at least one line in one of these parts of it."""
         ranges = list(ranges)
-        return [number for file in self.program.files(path) for number, start in self.program.store.execute(
-            "SELECT id,start_line FROM functions WHERE file=? AND has_body=1 ORDER BY id", (file,))
-            if not ranges or any(first <= start <= last for first, last in ranges)]
+        return [number for file in self.program.files(path) for number, start, end in self.program.store.execute(
+            "SELECT id,start_line,end_line FROM functions WHERE file=? AND has_body=1 ORDER BY id", (file,))
+            if not ranges or any(start <= last and max(start, end) >= first for first, last in ranges)]
 
     # Routes -------------------------------------------------------------------------------------------
 
     def routes(self, function: int, *, from_arrival: bool = False) -> Iterator[Route]:
-        """Known ways of outside input to a function, the best first and each only once: the gate's, the one from where the
-        input comes in (``from_arrival``: this one first), and then one through each other caller that has one."""
+        """Known ways of outside input to a function, the best first and each only once: the gate's, those from where the input
+        comes in (``from_arrival``: these first), and then one through each other caller that has one."""
         seen: set[tuple[int, ...]] = set()
-        ways = [(view, chain) for view in ((self.near, self.gate) if from_arrival else (self.gate, self.near)) if (chain := self._chain(view, function))]
+        arriving = (self.near, self.remote, self.local)
+        ways = [(view, chain) for view in ((*arriving, self.gate) if from_arrival else (self.gate, *arriving))
+                if (chain := self._chain(view, function))]
         first = {chain[-2] for _view, chain in ways if len(chain) > 1}
         for view, chain in ways:
             if (key := tuple(chain)) not in seen:
@@ -358,21 +390,33 @@ class Routes:
                 seen.add(key)
                 yield self._route(view, [*chain, function])
 
+    def nearest(self, function: int, *, remote: bool) -> Route | None:
+        """The way with the fewest known steps from where input comes in, however well the steps are established."""
+        view = self.remote if remote else self.local
+        chain = self._chain(view, function)
+        return self._route(view, chain) if chain else None
+
+    def caller_count(self, function: int) -> int:
+        return self._start[function + 1] - self._start[function]
+
     def callers(self, function: int, limit: int) -> list[int]:
         """Functions that are recorded to call or to use this one."""
         low, high = self._start[function], self._start[function + 1]
         return self._sources[low:min(high, low + limit)]
 
     def _chain(self, view: View, function: int) -> list[int]:
-        return view.chain(function) if view.order[function] in _WITH_ROUTE else []
+        return view.chain(function) if self._distances[view][function] != FAR else []
 
     def _route(self, view: View, chain: list[int]) -> Route:
         entries = self.entries_of(chain[0])
         if view is self.gate:
             best = self.index.execute(f"SELECT {_COLUMNS} FROM entries WHERE function=? {_BEST}", (chain[0],)).fetchone()  # noqa: S608
             entry = Entry(*best)
-        else:
+        elif view is self.near:
             entry = entries[0]
+        else:
+            entry = next(entry for entry in entries
+                         if entry.arrival != PASSED_ON and (entry.source in LOCAL) == (view is self.local))
         steps = [self.step(chain[0])]
         steps += [self.step(target, view.step(before, target)) for before, target in zip(chain, chain[1:])]
         return Route(entry, tuple(steps))

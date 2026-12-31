@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 
 import pytest
 
@@ -150,5 +151,54 @@ def test_an_index_of_another_store_is_refused(make):
 
 def test_functions_in_a_part_of_a_file(make):
     routes = make(functions=[*FUNCTIONS, function("late", 50, path="src/copy.cpp")])
-    assert routes.inside("src/copy.cpp") == [number(routes, "copy"), number(routes, "late")] or len(routes.inside("src/copy.cpp")) == 2
-    assert routes.inside("src/copy.cpp", [(40, 60)]) == [number(routes, "late")]
+    copy, late = number(routes, "copy"), number(routes, "late")     # lines 1 to 9 and 50 to 58
+    assert set(routes.inside("src/copy.cpp")) == {copy, late}
+    assert routes.inside("src/copy.cpp", [(40, 60)]) == [late]
+    # A long function belongs to each part that has a line of it.
+    assert [routes.inside("src/copy.cpp", [part]) for part in ((9, 20), (10, 49), (55, 90), (59, 90))] == [[copy], [], [late], []]
+
+
+FILE = Root("other", "untrusted_input", source="file", detail="fread, argument 0", path="src/other.cpp", line=3)
+
+
+def test_the_way_with_the_fewest_steps_is_kept_next_to_the_best_proved_one(make):
+    edges = [Edge("receive", "alone", "direct_call"), Edge("alone", "parse", "direct_call"), Edge("parse", "copy", "direct_call"),
+             Edge("receive", "copy", "pointer_call"), Edge("other", "copy", "direct_call")]
+    routes = make(edges, (MAIN, RECEIVE, FILE))
+    copy = number(routes, "copy")
+    # The proved way from the file is the shorter one of the two kinds, and hides the network in the first two ways.
+    assert way(next(routes.routes(copy))) == ["other", "copy"]
+    near, local = routes.nearest(copy, remote=True), routes.nearest(copy, remote=False)
+    assert (way(near), near.entry.source, near.established) == (["receive", "copy"], "network", False)
+    assert (way(local), local.entry.source, local.established) == (["other", "copy"], "file", True)
+    assert (routes.remote_distance[copy], routes.local_distance[copy], routes.remote_distance[number(routes, "other")]) == (1, 1, FAR)
+    assert ["receive", "copy"] in [way(route) for route in routes.routes(copy, from_arrival=True)]
+    assert routes.caller_count(copy) == 3
+
+
+def test_a_function_with_two_kinds_of_input_starts_ways_of_both(make):
+    routes = make(EDGES, (MAIN, RECEIVE, Root("receive", "untrusted_input", source="file", detail="fread", path="src/receive.cpp", line=5),
+                          Root("handle", "untrusted_input", source="", detail="read, argument 1", path="src/handle.cpp", line=2)))
+    parse, copy = number(routes, "parse"), number(routes, "copy")
+    assert [routes.nearest(parse, remote=remote).entry.source for remote in (True, False)] == ["network", "file"]
+    # A place of unknown kind is not taken for a local one.
+    assert routes.nearest(copy, remote=True).entry.source == "" and routes.nearest(copy, remote=True).steps[0].name == "handle"
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_fewest_steps_are_what_a_search_over_all_edges_finds(make, seed):
+    chance = random.Random(seed)
+    names = [f"f{at}" for at in range(14)]
+    kinds = ("direct_call", "pointer_call", "virtual_call_single", "input_returned")
+    pairs = {(chance.choice(names), chance.choice(names)) for _ in range(24)}
+    edges = [Edge(a, b, chance.choice(kinds)) for a, b in sorted(pairs) if a != b]
+    roots = [Root(name, "untrusted_input", source=chance.choice(("network", "file")), detail="read", path=f"src/{name}.cpp", line=2)
+             for name in chance.sample(names, 3)]
+    routes = make(edges, (MAIN, *roots), functions=[function("main"), *map(function, names)])
+    for remote, kind, kept in ((True, "network", routes.remote_distance), (False, "file", routes.local_distance)):
+        level, found = {root.function for root in roots if root.source == kind}, {}
+        while level:
+            found |= dict.fromkeys(level, max(found.values(), default=-1) + 1)
+            level = {edge.target for edge in edges if edge.source in level} - found.keys()
+        assert {name: kept[number(routes, name)] for name in names} == {name: found.get(name, FAR) for name in names}
+        assert all(len(way(routes.nearest(number(routes, name), remote=remote))) == steps + 1 for name, steps in found.items())
