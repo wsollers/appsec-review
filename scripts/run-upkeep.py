@@ -943,6 +943,8 @@ def pack(root: Path, group: str, entries: list[Entry], work: Path, secrets: list
                             whole.update(chunk)
                             digest.update(chunk)
                             target.write(chunk)
+                            # A file cache full of run data makes WSL refuse new connections for minutes.
+                            os.posix_fadvise(source.fileno(), 0, source.tell(), os.POSIX_FADV_DONTNEED)
                             if writer.size + 2 * CHUNK > PART_BYTES:
                                 break
                     writer.part.members[name] = digest.hexdigest()
