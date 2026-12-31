@@ -191,6 +191,32 @@ def test_a_component_that_only_tests_does_not_ask_for_the_others(shared):
     assert not supported(packages["two"][0]) and len(supported(packages["one"][0])) == 4
 
 
+def shown_a_helper(package, name):
+    """Give the first question of a package a linked callee that the other component doesn't hold."""
+    package["evidence_references"] = [*package["evidence_references"], {
+        **package["evidence_references"][0], "evidence_id": name, "excerpt": f"def {name}(): pass"}]
+    package["call_context"] = {"rule": "linked", "unknown": [], "links": [{
+        "primary_evidence_id": supported(package)[0]["evidence_ids"][0], "evidence_id": name, "relation": "callee"}]}
+
+
+def test_two_components_that_each_hold_source_the_other_lacks_are_both_asked(shared):
+    _, packages, _ = shared
+    shown_a_helper(packages["one"][0], "check_owner")
+    shown_a_helper(packages["two"][0], "write_log")
+    assert ask_once(packages) == 3
+    assert [len(supported(packages[name][0])) for name in ("one", "two")] == [1, 4]
+
+
+def test_the_component_that_faces_the_network_asks_and_the_copy_names_the_other_roles(shared, tmp_path):
+    _, packages, _ = shared
+    packages["one"][0]["component"]["roles"] = ["network", "storage"]
+    assert ask_once(packages) == 4 and len(supported(packages["one"][0])) == 4
+    script = judged((None, packages["one"][0], None), ASSESSOR)
+    copy = assess(shared, tmp_path, script)["api"]
+    assert "component tool, for which it was asked, has the roles network, storage; this one has server" in copy[
+        "limitations"]
+
+
 def test_the_component_that_is_shown_more_source_asks(shared):
     _, packages, _ = shared
     package = packages["one"][0]

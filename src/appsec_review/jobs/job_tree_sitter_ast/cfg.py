@@ -24,7 +24,7 @@ from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.atomic import timed_fsync
 
 CFG_SCHEMA = "appsec-review/tree-sitter-cfg/1"
-CFG_BUILDER_IDENTITY = "appsec-review/tree-sitter-cfg-builder/1"
+CFG_BUILDER_IDENTITY = "appsec-review/tree-sitter-cfg-builder/2"
 
 EDGE_KINDS = (
     "entry",
@@ -124,6 +124,38 @@ CALL_NODE_TYPES: frozenset[str] = frozenset({
 IDENTIFIER_TYPES: frozenset[str] = frozenset({
     "identifier", "simple_identifier", "field_identifier", "property_identifier",
     "variable_name", "name", "shorthand_property_identifier",
+})
+
+C_DECLARATOR_TYPES: frozenset[str] = frozenset({
+    "array_declarator", "attributed_declarator", "function_declarator", "parenthesized_declarator",
+    "pointer_declarator", "pointer_type_declarator", "reference_declarator", "variadic_declarator",
+})
+C_DECLARED_NAME_TYPES: frozenset[str] = frozenset({
+    "destructor_name", "field_identifier", "identifier", "operator_cast", "operator_name",
+    "qualified_identifier", "template_function", "template_method",
+})
+C_PARAMETER_TYPES: frozenset[str] = frozenset({
+    "optional_parameter_declaration", "parameter_declaration", "variadic_parameter_declaration",
+})
+# Microsoft source annotations are macros the grammar reads as the parameter's type.
+_C_SOURCE_ANNOTATION_RE = re.compile(
+    r"_(?:In|Out|Inout|Outptr|COM_Outptr|Reserved|Frees_ptr|Pre|Post|Ret|Printf_format_string)[A-Za-z_]*_"
+    r"|__(?:in|out|inout|deref)[a-z_]*|IN|OUT"
+)
+
+PARAMETER_NAME_TYPES: frozenset[str] = frozenset({
+    "identifier", "simple_identifier", "variable_name", "shorthand_field_identifier",
+    "shorthand_property_identifier_pattern",
+})
+PARAMETER_LIST_FIELDS: frozenset[str] = frozenset({
+    "parameters", "formal_parameters", "parameter_list", "parameter", "receiver",
+})
+PARAMETER_DETAIL_FIELDS: frozenset[str] = frozenset({
+    "decorator", "default_value", "key", "right", "type", "value",
+})
+PARAMETER_DETAIL_TYPES: frozenset[str] = frozenset({
+    "annotation", "attribute", "attribute_list", "decorator", "function_type", "modifiers",
+    "parameter_modifiers", "type_annotation",
 })
 
 BLOCK_WRAPPER_TYPES: frozenset[str] = frozenset({
@@ -687,6 +719,7 @@ class FileCfgResult:
     source_identity: str
     file_sha256: str
     functions: list[FunctionCfg]
+    omitted_functions: int = 0
 
     @property
     def total_nodes(self) -> int:
@@ -906,8 +939,133 @@ def synthesize_file_cfg(
         if str(item["type"]) in fn_types
     )
     fn_ordinal_set = set(fn_ordinals)
-    if len(fn_ordinals) > effective_max_functions:
-        fn_ordinals = fn_ordinals[:effective_max_functions]
+    omitted_functions = max(0, len(fn_ordinals) - effective_max_functions)
+    fn_ordinals = fn_ordinals[:effective_max_functions]
+
+    def ordinal_of(node: Mapping[str, Any]) -> tuple[int, ...]:
+        return tuple(int(v) for v in node["ordinal_path"])
+
+    def inner_c_declarator(node: Mapping[str, Any]) -> dict[str, Any] | None:
+        """One step from a C/C++ declaration or declarator towards the name it declares."""
+        ch_list = children.get(ordinal_of(node), ())
+        kind = str(node["type"])
+        field_name = "name" if kind == "qualified_identifier" else "declarator"
+        inner = next((c for c in ch_list if c.get("field") == field_name), None)
+        if inner is not None or kind not in C_DECLARATOR_TYPES:
+            return inner
+        # reference, parenthesized and variadic declarators carry no field on the inner declarator.
+        accepted_types = C_DECLARATOR_TYPES | C_DECLARED_NAME_TYPES
+        if kind == "pointer_type_declarator":
+            accepted_types |= {"type_identifier"}
+        return next((c for c in reversed(ch_list) if not c.get("field") and str(c["type"]) in accepted_types), None)
+
+    def c_function_declarator(fn_node: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The declarator that declares the function itself.
+
+        A function that returns a function pointer nests its own declarator in the returned type's, so
+        the innermost one on the way to the name is the function's.
+        """
+        found = None
+        step = inner_c_declarator(fn_node)
+        while step is not None:
+            if str(step["type"]) in {"function_declarator", "lambda_declarator", "abstract_function_declarator"}:
+                found = step
+            step = inner_c_declarator(step)
+        return found
+
+    def misplaced_c_parameter_name(node: Mapping[str, Any], following: Mapping[str, Any] | None) -> str | None:
+        """The name in ``_In_ HANDLE name``: the parser reports it as an error after the parameter."""
+        if following is None or str(following["type"]) != "ERROR":
+            return None
+        between = raw_bytes[int(node["end_byte"]):int(following["start_byte"])]
+        parts = children.get(ordinal_of(following), ())
+        if between.strip() or len(parts) != 1 or str(parts[0]["type"]) != "identifier":
+            return None
+        return slice_text(parts[0], 64)
+
+    def c_parameter_names(fn_node: Mapping[str, Any]) -> tuple[str, ...]:
+        """Named parameters in order. ``void``, ``...`` and unnamed parameters define nothing."""
+        declarator = c_function_declarator(fn_node)
+        if declarator is None:
+            return ()
+        param_list = next(
+            (c for c in children.get(ordinal_of(declarator), ()) if c.get("field") == "parameters"), None,
+        )
+        if param_list is None:
+            return ()
+        names: list[str] = []
+        entries = children.get(ordinal_of(param_list), ())
+        for index, entry in enumerate(entries):
+            param: Mapping[str, Any] | None = entry
+            if str(entry["type"]) == "explicit_object_parameter_declaration":
+                param = next(
+                    (c for c in children.get(ordinal_of(entry), ()) if str(c["type"]) in C_PARAMETER_TYPES), None,
+                )
+            if param is None:
+                continue
+            name = ""
+            if str(param["type"]) == "identifier":
+                name = slice_text(param, 64)
+            elif str(param["type"]) in C_PARAMETER_TYPES:
+                leaf = None
+                step = inner_c_declarator(param)
+                while step is not None:
+                    leaf = step
+                    step = inner_c_declarator(step)
+                if leaf is not None and str(leaf["type"]) in {"identifier", "type_identifier"}:
+                    name = slice_text(leaf, 64)
+                declared_type = next(
+                    (c for c in children.get(ordinal_of(param), ()) if c.get("field") == "type"), None,
+                )
+                if not name or (
+                    declared_type is not None and _C_SOURCE_ANNOTATION_RE.fullmatch(slice_text(declared_type, 64))
+                ):
+                    following = entries[index + 1] if index + 1 < len(entries) else None
+                    name = misplaced_c_parameter_name(param, following) or name
+            if name and name not in names:
+                names.append(name)
+        return tuple(names)
+
+    def parameter_names(fn_ord: tuple[int, ...]) -> tuple[str, ...]:
+        """Named parameters in order, without their types, default values, annotations or named results."""
+        if grammar in {"c", "cpp"}:
+            return c_parameter_names(by_ordinal[fn_ord])
+        names: list[str] = []
+        pending = [
+            ch for ch in children.get(fn_ord, ())
+            if ch.get("field") in PARAMETER_LIST_FIELDS
+            or (not ch.get("field") and "parameter" in str(ch["type"]) and "type_parameter" not in str(ch["type"]))
+        ]
+        roots = {ordinal_of(ch) for ch in pending}
+        pending.reverse()
+        while pending:
+            node = pending.pop()
+            if str(node["type"]) in PARAMETER_NAME_TYPES:
+                name = slice_text(node, 64)
+                if name and name not in names:
+                    names.append(name)
+                continue
+            node_ord = ordinal_of(node)
+            parts = children.get(node_ord, ())
+            if str(node["type"]) == "pair_pattern":
+                parts = [c for c in parts if c.get("field") == "value"]
+            elif str(node["type"]) == "function_value_parameters":
+                parts = [c for c in parts if str(c["type"]) == "parameter"]
+            elif node_ord not in roots:
+                for field_name in ("pattern", "name", "left"):
+                    declared = [c for c in parts if c.get("field") == field_name]
+                    if declared:
+                        parts = declared
+                        break
+                else:
+                    parts = [c for c in parts if c.get("field") not in PARAMETER_DETAIL_FIELDS]
+            else:
+                parts = [c for c in parts if c.get("field") not in PARAMETER_DETAIL_FIELDS]
+            pending.extend(
+                c for c in reversed(parts)
+                if ordinal_of(c) not in fn_ordinal_set and str(c["type"]) not in PARAMETER_DETAIL_TYPES
+            )
+        return tuple(names)
 
     def extract_function_name_and_meta(
         fn_ord: tuple[int, ...],
@@ -915,6 +1073,10 @@ def synthesize_file_cfg(
         fn_node = by_ordinal[fn_ord]
         name = ""
         probe = fn_ord
+        if grammar in {"c", "cpp"}:
+            declarator = c_function_declarator(fn_node)
+            if declarator is not None:
+                probe = ordinal_of(declarator)
         for _ in range(8):
             ch_list = children.get(probe, ())
             named_child = next(
@@ -922,7 +1084,11 @@ def synthesize_file_cfg(
                 None,
             )
             if named_child is None:
-                id_child = next((c for c in ch_list if c["type"] in IDENTIFIER_TYPES), None)
+                id_child = next(
+                    (c for c in ch_list
+                     if c["type"] in IDENTIFIER_TYPES and c.get("field") not in {"parameter", "body"}),
+                    None,
+                )
                 if id_child is not None:
                     name = slice_text(id_child, 128)
                 break
@@ -956,15 +1122,7 @@ def synthesize_file_cfg(
                         qualifiers.append(qtxt)
         qualified = "::".join([*qualifiers, name]) if qualifiers else name
 
-        params: list[str] = []
-        for ch in children.get(fn_ord, ()):
-            if ch.get("field") in {"parameters", "formal_parameters", "parameter_list"} or "parameter" in str(ch["type"]):
-                for ord_p in subtree_ordinals(tuple(int(v) for v in ch["ordinal_path"]), fn_ordinal_set):
-                    pnode = by_ordinal[ord_p]
-                    if pnode["type"] in IDENTIFIER_TYPES and len(params) < 16:
-                        ptxt = slice_text(pnode, 64)
-                        if ptxt and ptxt not in params and ptxt != name:
-                            params.append(ptxt)
+        params = parameter_names(fn_ord)
 
         decorators: list[str] = []
         check_ords = [fn_ord]
@@ -992,7 +1150,7 @@ def synthesize_file_cfg(
             "main", "ServeHTTP", "doGet", "doPost", "doPut", "doDelete", "handle", "handler",
         }
         route_str = decorators[0] if (decorators and _ROUTE_HINT_RE.search(" ".join(decorators))) else None
-        return name, qualified, tuple(params), tuple(decorators[:8]), is_entry, route_str
+        return name, qualified, params, tuple(decorators[:8]), is_entry, route_str
 
     def extract_calls_defs_uses(
         stmt_ord: tuple[int, ...],
@@ -2291,6 +2449,7 @@ def synthesize_file_cfg(
         source_identity=source_identity,
         file_sha256=file_sha256,
         functions=functions_out,
+        omitted_functions=omitted_functions,
     )
 
 

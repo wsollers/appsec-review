@@ -80,6 +80,9 @@ def _roles(package: Mapping[str, Any]) -> list[str]:
     return sorted(package["component"].get("roles") or ())
 
 
+_FACES_NETWORK = frozenset({"network", "application_api_server"})
+
+
 def _only_tests(package: Mapping[str, Any]) -> bool:
     return "test_development_only" in _roles(package)
 
@@ -87,8 +90,9 @@ def _only_tests(package: Mapping[str, Any]) -> bool:
 def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]], *, wider: bool = True) -> int:
     """Mark every question that another component already asks; return how many were marked.
 
-    The component that is shown the most asks it, then the one that may read the most files. A marked question names the
-    one that is asked.
+    The component that is shown the most asks it, then one that faces a network, then the one that may read the most
+    files. A marked question names the one that is asked, and how the roles of the two differ. The network counts only
+    between components with different roles, so it never changes who asks under the stricter rule.
     """
     questions: dict[str, list[tuple[dict[str, Any], int]]] = {}
     for packages in packages_by_batch.values():
@@ -103,7 +107,8 @@ def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]], *, wider
         order = sorted(
             ((_rests_on(package, package["proof_obligations"][position]), package, position)
              for package, position in candidates),
-            key=lambda value: (_only_tests(value[1]), -len(value[0].shown), -len(value[1].get("expansion_identities", ())),
+            key=lambda value: (_only_tests(value[1]), -len(value[0].shown),
+                               _FACES_NETWORK.isdisjoint(_roles(value[1])), -len(value[1].get("expansion_identities", ())),
                                str(value[1]["component"]["component_id"]), value[1]["row_id"], value[2]))
         askers: list[tuple[_Rests, dict[str, Any], int]] = []
         for rests, package, copy in order:
@@ -123,7 +128,9 @@ def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]], *, wider
                 "reason": f"asked once, for component {component}, which holds the same source; "
                           "no answer to that question was accepted",
                 "not_asked": {"why": "repeat", "row_id": asker["row_id"], "component_id": component,
-                              "obligation_id": asker["proof_obligations"][position]["obligation_id"]}}
+                              "obligation_id": asker["proof_obligations"][position]["obligation_id"],
+                              **({"asked_roles": _roles(asker), "own_roles": _roles(package)}
+                                 if _roles(asker) != _roles(package) else {})}}
             package["proof_obligations"] = items
             marked += 1
     return marked
@@ -259,10 +266,17 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                 "shared_answer_count": len(shared),
                 "shared_answers": [{"obligation_id": identity, "asked_row_id": key[0], "asked_obligation_id": key[1]}
                                    for identity, key in sorted(shared.items())],
-                "limitations": sorted({*decided["limitations"],
+                "limitations": sorted({*decided["limitations"], *_other_roles(package, shared),
                                        f"{len(shared)} answer(s) are those given for another component that holds "
                                        "the same source; they were not asked again"})}
     return [rows[row["row_id"]] for row in results]
+
+
+def _other_roles(package: Mapping[str, Any], shared: Mapping[str, Any]) -> set[str]:
+    """How the components that were asked differ from this one in what they do."""
+    marks = [item["not_asked"] for item in package["proof_obligations"] if item["obligation_id"] in shared]
+    return {f"component {mark['component_id']}, for which it was asked, has the roles {', '.join(mark['asked_roles']) or 'none'}; "
+            f"this one has {', '.join(mark['own_roles']) or 'none'}" for mark in marks if "asked_roles" in mark}
 
 
 def _never(*_: Any, **__: Any) -> Any:

@@ -186,6 +186,8 @@ class ScopeSeeds:
     total: int = 0
     dropped: int = 0
     folders: tuple[tuple[str, int, int], ...] = ()
+    # (severity, ends, ends left out) of the reported data flows, worst first.
+    flow_ends: tuple[tuple[str, int, int], ...] = ()
 
     @property
     def rows(self) -> tuple[tuple[str, int, int], ...]:
@@ -860,6 +862,12 @@ def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan
     gaps = []
     if scope_seeds.dropped:
         gaps.append(f"seed_limit_exceeded: {scope_seeds.dropped} of {scope_seeds.total} seeds dropped")
+    if any(left_out for _severity, _total, left_out in scope_seeds.flow_ends):
+        gaps.append(
+            f"flow_ends_left_out: {sum(row[2] for row in scope_seeds.flow_ends)} of "
+            f"{sum(row[1] for row in scope_seeds.flow_ends)} ends of reported flows were not seeded ("
+            + ", ".join(f"{severity} {left_out} of {total}"
+                        for severity, total, left_out in scope_seeds.flow_ends) + ")")
     if counts[UNRESOLVED]:
         gaps.append(unresolved_seed_gap(counts[UNRESOLVED], len(ledger)))
     if ledger and not counts[RESOLVED]:

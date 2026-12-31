@@ -16,7 +16,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from appsec_review.jobs.cataloging import MANIFEST_ECOSYSTEMS, MANIFEST_SUFFIX_ECOSYSTEMS, SOURCE_ECOSYSTEMS
+from appsec_review.jobs.cataloging import (
+    EARLIER_SOURCE_ECOSYSTEMS, MANIFEST_ECOSYSTEMS, MANIFEST_SUFFIX_ECOSYSTEMS, SOURCE_ECOSYSTEMS,
+)
 from appsec_review.jobs.component_ownership import Ownership, resolve_ownership
 from appsec_review.jobs.component_roots import Component
 from appsec_review.jobs.project_sources import SOLUTION_ECOSYSTEM, ProjectListing, settle_ownership
@@ -34,24 +36,25 @@ EXPOSURE_ORDER = ("target:network-service", "target:web-api", "target:mobile", "
                   "target:library", "target:build-tooling", "target:test-only")
 
 
-def ownership_rules() -> dict[str, Any]:
+def ownership_rules(ecosystems: Mapping[str, str] = SOURCE_ECOSYSTEMS) -> dict[str, Any]:
     """Versioned identity of the component-ownership rules, including the central ecosystem tables."""
     tables = {"manifest_names": MANIFEST_ECOSYSTEMS, "manifest_suffixes": MANIFEST_SUFFIX_ECOSYSTEMS,
-              "source_suffixes": SOURCE_ECOSYSTEMS}
+              "source_suffixes": ecosystems}
     return {"version": OWNERSHIP_RULES_VERSION,
             "tables_sha256": hashlib.sha256(canonical_json(tables)).hexdigest()}
 
 
 def decide_ownership(path: str | None, components: Iterable[Mapping[str, Any]],
-                     listing: ProjectListing) -> tuple[Ownership, Ownership]:
+                     listing: ProjectListing,
+                     ecosystems: Mapping[str, str] = SOURCE_ECOSYSTEMS) -> tuple[Ownership, Ownership]:
     """The folder decision for ``path`` and the decision with the project source lists."""
     components = tuple(components)
-    folder = resolve_ownership(path, components)
+    folder = resolve_ownership(path, components, ecosystems)
     near = [item for item in components if item["component_id"] in folder.candidates]
     projects = [item for item in near if item.get("ecosystem") != SOLUTION_ECOSYSTEM]
     candidates = folder
     if folder.status == "ambiguous" and projects and len(projects) < len(near):
-        candidates = resolve_ownership(path, projects)
+        candidates = resolve_ownership(path, projects, ecosystems)
     return folder, settle_ownership(
         candidates, listing.owners.get(path, ()) if path else (), explicit=listing.explicit,
         solutions=[item["component_id"] for item in near if item not in projects])
@@ -65,12 +68,13 @@ class FileOwners:
     listing: ProjectListing
     components: Mapping[str, Component]
     exposure: Mapping[str, int]
+    ecosystems: Mapping[str, str] = field(default_factory=lambda: SOURCE_ECOSYSTEMS)
     _found: dict[str, tuple[Component, ...]] = field(init=False, repr=False, compare=False, default_factory=dict)
 
     def __call__(self, path: str) -> tuple[Component, ...]:
         found = self._found.get(path)
         if found is None:
-            decision = decide_ownership(path, self.catalog, self.listing)[1]
+            decision = decide_ownership(path, self.catalog, self.listing, self.ecosystems)[1]
             owners = [self.components[item] for item in decision.component_ids]
             found = self._found[path] = tuple(sorted(owners, key=lambda item: self._order(path, item)))
         return found
@@ -101,7 +105,9 @@ def _load(documents: tuple[tuple[str, str], ...], components: tuple[Component, .
         return None
     if saved.get("target_snapshot") != target_snapshot:
         return "the source lists belong to a different target snapshot"
-    if saved.get("ownership_rules") != ownership_rules():
+    ecosystems = next((table for table in (SOURCE_ECOSYSTEMS, EARLIER_SOURCE_ECOSYSTEMS)
+                       if saved.get("ownership_rules") == ownership_rules(table)), None)
+    if ecosystems is None:
         return "the source lists were saved under different component ownership rules"
     by_identity = {item.identity: item for item in components}
     known = {item["component_id"]: by_identity.get(item["logical_id"]) for item in saved["components"]}
@@ -109,7 +115,7 @@ def _load(documents: tuple[tuple[str, str], ...], components: tuple[Component, .
         return "the source lists name components that the accepted catalog does not have"
     classes = {item["component_id"]: item["target_classes"] for item in read(COLLATION_DOCUMENT).get("components", ())}
     return FileOwners(tuple(saved["components"]), ProjectListing.from_record(saved["project_sources"]), known,
-                      {item.component_id: _exposure(classes.get(key, ())) for key, item in known.items()})
+                      {item.component_id: _exposure(classes.get(key, ())) for key, item in known.items()}, ecosystems)
 
 
 def owner_documents(documents: Iterable[Path]) -> tuple[tuple[str, str], ...]:

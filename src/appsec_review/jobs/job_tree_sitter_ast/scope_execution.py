@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 import ctypes
 from dataclasses import asdict, dataclass
@@ -56,6 +56,14 @@ _NORMALIZATION_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_NORMALIZATI
 _OUTPUT_LOAD_LOCK = threading.Lock()
 # Below this size, starting a process costs more than normalizing the scope here.
 _SEPARATE_PROCESS_MIN_OUTPUT_BYTES = 4 * 1024 * 1024
+# The parser container's memory in containers/tools/tree-sitter/tool.toml.
+_PARSER_MEMORY_MB = 1024
+# The parser holds a whole file; about 1.5 KiB per syntax node was measured, and deep nesting takes more.
+_PARSER_BYTES_PER_NODE = 2048
+# Normalizing takes some fifteen times the output's size. An output this large needs a parser with more memory
+# than the default, and only one of them is normalized at a time.
+_LARGE_OUTPUT_BYTES = 160 * 1024 * 1024
+_LARGE_NORMALIZATION_LOCK = threading.Lock()
 _DEFAULT_FILE_SHA256 = file_sha256
 _HEX64_CHARS = frozenset("0123456789abcdef")
 
@@ -569,6 +577,16 @@ def parse_scope(
         )
 
 
+def _parser_memory(files: Sequence[Mapping[str, Any]], max_nodes: int) -> str | None:
+    """The memory for the scope's largest file when it can need more than the parser's own limit.
+
+    A scope whose files don't fit together is halved, so only one file has to fit.
+    """
+    nodes = min(max_nodes, max((int(item.get("size_bytes", 0)) for item in files), default=0))
+    needed = -(-nodes * _PARSER_BYTES_PER_NODE // 2**20)
+    return f"{needed}m" if needed > _PARSER_MEMORY_MB else None
+
+
 def parse_scope_parts(
     unit: UnitContext,
     raw_scope: Mapping[str, Any],
@@ -882,7 +900,8 @@ def _parse_scope_scoped(
             execution = executor.execute(ExecutionRequest("tool-tree-sitter",
                 ("/opt/appsec/parser.py", "parse", "--request", "/scratch/request.json",
                  "--output", "/scratch/output.json"), target_root, scratch,
-                working_directory="/scratch", measurement=measurement))
+                working_directory="/scratch", measurement=measurement,
+                memory=_parser_memory(active_files, limits["max_nodes"])))
             if execution.exit_code != 0 or execution.timed_out or execution.oom_killed:
                 if owns_batch_slot and parser_cache is not None and batch_key is not None:
                     owns_batch_slot = False
@@ -929,7 +948,8 @@ def _parse_scope_scoped(
             parser_cache.finish(batch_key, None)
         staged_overrides.clear()
 
-    with _NORMALIZATION_SEMAPHORE:
+    large_output = output_path.stat().st_size >= _LARGE_OUTPUT_BYTES
+    with _LARGE_NORMALIZATION_LOCK if large_output else nullcontext(), _NORMALIZATION_SEMAPHORE:
         container_output: Any = None
         source_bytes: dict[str, bytes] | None = None
         separate_process = output_path.stat().st_size >= _SEPARATE_PROCESS_MIN_OUTPUT_BYTES

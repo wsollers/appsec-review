@@ -463,7 +463,7 @@ The stack passes its path in `APPSEC_REVIEW_EXCLUSIONS_FILE`, and each run recor
 configuration layers. It may set only `[exclusions]` and the job-level exclusion tables above,
 `[risk_exceptions]`, `[timeouts]`, and a fixed list of settings that depend on the host: the
 Windows build script, imported CodeQL databases, CodeQL time, memory and thread limits, code graph
-export limits, limits of some late jobs, the results repository, and the source folders the review
+export limits, limits of the syntax trees and of some late jobs, the results repository, and the source folders the review
 skips. `local_exclusions_keys` in
 [`config/loader.py`](../../src/appsec_review/config/loader.py) is the authority; anything else is
 refused when the configuration is loaded. `scripts/host-limits.sh` is a separate tool: it proposes

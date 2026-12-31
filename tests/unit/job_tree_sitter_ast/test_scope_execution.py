@@ -16,10 +16,11 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.container_runtime import ExecutionResult, load_catalog
-from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope
+from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope, scope_execution
 from appsec_review.jobs.job_tree_sitter_ast.job import _grammar_locks
 from appsec_review.jobs.job_tree_sitter_ast.normalize import NORMALIZER_SCHEMA
 from appsec_review.jobs.job_tree_sitter_ast.scope_execution import (
+    _PARSER_MEMORY_MB,
     _validate_container_output,
     _write_container_request,
     parse_scope,
@@ -530,6 +531,50 @@ def test_out_of_memory_scope_is_halved_until_only_the_file_that_cannot_fit_is_mi
     assert len({result["scope_id"] for result in results} | {scope.scope_id}) == len(results) + 1
     assert {result["split_from"] for result in results} == {scope.scope_id}
     assert [name for name, _ in events] == ["TREE_SITTER_SCOPE_SPLIT"] * (len(results) - 1)
+
+
+@pytest.mark.parametrize(("max_nodes", "sizes", "memory"), [
+    (200_000, {"huge.py": 1_600_000}, None),
+    (1_500_000, {"small.py": 40, "medium.py": 500_000}, None),
+    (1_500_000, {"small.py": 40, "huge.py": 1_600_000}, "2930m"),
+])
+def test_parser_gets_more_memory_only_for_a_file_that_can_need_it(
+    tmp_path: Path, max_nodes: int, sizes: dict[str, int], memory: str | None,
+) -> None:
+    target = tmp_path / "target"
+    unit, owner, asset_lock, image_id = _make_unit(tmp_path, target)
+    unit.job.config = replace(unit.job.config, settings={**unit.job.config.settings, "max_nodes_per_file": max_nodes})
+    asked = []
+
+    class RecordingExecutor(_FakeScopeExecutor):
+        def execute(self, request: Any) -> ExecutionResult:
+            asked.append(request.memory)
+            return super().execute(request)
+
+    fake = RecordingExecutor(image_id=image_id, asset_lock=asset_lock)
+    with publication_scope_for_owner(owner):
+        result = parse_scope(unit, asdict(_sized_scope(target, sizes)), lambda _: fake)  # type: ignore[arg-type]
+    assert result["counts"]["files_parsed"] == len(sizes)
+    assert asked == [memory]
+    assert load_catalog(ROOT).tool("tool-tree-sitter").memory == f"{_PARSER_MEMORY_MB // 1024}g"
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_only_one_large_parser_output_is_normalized_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, large: bool,
+) -> None:
+    target = tmp_path / "target"
+    unit, owner, asset_lock, image_id = _make_unit(tmp_path, target)
+    if large:
+        monkeypatch.setattr(scope_execution, "_LARGE_OUTPUT_BYTES", 1)
+    held = []
+    normalize = scope_execution.normalize_scope
+    monkeypatch.setattr(scope_execution, "normalize_scope", lambda **arguments: (
+        held.append(scope_execution._LARGE_NORMALIZATION_LOCK.locked()), normalize(**arguments))[1])
+    fake = _FakeScopeExecutor(image_id=image_id, asset_lock=asset_lock)
+    with publication_scope_for_owner(owner):
+        parse_scope(unit, asdict(_sized_scope(target, {"a.py": 40})), lambda _: fake)  # type: ignore[arg-type]
+    assert held == [large]
 
 
 @pytest.mark.parametrize(("failure", "cause"), [

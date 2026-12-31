@@ -295,6 +295,7 @@ class _OpenSource:
     lines: list[str]
     key_markers: tuple[tuple[int, bool], ...]
     subjects: dict[tuple[int, int], list[SourceSubject]] | None = None
+    late: dict[tuple[int, int], list[SourceSubject]] | None = None
 
     @classmethod
     def of(cls, data: bytes, *, source_file: bool) -> _OpenSource:
@@ -373,6 +374,8 @@ class EvidenceResolver:
         self.max_source_lines = max_source_lines
         self._subject_cache: dict[tuple[str, tuple[Range, ...]], tuple[SourceSubject, ...]] = {}
         self._parse_gap_cache: dict[tuple[str, str], tuple[str, ...]] = {}
+        # Whether functions that only the second reading of a C/C++ file finds are known (see ``c_heads``).
+        self.reads_late = True
         self._late_cache: dict[tuple[str, tuple[Range, ...]],
                                tuple[tuple[SourceSubject, ...], tuple[tuple[int, int], ...]]] = {}
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
@@ -753,7 +756,7 @@ class EvidenceResolver:
                 if (sha, off) not in self._subject_cache:
                     text = without_lines(workbench_text(data), off)
                     self._subject_cache[sha, off] = parse_subjects(text, language=language)
-                    if language == C_CPP:  # The scanner still holds this file's result.
+                    if language == C_CPP and self.reads_late:  # The scanner still holds this file's result.
                         self._late_cache[sha, off] = parse_late(text), unread_blocks(text)
         return self._subject_cache[sha, off]
 
@@ -861,13 +864,16 @@ class EvidenceResolver:
                     try:
                         for item in self._subjects(opened.data, location["file_sha256"], language):
                             opened.subjects.setdefault((item.first, item.last), []).append(item)
-                        if language == c_subjects.LANGUAGE:
-                            late, _ = self._late_subjects(opened.data, location["file_sha256"])
-                            for span in {(item.first, item.last) for item in late} - set(opened.subjects):
-                                opened.subjects[span] = [item for item in late if (item.first, item.last) == span]
                     except (SyntaxError, ValueError, RecursionError):
                         pass
-                complete = opened.subjects.get((start, end))
+                if self.reads_late and language == C_CPP and opened.late is None and (start, end) not in opened.subjects:
+                    opened.late = {}
+                    try:
+                        for item in self._late_subjects(opened.data, location["file_sha256"])[0]:
+                            opened.late.setdefault((item.first, item.last), []).append(item)
+                    except (ValueError, RecursionError):
+                        pass
+                complete = opened.subjects.get((start, end)) or (opened.late or {}).get((start, end))
                 if complete:
                     subject = min(complete, key=lambda item: (item.kind != "module", item.name))
                     source_subject = {**subject.record(), "complete": True,
@@ -1679,6 +1685,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                             manifest_sha256=core.manifest_sha256, dispositions=settings.source_dispositions,
                             selection=getattr(core, "selection", None))
     resolver = EvidenceResolver(core, scope, max_source_lines=settings.max_source_lines)
+    resolver.reads_late = settings.handler_questions
     # A record without an own index is looked up in every shard, and checked in all of them on each reuse.
     if keep_open := getattr(core, "keep_every_shard_open", None):
         keep_open()
@@ -1906,5 +1913,6 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         **({"library_files": libraries} if libraries else {}),
         **({"handlers": sets.handlers} if sets.handlers else {}),
         **({"unread_blocks": sets.unread} if sets.unread else {}),
+        **({"messages_not_checked": sets.undefined + sets.unsure} if sets.undefined or sets.unsure else {}),
         **left_out,
     }

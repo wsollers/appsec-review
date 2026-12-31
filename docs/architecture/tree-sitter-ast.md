@@ -210,7 +210,7 @@ Guard pages can be empty when their candidate budget is exhausted: the advancing
 explicit gap require continuation, not a conclusion of absence. Coverage gaps are page-local;
 they describe examined functions, not unvisited functions on later pages.
 
-Scope checkpoints bind `cfg_builder.algorithm` (`appsec-review/tree-sitter-cfg-builder/1`) and
+Scope checkpoints bind `cfg_builder.algorithm` (`appsec-review/tree-sitter-cfg-builder/2`) and
 the builder's actual `max_nodes_per_function` in their fingerprint and metadata. Builder semantics
 have their own identity, separate from the unchanged CFG and normalizer domain schemas. A changed
 algorithm or node bound selects new artifact paths rather than reusing/overwriting the old

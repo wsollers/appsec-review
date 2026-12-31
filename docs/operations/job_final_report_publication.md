@@ -19,8 +19,8 @@ from build checks or turn a publication status into permission to ship.
 
 Markdown, HTML and PDF also show the certified
 [`review_scope`](../architecture/filtered-issue-stream.md#what-the-reports-show): totals and excerpts of the
-issues that weren't examined further, and how many OWASP controls have a result. If no control was assessed, they
-say so. `final-report.json` and `findings.sarif` don't contain this.
+issues that weren't examined further, how many OWASP controls have a result, and how much code and how many
+message handlers no question was asked about. If no control was assessed, they say so. `final-report.json` and `findings.sarif` don't contain this.
 
 <!-- generated:begin job=job_final_report_publication -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

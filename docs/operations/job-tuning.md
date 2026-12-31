@@ -152,6 +152,7 @@ The same file takes these other tables. Any other key is refused, and the messag
 | `job_inference_security_review` | `source_dispositions.{vendored,sdk,generated,test}` |
 | `job_source_history_analysis` | `filters.{generated,lockfile,fixture,documentation,vendored,test}` |
 | `job_codeql_analysis` | `external_databases`, `export_queries`, `windows_analysis`, `minimum_codeql_query_level`, `csharp_source_fallback`, `csharp_threat_models`, and its time, thread and memory limits |
+| `job_tree_sitter_ast` | [limits per file and per scope](#very-large-source-files): `max_file_bytes`, `max_nodes_per_file`, `max_nodes_per_scope`, `max_source_bytes_per_scope`, `max_cfg_functions_per_file`, `max_cfg_blocks_per_function`, `max_cfg_edges_per_function` |
 | `job_code_graph_index` | the numeric limits under `graph` |
 | `job_independent_review_club` | `coordination.max_areas_per_run` |
 | `job_threat_model_generation` | the limits on the size of the model: `max_processes`, `max_data_stores`, `max_external_entities`, `max_boundaries`, `max_roles`, `max_assumptions`, `max_threats`, `max_threats_per_piece`, `max_tm7_threats`, `max_declaration_records`, `max_core_bundle_kb` |
@@ -290,6 +291,46 @@ score from its published CVSS base score. The first check of the leads uses it, 
 - It has no valid score without a usable CVSS score, when the advisory was withdrawn, or when the record leaves out CVEs
   that could be worse. It is then held as "not scored", unless it is in the KEV list.
 - The score doesn't say whether this copy of the library has the flaw or whether an attacker can reach it.
+
+## Very large source files
+
+`job_tree_sitter_ast` stops at 200,000 syntax nodes in one file. The rest of the file then has no syntax
+tree, and the job reports the gap `node limit reached`. C++ has roughly one node for every two or three
+bytes, so files over about 500 KB can reach the limit. Raise it for one host in the private file:
+
+```toml
+[jobs.job_tree_sitter_ast.settings]
+max_nodes_per_file = 1500000
+max_nodes_per_scope = 20000000
+max_file_bytes = 8388608
+max_cfg_functions_per_file = 20000
+```
+
+Without these keys the run configuration is the same as before. In a run that already finished the job, a
+changed value makes the job and everything that reads its output run again.
+
+| Limit | Default | Highest | What happens beyond it |
+| --- | --- | --- | --- |
+| `max_file_bytes` | 2 MiB | 64 MiB | the file has no syntax tree |
+| `max_nodes_per_file` | 200,000 | 2,000,000 | the rest of the file has no syntax tree |
+| `max_nodes_per_scope` | 5,000,000 | 20,000,000 | later files of the scope have no syntax tree, or part of one |
+| `max_source_bytes_per_scope` | 32 MiB | 2 GiB | a single larger file is left out |
+| `max_cfg_functions_per_file` | 4,000 | 50,000 | later functions have no control-flow graph |
+| `max_cfg_blocks_per_function` | 8,192 | 100,000 | the function's control-flow graph is cut |
+| `max_cfg_edges_per_function` | 32,768 | 500,000 | the function's control-flow graph is cut |
+
+Every one of them is reported as a gap. Generated files have a fixed limit of 16 MiB each, which no
+setting changes.
+
+**What it costs.** One file is held in memory as a whole, not read in pieces. For each node, the parser needs
+about 1.5 KB, storing the result about 3.5 KB, and the run folder about 4.5 KB. A file with 1.5 million
+nodes therefore takes about 2.5 GB in the parser container, then about 5 GB in the code location, and 7 GB
+of disk. These figures are extrapolated from a synthetic C++ file with 288,000 nodes.
+
+- The parser container has 1 GB. When a file can need more, the job asks for up to 2 KB per allowed node:
+  3 GB at 1.5 million, 4 GB at 2 million. That has to fit in the review's memory budget.
+- Such large files are stored one at a time. The others still run beside them, four at once at most, so leave room in
+  `APPSEC_REVIEW_CODE_LOCATION_MEMORY` (14 GB by default).
 
 ## Global controls
 

@@ -1693,8 +1693,12 @@ _CODEQL_EXPORT_TUNING_INT_KEYS = frozenset(
     {"timeout_seconds", "row_limit", "max_bytes", "compile_timeout_seconds", "compile_threads", "compile_ram_mb"}
 )
 _CODE_GRAPH_TUNING_INT_KEYS = frozenset({"max_facts_per_family_per_scope", "max_export_bytes"})
-# Stopgap: fixed limits of later jobs that a very large target reaches, settable for a run that already started.
-_LATE_JOB_LIMIT_KEYS = {
+# Fixed limits that a very large target reaches, settable for a run that already started.
+_HOST_JOB_LIMIT_KEYS = {
+    "job_tree_sitter_ast": frozenset({
+        "max_file_bytes", "max_nodes_per_file", "max_nodes_per_scope", "max_source_bytes_per_scope",
+        "max_cfg_functions_per_file", "max_cfg_blocks_per_function", "max_cfg_edges_per_function",
+    }),
     "job_threat_model_generation": frozenset({
         "max_processes", "max_data_stores", "max_external_entities", "max_boundaries", "max_roles", "max_assumptions",
         "max_threats", "max_threats_per_piece", "max_tm7_threats", "max_declaration_records", "max_core_bundle_kb",
@@ -1738,7 +1742,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_results_repository_push",
         "job_independent_review_club",
         "job_program_reachability",
-        *_LATE_JOB_LIMIT_KEYS,
+        *_HOST_JOB_LIMIT_KEYS,
     }
 )
 
@@ -2005,8 +2009,8 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     parse_count_limit(club["max_areas_per_run"],
                                       "jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
                     keys.add("jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
-                elif job_id in _LATE_JOB_LIMIT_KEYS:
-                    allowed_limits = _LATE_JOB_LIMIT_KEYS[job_id]
+                elif job_id in _HOST_JOB_LIMIT_KEYS:
+                    allowed_limits = _HOST_JOB_LIMIT_KEYS[job_id]
                     if job_id == "job_owasp_control_assessment" and isinstance(jset, Mapping) and "control_groups" in jset:
                         keys.update(_control_group_exclusion_keys(jset["control_groups"]))
                         jset = {key: value for key, value in jset.items() if key != "control_groups"}
@@ -2188,7 +2192,7 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     if not isinstance(cur_coord, dict):
                         raise ValueError("jobs.job_independent_review_club.settings.coordination must be a table")
                     cur_coord.update(job_in["settings"]["coordination"])
-                elif job_id in _LATE_JOB_LIMIT_KEYS:
+                elif job_id in _HOST_JOB_LIMIT_KEYS:
                     late = dict(job_in["settings"])
                     if "control_groups" in late:
                         late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}

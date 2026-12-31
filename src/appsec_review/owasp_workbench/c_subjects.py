@@ -178,9 +178,15 @@ class CFunction:
 class CScan:
     functions: tuple[CFunction, ...]
     gaps: tuple[str, ...]
-    # Definitions only the second reading of the block heads (``c_heads``) found. They stand apart, so that what the
-    # first reading gives, and every question asked from it, stays the same.
-    late: tuple[CFunction, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LateScan:
+    """What only the second reading of the block heads (``c_heads``) finds.
+
+    It stands apart, so that what the first reading gives, and every question asked from it, stays the same.
+    """
+    functions: tuple[CFunction, ...] = ()
     # First and last line of each block with statements that neither reading understands.
     unread: tuple[tuple[int, int], ...] = ()
 
@@ -382,8 +388,7 @@ def scan(text: str) -> CScan:
         functions, gaps = [], []
         _scan_region(text, blanked, 0, len(blanked), functions, gaps, own, nested=False)
     functions.sort(key=lambda item: (item.first, item.last, item.kind, item.name))
-    late, unread = _second_reading(text, functions)
-    return CScan(tuple(functions), tuple(dict.fromkeys(gaps)), late, unread)
+    return CScan(tuple(functions), tuple(dict.fromkeys(gaps)))
 
 
 _LONG_DIRECTIVE = re.compile(r"^[ \t]*#(?:[^\r\n]*\\\r\n)+[^\r\n]*", re.MULTILINE)
@@ -401,12 +406,14 @@ def _without_macro_bodies(text: str, blanked: str) -> str:
     return "".join((*parts, blanked[at:])) if parts else blanked
 
 
-def _second_reading(text: str, functions: Sequence[CFunction]
-                    ) -> tuple[tuple[CFunction, ...], tuple[tuple[int, int], ...]]:
+@lru_cache(maxsize=1)
+def scan_late(text: str) -> LateScan:
+    """The second reading of a file, for those who ask for it."""
+    functions = scan(text).functions
     blanked = _without_macro_bodies(text, _blanked_exactly(text))
     blocks, unread = c_heads.read_blocks(text, blanked, {item.end: item.kind for item in functions})
     if not blocks and not unread:
-        return (), ()
+        return LateScan()
     lines = _LineNumbers(text)
     found = [CFunction(item.kind, item.name, lines.at(item.start), lines.at(item.end - 1), item.start, item.end)
              for item in blocks]
@@ -415,8 +422,8 @@ def _second_reading(text: str, functions: Sequence[CFunction]
             if item.kind == "type" else
             _function(text, blanked, item.name, item.first, item.last, item.start, item.end, block.written, own)
             for item, block in zip(found, blocks)]
-    return (tuple(sorted(late, key=lambda item: (item.first, item.last, item.kind, item.name))),
-            tuple((lines.at(start), lines.at(end - 1)) for start, end in unread))
+    return LateScan(tuple(sorted(late, key=lambda item: (item.first, item.last, item.kind, item.name))),
+                    tuple((lines.at(start), lines.at(end - 1)) for start, end in unread))
 
 
 class _LineNumbers:
@@ -439,6 +446,12 @@ def blank_excerpt(text: str) -> str:
 def scan_excerpt(text: str) -> CScan:
     """``scan`` for a bounded excerpt: every control row of a component reads the same excerpts."""
     return scan(text)
+
+
+@lru_cache(maxsize=1024)
+def scan_late_excerpt(text: str) -> tuple[CFunction, ...]:
+    """The functions that only ``scan_late`` finds in a bounded excerpt."""
+    return scan_late(text).functions
 
 
 def _scan_region(text: str, blanked: str, start: int, end: int, out: list[CFunction], gaps: list[str],

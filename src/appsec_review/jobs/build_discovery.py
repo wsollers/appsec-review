@@ -704,7 +704,10 @@ def _attach_build_points(units: list[dict[str, Any]], inventory_paths: Sequence[
     return demoted, folded
 
 
-_HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"})
+# Files a C or C++ source includes. ``.inc`` is not listed: PHP, assembly and Pascal use it too.
+C_FAMILY_HEADER_SUFFIXES = frozenset({
+    ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp", ".tcc", ".txx",
+})
 _LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 
 
@@ -733,7 +736,7 @@ def _point_included_headers(point: Mapping[str, Any], inventory_set: set[str],
                     continue
                 if cand in inventory_set:
                     reached.add(cand)
-                    if cand not in visited and PurePosixPath(cand).suffix.lower() in _HEADER_SUFFIXES:
+                    if cand not in visited and PurePosixPath(cand).suffix.lower() in C_FAMILY_HEADER_SUFFIXES:
                         queue.append(cand)
                     break
     return reached
@@ -771,7 +774,7 @@ def _bind_unnamed_headers(units: list[dict[str, Any]], inventory_paths: Sequence
     direct_cache: dict[str, tuple[str, ...]] = {}
     point_closures: dict[int, set[str]] = {}
     for path in inventory_paths:
-        if PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES or path in claimed or _under_generated_dir(path):
+        if PurePosixPath(path).suffix.lower() not in C_FAMILY_HEADER_SUFFIXES or path in claimed or _under_generated_dir(path):
             continue
         ancestors = _ancestors_under(path)
         if any(anc != path and (anc in build_tree_set or anc in installed_tree_set) for anc in ancestors):

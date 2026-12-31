@@ -478,7 +478,29 @@ def _make_two_fn_ast(
     helper_name: str,
     guard_expr: str,
     sink_call: str,
+    c_declarators: bool = False,
 ) -> dict[str, Any]:
+    def signature(name: str, parameter: str, line: int) -> list[dict[str, Any]]:
+        span = {"start_line": line, "end_line": line}
+        if not c_declarators:
+            return [
+                {"type": "identifier", "field": "name", "text": name, **span},
+                {"type": "parameters", "field": "parameters", **span,
+                 "children": [{"type": "identifier", "text": parameter, **span}]},
+            ]
+        declared = {"type": "parameter_declaration", **span, "children": [
+            {"type": "primitive_type", "field": "type", "text": "char", **span},
+            {"type": "pointer_declarator", "field": "declarator", **span,
+             "children": [{"type": "identifier", "field": "declarator", "text": parameter, **span}]},
+        ]}
+        return [
+            {"type": "primitive_type", "field": "type", "text": "int", **span},
+            {"type": "function_declarator", "field": "declarator", **span, "children": [
+                {"type": "identifier", "field": "declarator", "text": name, **span},
+                {"type": "parameter_list", "field": "parameters", **span, "children": [declared]},
+            ]},
+        ]
+
     return {
         "type": "program",
         "start_line": 1,
@@ -489,14 +511,7 @@ def _make_two_fn_ast(
                 "start_line": 2,
                 "end_line": 8,
                 "children": [
-                    {"type": "identifier", "field": "name", "text": entry_name, "start_line": 2, "end_line": 2},
-                    {
-                        "type": "parameters",
-                        "field": "parameters",
-                        "start_line": 2,
-                        "end_line": 2,
-                        "children": [{"type": "identifier", "text": "input_val", "start_line": 2, "end_line": 2}],
-                    },
+                    *signature(entry_name, "input_val", 2),
                     {
                         "type": body_type,
                         "field": "body",
@@ -545,14 +560,7 @@ def _make_two_fn_ast(
                 "start_line": 10,
                 "end_line": 15,
                 "children": [
-                    {"type": "identifier", "field": "name", "text": helper_name, "start_line": 10, "end_line": 10},
-                    {
-                        "type": "parameters",
-                        "field": "parameters",
-                        "start_line": 10,
-                        "end_line": 10,
-                        "children": [{"type": "identifier", "text": "payload", "start_line": 10, "end_line": 10}],
-                    },
+                    *signature(helper_name, "payload", 10),
                     {
                         "type": body_type,
                         "field": "body",
@@ -622,6 +630,7 @@ def test_syntactic_fallback_across_all_nine_smoke_languages(
         helper_name="run_worker",
         guard_expr=guard_expr,
         sink_call=sink_call,
+        c_declarators=lang == "cpp",
     )
     ts_cfg = synthesize_file_cfg(ast_tree, language=lang, path=rel_path)
     cpg = synthesize_alternate_cpg(
@@ -640,6 +649,7 @@ def test_syntactic_fallback_across_all_nine_smoke_languages(
 
     edge_kinds = {e["edge_kind"] for e in cpg["edges"]}
     assert {"CALLS", "ARG_TO_PARAM", "DEF_USE", "FLOWS_TO", "GUARDS", "ENTRYPOINT_TO_FN", "FN_TO_SINK"} <= edge_kinds
+    assert "payload" in {e["variable"] for e in cpg["edges"] if e["edge_kind"] == "ARG_TO_PARAM"}
 
     for node in cpg["nodes"]:
         validator.validate(node)
