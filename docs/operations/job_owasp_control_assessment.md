@@ -868,6 +868,13 @@ must equal the versions the code has, or the job stops. Model answers recorded e
 again when that is switched on; see
 [reusing paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart).
 
+`whole_source_lookups` decides whether follow-up turns and review requests stay the same. A run resolved
+before the setting existed counts as `false`: its requests are the ones it was paid for, and its recorded
+answers can be used again. When such a run takes the setting, the first turn of a question stays the same,
+but later turns and reviews get other source and are asked again. Measured on the last two attempts of one
+large C++ run: 523 of 954 recorded answers were not used again, about $109 of $176 at the rate card. So
+switch it on for new runs, and for an older run only when better evidence is worth that price.
+
 Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its
 transitive descendants while preserving historical `attempt_<NNNN>` directories for forensics and
