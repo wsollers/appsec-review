@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.jobs.job_input_route_index import job as producer
 from appsec_review.reachability import Edge, Function, Root, Unresolved
+from appsec_review.reachability import input_routes
 from appsec_review.reachability.input_routes import build as build_index
 from appsec_review.retrieval import RetrievalCore, input_routes as module
 from appsec_review.retrieval._query_work import CursorError, RequestError
@@ -192,6 +193,33 @@ def test_a_store_that_changed_is_not_read(make):
         stream.write(b"x")
     answer = ask(core, mode="entries")
     assert answer["results"] == [] and "is not the file that was recorded" in told(answer)
+
+
+def test_a_build_that_failed_to_open_once_is_tried_again(make, monkeypatch):
+    core, real, opened_files = make(builds=("client", "server")), module.Routes, []
+
+    def routes(index, store):
+        opened_files.append(store.stem)
+        if opened_files == ["client", "server"]:
+            raise OSError(5, "Input/output error")
+        return real(index, store)
+    monkeypatch.setattr(module, "Routes", routes)
+    monkeypatch.setattr(module, "settled_state", lambda path: (path.stat().st_size,))     # the files of the test are too new
+    first = ask(core, mode="entries")
+    assert {tuple(row["builds"]) for row in first["results"]} == {("client",)} and "build server: OSError" in told(first)
+    second = ask(core, mode="entries")
+    assert {tuple(row["builds"]) for row in second["results"]} == {("client", "server")} and "unavailable" not in told(second)
+    ask(core, mode="entries")
+    # The one that was open stays open, and with all of them open nothing is opened again.
+    assert opened_files == ["client", "server", "server"]
+
+
+def test_callers_that_were_not_looked_at_are_a_named_gap(make, monkeypatch):
+    core = make()
+    assert "were looked at" not in told(ask(core, mode="routes", function_name="check"))
+    for name in (module, input_routes):
+        monkeypatch.setattr(name, "OTHER_WAYS", 1)
+    assert "only 1 of the 2 recorded calls to this function were looked at" in told(ask(core, mode="routes", function_name="check"))
 
 
 def test_a_build_that_was_read_incompletely_is_named(make):

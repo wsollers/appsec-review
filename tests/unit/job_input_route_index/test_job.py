@@ -72,6 +72,28 @@ def test_a_store_that_no_index_can_be_made_of_is_a_named_gap(tmp_path, monkeypat
     assert any("no index for the build server" in gap for gap in gaps)
 
 
+@pytest.mark.parametrize("error, reraised", [
+    (TimeoutError("input_route_index.build admission timed out waiting for aggregate capacity"), False),
+    (PermissionError(13, "Permission denied"), False), (OSError(28, "No space left on device"), True)], ids=["room", "file", "disk"])
+def test_a_store_that_gets_no_room_is_a_named_gap_and_the_next_one_is_made(tmp_path, monkeypatch, error, reraised):
+    run = Run(tmp_path, monkeypatch, databases={"server": SERVER, "client": CLIENT})
+    run.go()
+    real = module.ResourceAdmission.reserve
+
+    def reserve(self, *arguments, **options):
+        if options["scope_id"] == "client":
+            raise error
+        return real(self, *arguments, **options)
+    monkeypatch.setattr(module.ResourceAdmission, "reserve", reserve)
+    if reraised:
+        with pytest.raises(Exception, match="No space left"):
+            index(run)
+        return
+    summary, status, _gaps = index(run)
+    assert ([row["scope_id"] for row in summary["builds"]], status) == (["server"], "COMPLETED_WITH_GAPS")
+    assert "no index for the build client of client" in summary["gaps"][0] and str(error) in summary["gaps"][0]
+
+
 def test_a_database_without_a_store_is_a_named_gap(tmp_path, monkeypatch):
     summary, status, _gaps = index(Run(tmp_path, monkeypatch))
     assert (summary["builds"], status) == ([], "COMPLETED_WITH_GAPS") and summary["gaps"]

@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 from typing import Any
@@ -25,7 +26,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.job_lean_finding_verification.candidates import run_relative_ref
 from appsec_review.jobs.job_program_reachability.build import FAULT
-from appsec_review.machine_faults import MachineFault
+from appsec_review.machine_faults import MachineFault, shows_machine_fault
 from appsec_review.reachability.input_routes import FORMAT
 from appsec_review.reachability.published import cpp_databases, published_stores
 from appsec_review.reachability.store import CORE_VERSION
@@ -45,6 +46,7 @@ SUMMARY_FILENAME = "input-routes.json"
 INDEX, PUBLISH = "index.stores", "acceptance.publish_handoff"
 PRODUCES = (INPUT_ROUTE_SUMMARY, INPUT_ROUTE_INDEXES)
 CONSUMES = (CODEQL_PLAN_AND_SUMMARY, PROGRAM_REACHABILITY_SUMMARY)
+_FAILURES = (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +74,7 @@ def external_input_identity(_target: Path | None, _run_root: Path, _repository_r
 
 
 def _make(unit: UnitContext, settings: Settings, store: Path, row: Mapping[str, str], scope_id: str) -> dict[str, Any]:
-    """The summary's row about one store. ``RuntimeError``: there is none, and why."""
+    """The summary's row about one store. One of ``_FAILURES``: there is none, and why."""
     job, work = unit.job, unit.unit_root / "work"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -120,11 +122,11 @@ def _index(unit: UnitContext) -> dict[str, Any]:
         scope_id = scopes[row["database_identity"]]
         try:
             builds.append(_make(unit, settings, store, row, scope_id))
-        except RuntimeError as exc:
-            if isinstance(exc, MachineFault):
-                raise
+        except _FAILURES as exc:        # also when no room came free for it in time
             job.events.write("INPUT_ROUTES_FAILED", unit_id=unit.unit_id, scope_id=scope_id, build=row["build"],
-                             error=str(exc)[:2000])
+                             error=f"{type(exc).__name__}: {exc}"[:2000])
+            if shows_machine_fault(exc):
+                raise
             gaps.append(f"input routes: there is no index for the build {row['build']} of {scope_id}: {exc}")
     return {"enabled": True, "builds": builds, "gaps": gaps, "warnings": list(stores.warnings)}
 

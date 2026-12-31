@@ -18,7 +18,7 @@ from typing import Any
 
 from appsec_review.jobs.artifacts import INPUT_ROUTE_INDEXES, INPUT_ROUTE_SUMMARY
 from appsec_review.jobs.job_input_route_index import job as producer
-from appsec_review.reachability.input_routes import DECLARED, FAR, PASSED_ON, READ, SOURCES, WALK, Entry, Route, Routes, Step, rank
+from appsec_review.reachability.input_routes import DECLARED, FAR, OTHER_WAYS, PASSED_ON, READ, SOURCES, WALK, Entry, Route, Routes, Step, rank
 from appsec_review.reachability.query import NO_FILE, locate
 from appsec_review.reachability.store import settled_state
 from appsec_review.retrieval._query_work import RequestError
@@ -47,15 +47,24 @@ _ENTRY_NOTE = {READ: "The function reads outside input here. Places that are not
 # -- the files of the run ------------------------------------------------------------------------------
 
 
+Watched = tuple[Path, tuple[int, ...] | None]           # a file and its state when it was read
+
+
 @dataclass(frozen=True, slots=True)
 class Opened:
     builds: tuple[Routes, ...] = ()
     gaps: tuple[str, ...] = ()
-    watched: tuple[tuple[Path, tuple[int, ...] | None], ...] = ()
+    watched: tuple[Watched, ...] = ()
+    names: tuple[str, ...] = ()             # the index file of each build
+    failed: bool = False                    # a build couldn't be opened, so the next lookup tries again
 
 
 _LOCK = threading.RLock()       # a store is read by one thread at a time
 _OPEN: dict[tuple[int, Path], Opened] = {}
+
+
+def _unchanged(watched: Iterable[Watched]) -> bool:
+    return all(state is not None and settled_state(file) == state for file, state in watched)
 
 
 def summary(run_root: Path) -> tuple[Mapping[str, Any] | None, Path | None, str]:
@@ -90,31 +99,42 @@ def opened(run_root: Path) -> Opened:
         return Opened(gaps=(_unavailable(reason),))
     key = os.getpid(), path.resolve()
     known = _OPEN.get(key)
-    if known is not None and all(state is not None and settled_state(file) == state for file, state in known.watched):
+    if known is not None and not known.failed and _unchanged(known.watched):
         return known
+    # The files of the builds that could be opened are not read again only because another build failed.
+    kept: dict[str, Routes] = {}
+    if known is not None and _unchanged(known.watched):
+        kept = dict(zip(known.names, known.builds, strict=True))
+        del _OPEN[key]
     for old in [other for other in _OPEN if other == key or other[0] != key[0] or len(_OPEN) > 1]:
         for build in _OPEN.pop(old).builds:
             if old[0] == key[0]:
                 build.close()
     folders = {item.path.name: item.path for item in resolve_artifact_inputs(run_root, INPUT_ROUTE_INDEXES)}
-    builds: list[Routes] = []
+    builds: dict[str, Routes] = {}
     gaps: list[str] = []
-    watched: list[tuple[Path, tuple[int, ...] | None]] = [(path, settled_state(path))]
+    watched: list[Watched] = [(path, settled_state(path))]
+    failed = False
     for row in document["builds"]:
+        read: list[Watched] = []
         try:
             index, store = folders[row["index"]["file"]], run_root / row["store"]["path"]
             for file, wanted in ((index, row["index"]["sha256"]), (store, row["store"]["sha256"])):
-                watched.append((file, settled_state(file)))
-                if file_sha256(file) != wanted:
+                read.append((file, settled_state(file)))
+                if index.name not in kept and file_sha256(file) != wanted:
                     raise ValueError(f"{file.name} is not the file that was recorded")
-            builds.append(Routes(index, store))
+            builds[index.name] = kept.pop(index.name, None) or Routes(index, store)
+            watched += read
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             gaps.append(_unavailable(f"build {row.get('build')}: {exc if isinstance(exc, ValueError) else type(exc).__name__}"))
+            failed = True
             continue
         if not row["complete"] or row["input_facts_missing"]:
             gaps.append(f"build {row['build']} was not read completely, so entry places and routes can be missing")
+    for build in kept.values():
+        build.close()
     gaps += [str(text) for text in (*document["gaps"], *document["warnings"])]
-    result = Opened(tuple(builds), tuple(dict.fromkeys(gaps)), tuple(watched))
+    result = Opened(tuple(builds.values()), tuple(dict.fromkeys(gaps)), tuple(watched), tuple(builds), failed)
     _OPEN[key] = result
     return result
 
@@ -310,6 +330,9 @@ def _routes(builds: Sequence[Routes], request: _Request, wanted: int, check: Cal
     else:
         texts = [f"no route of outside input is known for {_brief(name)}. {NO_ROUTE} {path}:{line}" for path, line, name in unknown[:6]]
         texts += [f"{len(unknown) - 6} more function(s) of this name have no known route either"] if len(unknown) > 6 else []
+    most = 0 if whole_file else max((builds[at].caller_count(number) for known in shown.values() for *_, at, number in known), default=0)
+    if most > OTHER_WAYS:
+        texts.insert(0, f"only {OTHER_WAYS} of the {most} recorded calls to this function were looked at for further routes, so others can exist")
     return list(rows.values()), [*texts, *(() if ways else dict.fromkeys(gaps)), *_more_names(gaps), *_hidden(len(hidden))]
 
 
