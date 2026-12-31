@@ -30,8 +30,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L141) |
-| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L104) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L155) |
+| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L116) |
 
 ### Accepted input declarations
 
@@ -149,7 +149,15 @@ By default there is no limit. `binaries` and `max_binaries` choose fewer.
 3. In the same container the index is read once, and everything that the evidence needs goes into one packed file, the recording.
 4. The recording and a short result are copied out. The container is removed, and the volume with the index too.
 
-So the index never comes into the run's folder. The conversion needs the functions of the program store and runs later, in
+If the worker is killed, its container stays, with an index of maybe 10 to 60 GB. So the job first removes the containers that its
+killed workers left on that Docker, with their volumes. Each container in use has a file `appsec-linked-binary-<id>.lock` in
+`linked-binary-containers/` of the metadata folder. Its worker holds the lock of that file, and the system ends the lock with the
+worker. Only a container whose file isn't locked is removed, and nothing without such a file. If Docker can't remove one, the job
+goes on and its next start tries again. What was removed is in `removed_containers` and in the event
+`LINKED_BINARY_LEFTOVER_REMOVED`, what couldn't be removed in `LINKED_BINARY_LEFTOVER_KEPT`. To look yourself:
+`docker ps -a --filter name=appsec-linked-binary-`.
+
+The index never comes into the run's folder. The conversion needs the functions of the program store and runs later, in
 `job_program_reachability`. A change of the conversion doesn't need the binary again.
 
 If the tool ends with exit code 3, its index is finished but has gaps. It is used, and the gap says how many places it names.
@@ -244,7 +252,8 @@ belongs to, version and hash of the tool, exit code, size of the index, time, an
 | `unreadable_index` | The index isn't finished or isn't as the schema says. |
 | `container_failed` | The container didn't start or end as it should, or Docker didn't answer. |
 
-`left_out` names every file that wasn't tried, with the reason.
+`left_out` names every file that wasn't tried, with the reason. `removed_containers` has the names of the containers of killed workers
+that this start removed.
 
 ## Gaps
 

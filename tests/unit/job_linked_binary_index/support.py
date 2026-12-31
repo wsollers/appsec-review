@@ -92,6 +92,10 @@ def _pdb(guid: bytes, sources: Sequence[str]) -> bytes:
     return _msf([b"", info, struct.pack("<3I", 0xeffeeffe, 1, len(names)) + names + bytes(8)])
 
 
+class Killed(BaseException):
+    """The end of the worker's process."""
+
+
 @dataclass
 class Docker:
     """Stands for the Windows Docker host. Its containers run the real runner with ``tool``."""
@@ -100,10 +104,17 @@ class Docker:
     tool: Tool
     commands: list[tuple[str, ...]] = field(default_factory=list)
     read: list[str] = field(default_factory=list)       # the binaries, in the order of their containers
-    removed: list[bool] = field(default_factory=list)   # whether each container had finished
+    removed: list[str] = field(default_factory=list)    # the names of the containers
+    there: set[str] = field(default_factory=set)        # those that weren't removed yet
+    killed: bool = False                                # the worker ends without removing its container
     before: Callable[[str], None] = lambda _name: None  # called when the container of this binary starts
     image: str = IMAGE
     hangs: bool = False
+    stuck: bool = False                                 # Docker can't remove a container
+
+    @staticmethod
+    def id_of(name: str) -> bytes:
+        return sha256(name.encode()).encode()
 
     def replace(self, monkeypatch) -> None:
         docker = self
@@ -117,7 +128,10 @@ class Docker:
 
             def checked(self, *words: str) -> bytes:
                 docker.commands.append(words)
-                return b"68719476736\n" if words[0] == "info" else b"c" * 64
+                if words[0] == "create":
+                    docker.there.add(words[words.index("--name") + 1])
+                    return docker.id_of(words[words.index("--name") + 1])
+                return b"68719476736\n" if words[0] == "info" else b""
 
             def stream_out(self, _container: str, _guest: str, destination: Path, **_options: object) -> None:
                 shutil.copytree(docker.folder / "guest/output", destination)
@@ -141,10 +155,16 @@ class Docker:
             (docker.folder / "guest-work").mkdir()
             return index_runner.run(guest, docker.folder / "guest-work")
 
-        def remove(_client: Client, _container: str, track_key: str, *, finished: bool) -> None:
-            docker.removed.append(finished)
-            for name in ("guest", "guest-work"):
-                shutil.rmtree(docker.folder / name, ignore_errors=True)
+        def remove(_client: Client, reference: str, track_key: str, *, finished: bool) -> None:
+            if docker.killed:
+                raise Killed
+            for folder in ("guest", "guest-work"):
+                shutil.rmtree(docker.folder / folder, ignore_errors=True)
+            if docker.stuck:
+                raise RuntimeError("the removal is unconfirmed")
+            (name,) = {name for name in docker.there if reference.encode() in (name.encode(), docker.id_of(name))} or {reference}
+            docker.there.discard(name)
+            docker.removed.append(name)
             resources.container_stopped(track_key)
 
         monkeypatch.setattr(container, "_WindowsDockerClient", Client)
@@ -204,9 +224,10 @@ class Build:
 
     def go(self) -> dict:
         """The published summary."""
-        output = completed(self.root, LANGUAGE_BUILD_RECEIPTS)
-        (output / "accepted-language-builds.json").write_text(json.dumps({
-            "schema": "appsec-review/language-build-handoff/2", "source_fingerprint": FINGERPRINT, "receipts": self.receipts}))
+        if not (self.root / "jobs/job_language_build").exists():
+            output = completed(self.root, LANGUAGE_BUILD_RECEIPTS)
+            (output / "accepted-language-builds.json").write_text(json.dumps({
+                "schema": "appsec-review/language-build-handoff/2", "source_fingerprint": FINGERPRINT, "receipts": self.receipts}))
         self.outcome = self.runner.run(build_job(), run_id=self.run_id)
         return json.loads((self.output / "linked_binary_index_summary/linked-binaries.json").read_text())
 

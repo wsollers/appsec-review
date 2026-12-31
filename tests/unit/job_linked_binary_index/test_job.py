@@ -8,8 +8,9 @@ from appsec_review.jobs.job_linked_binary_index import build_job, container, ind
 from appsec_review.jobs.job_linked_binary_index.job import external_input_identity
 from appsec_review.jobs.job_program_reachability import pack_runner
 from appsec_review.reachability.recorded_index import RecordedIndex
+from appsec_review.storage.lock import FileLock
 
-from .support import IMAGE, ROOT, Build, sha256
+from .support import IMAGE, ROOT, Build, Killed, sha256
 
 ONE, TWO, THREE = (bytes([number]) * 16 for number in (1, 2, 3))
 
@@ -21,6 +22,10 @@ def build(tmp_path, monkeypatch):
 
 def reasons(summary):
     return {row["path"]: row["reason"] for row in summary["left_out"]}
+
+
+def marks(build):
+    return [path.name for path in (build.root.parents[1] / "metadata/linked-binary-containers").rglob("*") if path.is_file()]
 
 
 def outcomes(summary):
@@ -49,7 +54,7 @@ def test_the_container_has_no_network_and_the_index_stays_in_a_volume_of_its_own
     assert {"--network=offline", "--isolation=process", "--memory=8192m", "--cpu-count=6", "--pull=never", "--restart=no"} <= set(create)
     assert create[create.index("--mount") + 1] == r"type=volume,target=C:\work"
     assert create[create.index("--entrypoint") + 2:] == (IMAGE, "-I", r"C:\scratch\linked\index_runner.py", r"C:\scratch", r"C:\work")
-    assert not [word for word in create if "bind" in word] and build.docker.removed == [True]
+    assert not [word for word in create if "bind" in word] and len(build.docker.removed) == 1
     assert not list(build.root.rglob("index.sqlite"))
 
 
@@ -105,7 +110,7 @@ def test_a_container_that_fails_is_a_gap_and_is_removed(build, change, reason):
     summary = build.go()
     assert outcomes(summary) == {"engine.dll": "container_failed"} and reason in summary["gaps"][0]
     assert build.outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS" and not build.recordings()
-    assert build.docker.removed in ([False], [])
+    assert build.docker.there == set() and not marks(build)
 
 
 def test_a_fault_of_the_machine_is_left_to_the_runner_which_runs_the_step_again(build):
@@ -116,7 +121,36 @@ def test_a_fault_of_the_machine_is_left_to_the_runner_which_runs_the_step_again(
     build.docker.before = full
     with pytest.raises(RuntimeError, match="No space left"):
         build.go()
-    assert build.docker.removed == [False]
+    assert len(build.docker.removed) == 1 and not marks(build)
+
+
+def test_the_container_of_a_killed_worker_is_removed_at_the_next_start_and_no_other_one(build):
+    build.linked("engine", ONE)
+    build.docker.killed = True
+    with pytest.raises(Killed):
+        build.go()
+    build.docker.killed = False
+    (left,) = build.docker.there
+    assert marks(build) == [f"{left}.lock"]
+    folder = next((build.root.parents[1] / "metadata").rglob(f"{left}.lock")).parent
+    running, others = f"appsec-linked-binary-{'a' * 32}", {"appsec-codeql-1", "appsec-linked-binary-by-hand"}
+    build.docker.there |= {running, *others}
+    (folder / "appsec-linked-binary-by-hand.lock").touch()
+    with FileLock(folder / f"{running}.lock"):      # another worker that lives
+        summary = build.go()
+    assert summary["removed_containers"] == [left] and build.docker.there == {running, *others}
+    assert outcomes(summary) == {"engine.dll": "indexed"} and summary["gaps"] == []
+    assert set(marks(build)) == {"appsec-linked-binary-by-hand.lock", f"{running}.lock"}
+
+
+def test_a_container_that_docker_cannot_remove_now_costs_no_recording_and_is_removed_later(build):
+    build.linked("engine", ONE)
+    build.docker.stuck = True
+    assert outcomes(build.go()) == {"engine.dll": "indexed"}
+    (left,) = build.docker.there
+    assert outcomes(build.go()) == {"engine.dll": "indexed"} and left in build.docker.there    # it still can't
+    build.docker.stuck = False
+    assert left in build.go()["removed_containers"] and build.docker.there == set() and not marks(build)
 
 
 def test_an_error_of_the_job_or_a_fault_that_stays_is_a_gap_and_does_not_stop_the_review(build, monkeypatch):

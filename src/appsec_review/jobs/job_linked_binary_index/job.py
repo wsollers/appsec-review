@@ -78,8 +78,9 @@ def _index(unit: UnitContext, binary: Binary, settings: LinkedBinarySettings, nu
         with ResourceAdmission(job.metadata_root, resources).reserve(
                 Reservation(1, _HOST_MB + resources.staging_memory_mb), events=job.events, action="linked_binary_index.container",
                 timeout_seconds=settings.total_timeout_seconds, unit_id=unit.unit_id, scope_id=binary.database):
-            result, recording = container.run(binary, settings, folder, unit_id=unit.unit_id, memory_mb=memory_mb,
-                                              wait_seconds=wait_seconds, progress=folder / "progress.log", started=running)
+            result, recording = container.run(
+                binary, settings, folder, marks=container.marks_folder(job.metadata_root, settings), unit_id=unit.unit_id,
+                memory_mb=memory_mb, wait_seconds=wait_seconds, progress=folder / "progress.log", started=running)
     except Exception as exc:
         raise_machine_fault(exc)
         result, recording = {"outcome": CONTAINER_FAILED, "reason": f"{type(exc).__name__}: {exc}"[:1000]}, None
@@ -101,10 +102,22 @@ def _gap(row: Mapping[str, Any]) -> str:
     return ""
 
 
+def _remove_leftovers(unit: UnitContext, settings: LinkedBinarySettings) -> list[str]:
+    """The containers of killed workers can hold many GB."""
+    events = unit.job.events
+    removed, problem = container.remove_leftovers(container.marks_folder(unit.job.metadata_root, settings), settings)
+    for name in removed:
+        events.write("LINKED_BINARY_LEFTOVER_REMOVED", unit_id=unit.unit_id, container=name)
+    if problem:
+        events.write("LINKED_BINARY_LEFTOVER_KEPT", unit_id=unit.unit_id, reason=problem[:300])
+    return removed
+
+
 def _run(unit: UnitContext) -> dict[str, Any]:
     job, settings = unit.job, linked_binary_settings(unit.job.config.settings)
     if not settings.enabled:
-        return {"enabled": False, "windows_build": False, "binaries": [], "left_out": [], "gaps": []}
+        return {"enabled": False, "windows_build": False, "binaries": [], "left_out": [], "removed_containers": [], "gaps": []}
+    removed = _remove_leftovers(unit, settings)
     found = _selection(job, settings)
     rows: list[dict[str, Any]] = []
     if found.binaries:
@@ -122,7 +135,8 @@ def _run(unit: UnitContext) -> dict[str, Any]:
             waiting = max(0.0, waiting - rows[-1].get("host_memory", {}).get("waited_seconds", 0.0))
     gaps = [*found.gaps, *left_out_gaps(found.left_out), *filter(None, map(_gap, rows))]
     return {"enabled": True, "windows_build": found.windows_build, "binaries": rows,
-            "left_out": [{"path": name, "reason": reason} for name, reason in sorted(found.left_out)], "gaps": gaps}
+            "left_out": [{"path": name, "reason": reason} for name, reason in sorted(found.left_out)],
+            "removed_containers": removed, "gaps": gaps}
 
 
 def _status(found: Mapping[str, Any]) -> ProducerStatus:
@@ -140,14 +154,14 @@ def _write(job: JobContext, found: Mapping[str, Any]) -> dict[str, Any]:
 
 def _publish(unit: UnitContext) -> dict[str, Any]:
     found = unit.output(INDEX)
-    facts = {key: found[key] for key in ("enabled", "windows_build", "binaries", "left_out", "gaps")}
+    facts = {key: found[key] for key in ("enabled", "windows_build", "binaries", "left_out", "removed_containers", "gaps")}
     for text in facts["gaps"]:
         unit.record_gap(text, code=GapCode.PRODUCER_REPORTED_GAP, retryable=False)
     return _write(unit.job, facts)
 
 
 def _lost(reason: str) -> dict[str, Any]:
-    return {"enabled": True, "windows_build": True, "binaries": [], "left_out": [],
+    return {"enabled": True, "windows_build": True, "binaries": [], "left_out": [], "removed_containers": [],
             "gaps": [f"no linked binary was read, because the job failed: {reason}"[:460]]}
 
 
