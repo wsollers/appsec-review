@@ -415,7 +415,54 @@ def test_a_lookup_that_times_out_says_so_every_time(tmp_path: Path) -> None:
                           retrieve({"tool": "search", "parameters": {"query": "guard"}}), final())
     run(tmp_path, infer, core=SlowCore())
     answers = [reply for entry in infer.requests[-1].transcript for reply in entry.get("responses", ())]
-    assert [(reply["timed_out"], reply["truncated"], reply["results"]) for reply in answers] == [(True, True, [])] * 2
+    assert [(reply["status"], reply["timed_out"], reply["truncated"], reply["list_complete"], reply["results"])
+            for reply in answers] == [("timeout", True, True, False, [])] * 2
+
+
+@pytest.mark.parametrize("slow", [False, True], ids=["all-in-time", "one-late"])
+def test_an_expansion_says_which_of_its_lookups_ran_out_of_time(tmp_path: Path, slow) -> None:
+    class Core(SinkCore):
+        late = slow
+
+        def find(self, **parameters):
+            if parameters.get("identity") == SYMBOL and self.late:
+                self.late = False
+                return {**self._envelope("find", []), "status": "timeout", "truncated": True,
+                        "coverage_gaps": ["query execution-time budget exceeded"]}
+            return super().find(**parameters)
+
+    core, answers = Core(), []
+
+    def infer(request, *, timeout_seconds):
+        if request.transcript:
+            answers.append(request.transcript[-1]["responses"][0])
+        again = answers[-1].get("continue_with") if answers else [{"tool": "expand", "parameters": {"label": "K1"}}]
+        return ModelResult({"schema": TURN_SCHEMA, **(retrieve(*again) if again else final(LEAD))},
+                           input_tokens=100, output_tokens=10)
+
+    outcome = run(tmp_path, infer, core=core, cap=capability(tools=("find", "expand"), entities=(SINK_SITE, SYMBOL, LEAD)),
+                  cell_spec=spec(view=view_for(labels={"L1": LEAD, "K1": SINK_SITE},
+                                               packaged_refs=frozenset({LEAD, SINK_SITE, SYMBOL}))))
+    assert outcome.record.status is CellStatus.SUCCEEDED
+    first = answers[0]
+    if slow:
+        assert (first["status"], first["timed_out"], first["list_complete"]) == ("timeout", True, False)
+        assert [row["identity"] for row in first["results"]] == [SINK_SITE]
+        assert len(answers) == 2 and answers[1]["status"] == "ok"
+        assert [row["identity"] for row in answers[1]["results"]] == [SYMBOL]
+    else:
+        assert len(answers) == 1 and first["status"] == "ok" and first["list_complete"] is True
+        assert [row["identity"] for row in first["results"]] == [SINK_SITE, SYMBOL]
+
+
+def test_a_lookup_that_ends_in_time_is_answered_as_before(tmp_path: Path) -> None:
+    infer = ScriptedInfer(retrieve({"tool": "search", "parameters": {"query": "copy"}}), final())
+    run(tmp_path, infer)
+    [reply] = infer.requests[-1].transcript[-1]["responses"]
+    assert json.dumps({**reply, "results": []}, sort_keys=True) == json.dumps({
+        "coverage_gaps": [], "gaps_truncated": False, "index": 0, "index_manifest_sha256": MANIFEST,
+        "list_complete": True, "next_cursor": None, "results": [], "status": "ok", "tool": "search",
+        "truncated": False, "withheld_out_of_scope": 1})
 
 
 def test_a_blind_reply_keeps_the_cursor_to_its_later_pages() -> None:
