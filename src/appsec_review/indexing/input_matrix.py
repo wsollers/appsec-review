@@ -92,6 +92,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("binary_decompilation", ("job_binary_evidence_indexing",), "current", (), ("core", "coverage")),
     # SVF points-to sets and indirect-call targets are a C/C++ cross-check input of the graph index.
     ("svf_points_to", ("job_svf_alias_analysis",), "current", (), ("core", "query_code_graph")),
+    # Memory operations, wrappers and allocators; read by path and line with memory_introspection.lookup.
+    ("memory_introspection", ("job_memory_introspection",), "artifact_only", (), ("coverage",)),
     # Instrumented native builds are protected, artifact-only evidence for a later execution stage.
     ("sanitizer_builds", ("job_sanitizer_build",), "artifact_only", (), ("coverage",)),
     # Not a graph producer; see code-graph-precomputation.md.

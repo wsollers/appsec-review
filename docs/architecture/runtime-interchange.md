@@ -132,7 +132,7 @@ flowchart TD
 ### Operational configuration compatibility and attempt ownership
 
 `config/operational.py` is the single exact-path declaration/comparison mechanism.
-All 68 configured jobs are accounted for in their canonical job pages, linked from
+All 69 configured jobs are accounted for in their canonical job pages, linked from
 [job tuning](../operations/job-tuning.md). Jobs without independent mutable job settings still
 document their `Artifact` input contracts and inherited scheduling/build settings rather than
 silently omitting them.

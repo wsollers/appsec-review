@@ -1,8 +1,8 @@
 # appsec-review
 
 Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
-deterministic graph of **68 registered semantic jobs** (`66` `review_graph` declarations—`50`
-enabled by default and `16` opt-in—plus internal build iteration and standalone threat-feed
+deterministic graph of **69 registered semantic jobs** (`67` `review_graph` declarations—`50`
+enabled by default and `17` opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
 Rather than returning unfiltered scanner output or ungrounded LLM chat, `appsec-review` grounds discovery in
@@ -1270,7 +1270,7 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
 | `profiles/` | The 17 runtime model profile overlays (`prod`, `fast-triage`, `wsollers1-dev` and 14 `copilot-*` profiles). Other names are refused. |
-| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 68 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 69 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `host-limits`, `apply-risk-exceptions`, `run-readiness`, `render-report`, `run-tests`), the WSL limit scripts (`configure-wsl-*.sh`) and the Windows build and CodeQL scripts, plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
 | `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`, `compose.lean-fleet.yaml`), bootstrap, lifecycle, and verification scripts. |

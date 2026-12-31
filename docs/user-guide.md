@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **68 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **69 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (66 jobs; 50 enabled by default, 16 opt-in):** Projected directly from
+- **`review_graph` (67 jobs; 50 enabled by default, 17 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -112,6 +112,8 @@ classes:
   [`job_library_reachability`](operations/job_library_reachability.md) finds the libraries inside a native
   product, looks up their known CVEs and traces who can reach the vulnerable functions. The same analysis also
   runs on a finished run with `scripts/library-reachability.sh`.
+  [`job_memory_introspection`](operations/job_memory_introspection.md) maps the memory operations and allocators of C and
+  C++ code. It makes no model calls, but compiles again what the compiled analysis did not keep.
   [`job_program_reachability`](operations/job_program_reachability.md) prepares, for each C++ database, what the check needs
   that decides which issues untrusted input can reach. The review stops before the paid part if that fails.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
@@ -498,6 +500,7 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 | **C/C++ Symbol Index** | `tool-clangd-indexer` | `job_cpp_symbol_index` | Enabled | Build-accurate `clangd` definitions, references, call hierarchy, and macro/type relations (`clangd_symbols`) |
 | **Lean 4 Formalization & Finding Verification** | `tool-lean` (`manual = true`: Lean 4.37.1, `lean4checker`, Mathlib `.olean` cache) | `job_lean_formalization`, `job_lean_finding_verification` | Enabled (`NOT_APPLICABLE` when no `formalization/`; 3-layer `COMPLETED_WITH_GAPS` barrier) | Pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` scope/fidelity map (`lean_formalization_coverage`), sealed `.olean` `lean_build_cache`, `COUNTEREXAMPLE_CHECKED` witnesses (`lean_finding_witnesses`), and `SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN` verdicts (`lean_finding_results`) |
 | **Bounded Model Checking (C, modern C++)** | `tool-esbmc` (`manual = true`: ESBMC 8.9) | `job_esbmc_analysis` | Opt-in (`--esbmc`, `APPSEC_REVIEW_ESBMC=true`; a recorded gap when the image is not on the host) | Finding-seeded checks of single C and C++ functions: counterexample candidates, bounded passes with bounds, branches reached, stubs and known false-pass conditions (`esbmc_results`, `esbmc_coverage`) |
+| **C/C++ Memory Introspection** | `tool-native-cpp`, `tool-tree-sitter` | `job_memory_introspection` | **Disabled** (opt-in: TOML `enabled = true`) | Memory operations with argument roles and wrapper chains (`memory_operations`, `memory_wrappers`), project allocators recognised by behaviour with their lifetime rules (`memory_allocators`), and where the evidence differs or is missing |
 | **Bounded Model Checking (C, C++98)** | `tool-cbmc` | `job_cbmc_analysis` | **Disabled** (opt-in: `--cbmc`, `APPSEC_REVIEW_CBMC=true`, or TOML `enabled = true`) | Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
 | **Sanitizer Build Readiness** | `buildenv-native-toolchain` / `audit-buildenv-cpp` | `job_sanitizer_build` | Enabled | Isolated `ASan`/`UBSan` native rebuild verification and ELF instrumentation inventory (`sanitizer_build_index`; never executes binaries) |
 | **Debug Symbol Indexing** | Build image LLVM readers / `tool-native-cpp` | `job_debug_symbol_indexing` | Enabled | Build-bound DWARF and native PDB symbol/address/inlining tables (`normalized_symbols`) |

@@ -1,6 +1,7 @@
 """Seeded Clang AST and LLVM IR (docs/architecture/seeded-neighborhoods.md 5, 6, 7), on the 12-unit fixture."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import hashlib
 import os
@@ -8,6 +9,8 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import threading
+import time
 
 import pytest
 
@@ -185,6 +188,27 @@ def test_reader_process_raises_the_readers_error_and_names_a_crash():
         reader_process.read_within_limit(broken)
     with pytest.raises(reader_process.ReaderStopped, match=r"without a result \(exit -9\)"):
         reader_process.read_within_limit(lambda: os.kill(os.getpid(), signal.SIGKILL))
+
+
+def test_reader_processes_never_start_at_the_same_time(monkeypatch):
+    fork, guard, starting, most = os.fork, threading.Lock(), 0, 0
+
+    def slow_fork():
+        nonlocal starting, most
+        with guard:
+            starting += 1
+            most = max(most, starting)
+        time.sleep(0.02)
+        pid = fork()
+        if pid:
+            with guard:
+                starting -= 1
+        return pid
+
+    monkeypatch.setattr(os, "fork", slow_fork)
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda number: reader_process.read_within_limit(abs, -number), range(8))) == list(range(8))
+    assert most == 1
 
 
 @pytest.mark.parametrize("mode", ["ir", "ast"])

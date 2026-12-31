@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import os
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -80,11 +81,18 @@ def test_the_report_names_each_lost_job_and_what_was_not_checked(lose) -> None:
         assert text in row["statement"]
 
 
-def test_a_statement_about_every_job_at_once_is_not_cut() -> None:
-    lost = [{"job": job_id, "steps": ["a.b"]} for job_id in NOT_CHECKED]
-    (row,) = [row for row in classify.limitations({**verified_document(), "jobs_lost": lost}, ())
-              if row["limitation_id"] == "jobs_lost"]
-    assert row["statement"].endswith("not absent.") and all(job_id in row["statement"] for job_id in NOT_CHECKED)
+def test_a_statement_about_every_job_at_once_names_them_all_within_the_schema_limit() -> None:
+    jobs = sorted(NOT_CHECKED)
+    statement = classify.lost_jobs_statement(jobs)
+    assert len(statement) <= 2000 and all(job_id in statement for job_id in jobs)
+    assert "unknown, not absent" in statement and re.search(r"; and \d more\.$", statement)
+
+    # The vulnerability export derives the gate of an existing run again: a text that fits keeps its wording.
+    first, second = jobs[:2]
+    assert classify.lost_jobs_statement([first, second]) == (
+        "2 optional job(s) failed twice and the review went on without their results: "
+        f"{NOT_CHECKED[first]} ({first}); {NOT_CHECKED[second]} ({second}). "
+        "What they would have found is unknown, not absent.")
 
 
 def test_a_lost_producer_is_absent_for_the_jobs_that_read_its_result(lose) -> None:

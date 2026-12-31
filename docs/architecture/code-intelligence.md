@@ -3,7 +3,7 @@ title: "Code intelligence"
 kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_esbmc_analysis", "job_svf_alias_analysis", "job_tree_sitter_ast"]
+jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_esbmc_analysis", "job_memory_introspection", "job_svf_alias_analysis", "job_tree_sitter_ast"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code intelligence
@@ -229,6 +229,7 @@ and from separately authorized native acceptance.
 | [CodeQL analysis](../operations/job_codeql_analysis.md) | Databases, independent query profiles, native SARIF and raw graph exports |
 | [Code graph index](../operations/job_code_graph_index.md) | Graph normalization, cross-checks, correlation, database cards and neighborhoods |
 | [SVF alias analysis](../operations/job_svf_alias_analysis.md) | Module-scoped points-to/indirect-call/accessor context |
+| [Memory introspection](../operations/job_memory_introspection.md) | Opt-in memory operations, wrappers and project allocators with their lifetime rules |
 | [CPG analysis](../operations/job_cpg_analysis.md) | Optional retained CPG and bounded seeded function export |
 | [Binary evidence indexing](../operations/job_binary_evidence_indexing.md) | Intake-frozen decompilation tables and detached native pseudo-C |
 

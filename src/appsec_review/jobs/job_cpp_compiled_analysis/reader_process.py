@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import multiprocessing
 import signal
+import threading
 from typing import Any
 
 from appsec_review.start_refusal import start_process
@@ -19,6 +20,9 @@ from appsec_review.start_refusal import start_process
 CPU_SECONDS = 120
 # Only for a process that waits without using the processor.
 WALL_SECONDS = 1200
+# One start at a time. filelock, which Dagster loads, refuses a fork while another thread is forking, and a
+# process started between another reader's pipe and its start would keep that pipe open.
+_STARTING = threading.Lock()
 
 
 class ReaderStopped(Exception):
@@ -58,12 +62,13 @@ def read_within_limit(reader: Callable[..., Any], *args: Any, cpu_seconds: int |
     cpu_seconds = CPU_SECONDS if cpu_seconds is None else cpu_seconds
     wall_seconds = WALL_SECONDS if wall_seconds is None else wall_seconds
     context = multiprocessing.get_context("fork")
-    receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=_read, daemon=True,
-                              args=(sender, cpu_seconds, wall_seconds, reader, args, kwargs))
-    with receiver:
+    with _STARTING:
+        receiver, sender = context.Pipe(duplex=False)
+        process = context.Process(target=_read, daemon=True,
+                                  args=(sender, cpu_seconds, wall_seconds, reader, args, kwargs))
         with sender:
             start_process(process)
+    with receiver:
         try:
             succeeded, value = receiver.recv()
         except EOFError:

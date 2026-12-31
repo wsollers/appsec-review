@@ -249,6 +249,13 @@
           "cpg_graph_coverage",
           "cpg_scope_coverage",
           "cpg_summary",
+          "memory_allocators",
+          "memory_coverage",
+          "memory_disagreements",
+          "memory_operations",
+          "memory_summary",
+          "memory_tool_io",
+          "memory_wrappers",
           "svf_alias_raw",
           "svf_alias_scope_coverage",
           "svf_alias_sets",
@@ -305,6 +312,7 @@
           "job_code_graph_index",
           "job_codeql_analysis",
           "job_cpg_analysis",
+          "job_memory_introspection",
           "job_svf_alias_analysis"
         ]
       },
@@ -4158,6 +4166,384 @@
       "schema": "appsec-review/cpg-analysis/1",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_cpg_analysis.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_allocators",
+      "description": "Project allocators recognised by behaviour: kind, lifetime rule, matching release and backing storage.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/memory-allocator/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_coverage",
+      "description": "Which evidence covers each C and C++ file and each function in it, so a missing record can be told from missing evidence.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/memory-coverage/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_disagreements",
+      "description": "Calls and allocators on which compiled code, source text, machine code or names give different answers.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/memory-disagreement/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_operations",
+      "description": "Every allocate, resize, release, copy, move, fill, compare, string and format operation with its argument roles, wrapper chain and evidence.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/memory-operation/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_summary",
+      "description": "Counts, compiled units with hashes, and every gap with its files and places.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/memory-summary/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_tool_io",
+      "description": "Compiler IR this job had to produce itself, the source facts, and the container receipts for both.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "application/octet-stream",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dataflow",
+      "dataset": "memory_wrappers",
+      "description": "Project functions that pass their arguments on to a memory operation, with the chain down to the standard operation.",
+      "family": "compiled",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_memory_introspection",
+      "producer_languages": {
+        "basis": "job_memory_introspection: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/memory-wrapper/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_memory_introspection.datasets",
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
@@ -20747,6 +21133,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -20755,6 +21148,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -20832,6 +21226,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -20840,6 +21241,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -20917,6 +21319,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -20925,6 +21334,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21002,6 +21412,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21010,6 +21427,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21087,6 +21505,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21095,6 +21520,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21172,6 +21598,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21180,6 +21613,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21257,6 +21691,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21265,6 +21706,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21342,6 +21784,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21350,6 +21799,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21427,6 +21877,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21435,6 +21892,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21505,6 +21963,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21513,6 +21978,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21583,6 +22049,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21591,6 +22064,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21668,6 +22142,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21676,6 +22157,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21753,6 +22235,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21761,6 +22250,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21838,6 +22328,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21846,6 +22343,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21916,6 +22414,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -21924,6 +22429,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -21994,6 +22500,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -22002,6 +22515,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
@@ -22079,6 +22593,13 @@
         "job_cpg_analysis/cpg_graph_coverage",
         "job_cpg_analysis/cpg_scope_coverage",
         "job_cpg_analysis/cpg_summary",
+        "job_memory_introspection/memory_allocators",
+        "job_memory_introspection/memory_coverage",
+        "job_memory_introspection/memory_disagreements",
+        "job_memory_introspection/memory_operations",
+        "job_memory_introspection/memory_summary",
+        "job_memory_introspection/memory_tool_io",
+        "job_memory_introspection/memory_wrappers",
         "job_svf_alias_analysis/svf_alias_raw",
         "job_svf_alias_analysis/svf_alias_scope_coverage",
         "job_svf_alias_analysis/svf_alias_sets",
@@ -22087,6 +22608,7 @@
       "unbound_producers": [
         "job_code_graph_index",
         "job_cpg_analysis",
+        "job_memory_introspection",
         "job_svf_alias_analysis"
       ]
     },
