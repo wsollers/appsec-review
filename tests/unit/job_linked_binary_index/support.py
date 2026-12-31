@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import struct
 import sys
+import time
 from types import MappingProxyType
 import uuid
 
@@ -105,6 +106,7 @@ class Docker:
     tool: Tool
     commands: list[tuple[str, ...]] = field(default_factory=list)
     read: list[str] = field(default_factory=list)       # the binaries, in the order of their containers
+    limits: list[int] = field(default_factory=list)     # the seconds that each container may take
     removed: list[str] = field(default_factory=list)    # the names of the containers
     there: set[str] = field(default_factory=set)        # those that weren't removed yet
     killed: bool = False                                # the worker ends without removing its container
@@ -142,7 +144,8 @@ class Docker:
                 (docker.folder / "guest" / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(path, docker.folder / "guest" / name)
 
-        def wait(*_args: object) -> int | None:
+        def wait(_client: Client, _container: str, deadline: float, _progress: Path) -> int | None:
+            docker.limits.append(round(deadline - time.monotonic()))
             guest = docker.folder / "guest"
             request = json.loads((guest / "linked/request.json").read_text())
             # The machine of the tests may have little space.

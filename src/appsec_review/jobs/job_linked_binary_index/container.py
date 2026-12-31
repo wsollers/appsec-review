@@ -96,15 +96,18 @@ def _request(binary: Binary, settings: LinkedBinarySettings, memory_mb: int, wai
 
 
 def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, marks: Path, unit_id: str, memory_mb: int, wait_seconds: int,
-        progress: Path, started: Callable[[str], None] = lambda name: None) -> tuple[dict[str, Any], Path | None]:
+        seconds_left: float, progress: Path, started: Callable[[str], None] = lambda name: None) -> tuple[dict[str, Any], Path | None]:
     """How the export of one binary ended, and its recording if there is one. ``folder`` must be new.
+
+    The container is ended after ``seconds_left``. Only copying its answer and removing it can take longer.
 
     RuntimeError if Docker fails, TimeoutError if the container takes too long, ValueError if its answer can't be used.
     """
+    end = time.monotonic() + seconds_left
     folder.mkdir(parents=True)
     request = folder / index_runner.REQUEST
     request.write_text(json.dumps(_request(binary, settings, memory_mb, wait_seconds), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    client = _WindowsDockerClient(settings, time.monotonic() + _TRANSFER_SECONDS)
+    client = _WindowsDockerClient(settings, min(end, time.monotonic() + _TRANSFER_SECONDS))
     if (found := client.verify_daemon_and_image()) != settings.docker_image_id:
         raise ValueError(f"the image {settings.docker_image} has the ID {found}, not the configured one")
     name = f"{_NAME}{uuid.uuid4().hex}"
@@ -131,13 +134,14 @@ def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, marks: 
                 (binary.symbols.path, f"{index_runner.TARGET}/{index_runner.SYMBOLS_FILE}")])
             client.checked("start", container_id)
             started(name)
-            limit = wait_seconds + settings.timeout_seconds + _READING_SECONDS
-            code = windows_runtime._wait(client, container_id, time.monotonic() + limit, progress)
+            now = time.monotonic()
+            limit = min(max(0, end - now), wait_seconds + settings.timeout_seconds + _READING_SECONDS)
+            code = windows_runtime._wait(client, container_id, now + limit, progress)
             client.deadline = time.monotonic() + _TRANSFER_SECONDS
             for stream, content in zip(("stdout", "stderr"), windows_runtime._logs(client, container_id), strict=True):
                 (folder / f"{stream}.log").write_bytes(content[-_MOST_LOG:])
             if code is None:
-                raise TimeoutError(f"the container did not end within {limit} seconds")
+                raise TimeoutError(f"the container did not end within {limit:.0f} seconds")
             if code != 0:
                 raise ValueError(f"the program in the container ended with exit code {code}")
             output = folder / index_runner.OUTPUT

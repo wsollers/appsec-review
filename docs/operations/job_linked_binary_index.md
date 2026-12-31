@@ -30,8 +30,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L220) |
-| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L147) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L225) |
+| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L151) |
 
 ### Accepted input declarations
 
@@ -217,7 +217,7 @@ The context and the network can be those of the [Windows CodeQL container](codeq
 | `memory_wait_seconds` | 3600 | How long the exports of one run wait, together, for that memory. After that, a binary that finds less is not read, and a gap names it. |
 | `free_disk_mb` | 61440 | Space that must be free for the index before each export. An export that writes more is ended. |
 | `timeout_seconds` | 14400 | Time for the export of one binary. |
-| `total_timeout_seconds` | 43200 | After this time no further binary is started. |
+| `total_timeout_seconds` | 43200 | Time for all binaries together. When it is over, the running container is ended and no further one is started. |
 | `max_binaries` | 0 | Read only that many, the largest ones. 0 is no limit. |
 | `binaries` | `[]` | File names to read, `*` allowed, for example `["game*.dll"]`. Empty is all. |
 
@@ -247,7 +247,7 @@ belongs to, version and hash of the tool, exit code, size of the index, time, an
 | `wrong_input` | The files in the container aren't those of the build. |
 | `too_little_disk` | The host had less than `free_disk_mb` free, or the export was ended because it wrote more or the disk became full. |
 | `too_little_memory` | The host could give programs too little memory at the start, or the export needed more than `memory_mb`. |
-| `too_little_time` | The export was ended after `timeout_seconds`. |
+| `too_little_time` | The export was ended after `timeout_seconds`, or `total_timeout_seconds` was over. The reason says which. |
 | `export_failed` | The tool failed for another reason. |
 | `unreadable_index` | The index isn't finished or isn't as the schema says. |
 | `container_failed` | The container didn't start or end as it should, or Docker didn't answer. |

@@ -46,6 +46,7 @@ MACHINE_FAULT = "machine_fault"
 # What the step has so far, in its own folder. A second try of the step goes on from there.
 _PROGRESS = "progress.json"
 _NOT_REACHED = "the job failed before it was read"
+_ENDED_BY_TOTAL = "total_timeout_seconds was over before it was finished"
 # What this side of the container needs from the review's own memory.
 _HOST_MB = 1024
 
@@ -94,7 +95,7 @@ def _failed(exc: Exception, outcome: str) -> dict[str, Any]:
 
 
 def _index(unit: UnitContext, binary: Binary, settings: LinkedBinarySettings, number: int, memory_mb: int,
-           wait_seconds: int) -> tuple[dict[str, Any], Exception | None]:
+           wait_seconds: int, seconds_left: float) -> tuple[dict[str, Any], Exception | None]:
     """The summary's row about one binary, and the fault of the machine that stopped it."""
     job = unit.job
     # A step that runs again finds the folders of its first try.
@@ -109,15 +110,18 @@ def _index(unit: UnitContext, binary: Binary, settings: LinkedBinarySettings, nu
     try:
         with ResourceAdmission(job.metadata_root, resources).reserve(
                 Reservation(1, _HOST_MB + resources.staging_memory_mb), events=job.events, action="linked_binary_index.container",
-                timeout_seconds=settings.total_timeout_seconds, unit_id=unit.unit_id, scope_id=binary.database):
+                timeout_seconds=max(1, int(seconds_left)), unit_id=unit.unit_id, scope_id=binary.database):
             result, recording = container.run(
                 binary, settings, folder, marks=container.marks_folder(job.metadata_root, settings), unit_id=unit.unit_id,
-                memory_mb=memory_mb, wait_seconds=wait_seconds, progress=folder / "progress.log", started=running)
+                memory_mb=memory_mb, wait_seconds=wait_seconds,
+                seconds_left=seconds_left - (time.monotonic() - started), progress=folder / "progress.log", started=running)
         if recording is not None:
             os.replace(recording, job.output_file(LINKED_BINARY_RECORDINGS, name))
     except Exception as exc:
-        fault = exc if shows_machine_fault(exc) else None
-        result, recording = _failed(exc, MACHINE_FAULT if fault else CONTAINER_FAILED), None
+        recording, fault = None, exc if shows_machine_fault(exc) else None
+        result = _failed(exc, MACHINE_FAULT if fault else CONTAINER_FAILED)
+        if fault is None and time.monotonic() - started >= seconds_left:
+            result = {"outcome": index_runner.TOO_LITTLE_TIME, "reason": f"{_ENDED_BY_TOTAL}: {result['reason']}"[:1000]}
     row = {**result, **_facts(binary, settings), "seconds": round(time.monotonic() - started, 1),
            "recording": name if recording else None}
     job.events.write("LINKED_BINARY_FINISHED", unit_id=unit.unit_id, binary=binary.image.name, outcome=row["outcome"],
@@ -170,11 +174,12 @@ def _run(unit: UnitContext) -> dict[str, Any]:
         for number, binary in enumerate(found.binaries, 1):
             if number in rows:
                 continue
-            if time.monotonic() - started >= settings.total_timeout_seconds:
+            if (left := settings.total_timeout_seconds - (time.monotonic() - started)) <= 0:
                 found.left_out.append((binary.image.name, OUT_OF_TIME))
                 continue
             waited = sum(row.get("host_memory", {}).get("waited_seconds", 0.0) for row in rows.values())
-            rows[number], failed = _index(unit, binary, settings, number, memory_mb, max(0, int(settings.memory_wait_seconds - waited)))
+            rows[number], failed = _index(unit, binary, settings, number, memory_mb,
+                                          max(0, int(settings.memory_wait_seconds - waited)), left)
             fault = fault or failed
             save()
     if fault is not None:

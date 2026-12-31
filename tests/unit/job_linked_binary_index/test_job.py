@@ -284,6 +284,22 @@ def test_binaries_whose_turn_comes_too_late_are_named(build, monkeypatch):
     assert outcomes(summary) == {"client.dll": "indexed"} and clock.now == 10.0**6
 
 
+def test_a_binary_gets_no_more_than_the_time_that_is_left_for_all(tmp_path, monkeypatch):
+    build = Build(tmp_path, monkeypatch, total_timeout_seconds=36_000, timeout_seconds=20_000, memory_wait_seconds=0)
+    build.linked("engine", ONE)
+    build.linked("client", TWO, more=4096)
+    build.linked("editor", THREE, more=2048)
+    Clock(build, monkeypatch, {"client.dll": 26_000.0, "editor.dll": 10_000.0})
+    move = build.docker.before
+    build.docker.before = lambda name: (move(name), setattr(build.docker, "hangs", name == "editor.dll"))
+    summary = build.go()
+    # The export and reading the index have 20,000 + 7,200 seconds, unless less is left.
+    assert build.docker.limits == [pytest.approx(27_200, abs=5), pytest.approx(10_000, abs=5)]
+    assert outcomes(summary) == {"client.dll": "indexed", "editor.dll": "too_little_time"}
+    assert any("editor.dll" in gap and "total_timeout_seconds was over" in gap for gap in summary["gaps"])
+    assert list(reasons(summary)) == ["engine.dll"] and build.docker.there == set()
+
+
 def test_all_binaries_share_the_time_to_wait_for_memory(tmp_path, monkeypatch):
     build = Build(tmp_path, monkeypatch, memory_wait_seconds=1)
     build.linked("engine", ONE)

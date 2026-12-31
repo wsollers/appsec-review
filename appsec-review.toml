@@ -2318,7 +2318,7 @@ memory_mb = 8192
 memory_wait_seconds = 3600
 # Free space that the Docker host must have before each export. An export that writes more is ended.
 free_disk_mb = 61440
-# For one binary, and for all of them: no further one starts after total_timeout_seconds.
+# For the export of one binary, and for all of them: total_timeout_seconds also ends the container that runs.
 timeout_seconds = 14400
 total_timeout_seconds = 43200
 # Which binaries of the build are read. By default all that have the PDB of the same link: 0 is no limit, and an empty list
