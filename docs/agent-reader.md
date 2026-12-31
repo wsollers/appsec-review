@@ -3,7 +3,7 @@ title: "Agent navigation"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification", "job_lean_formalization", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_poc_generation", "job_sanitizer_build", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition"]
+jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification", "job_lean_formalization", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_memory_introspection", "job_poc_generation", "job_sanitizer_build", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Agent navigation
@@ -111,6 +111,7 @@ Relevant bounded procedures and design references:
 - [`operations/code-graph-index.md`](operations/code-graph-index.md) — `job_code_graph_index` inputs, units, shards, resume and verification.
 - [`architecture/svf-alias-producer.md`](architecture/svf-alias-producer.md) — preserved SVF design and implementation record; current behavior and accounting limits are in the code-intelligence view and canonical job page.
 - [`operations/svf-alias-analysis.md`](operations/svf-alias-analysis.md) — `job_svf_alias_analysis` settings, image pin, coverage rows, resume and verification commands.
+- [`operations/job_memory_introspection.md`](operations/job_memory_introspection.md) — `job_memory_introspection`: memory operations, wrappers and project allocators of C/C++ code, how each is recognised, lookup by source line, known limits and gaps.
 - [`operations/sanitizer-build.md`](operations/sanitizer-build.md) — `job_sanitizer_build`: ASan/UBSan rebuild of accepted native units, sanitizer settings, the no-execution invariant, ELF runtime evidence, named gaps, and how a later execution stage would consume the handoff.
 - [`operations/smoke-scorecard.md`](operations/smoke-scorecard.md) — scoring a smoke run against the answer key: the per-item loss-funnel stage and its owner, axes derived from the key or the CWE, per-axis recall, precision, coverage and severity handling, the radar-chart PDF and its receipt, and the `--compare` trend.
 - [`operations/test-targets.md`](operations/test-targets.md) — pinned evaluation repositories,

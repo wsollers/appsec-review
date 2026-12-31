@@ -3,12 +3,12 @@ title: "Job consumer read-path inventory"
 kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_lean_claim_intake", "job_lean_correspondence", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_lean_claim_intake", "job_lean_correspondence", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_memory_introspection", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Job consumer read-path inventory
 
-This is a navigation inventory of principal read families across all 68 registered jobs, not a
+This is a navigation inventory of principal read families across all 69 registered jobs, not a
 second runtime registry. First-class Python `Artifact` declarations in
 [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py) and
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`PRODUCES` /
@@ -49,6 +49,7 @@ own the complete serialized declarations (`appsec-review/job-contract/2`).
 | `job_cbmc_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and exact `STATIC_TOOL_OBSERVATIONS` / `CLANG_STATIC_OBSERVATIONS` / `CODEQL_OBSERVATIONS` seeds; no target execution. |
 | `job_esbmc_analysis` | The same inputs and seeds as `job_cbmc_analysis`; no target execution. |
 | `job_svf_alias_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `LLVM_IR`, `CPP_PLAN_AND_SUMMARY`, and seed context; disabled selection stays explicit. |
+| `job_memory_introspection` | `SOURCE_FILES`, `LLVM_IR`, `CPP_CASE_MATERIAL` (`dir_inputs`) and `CPP_PLAN_AND_SUMMARY`; disabled by default. |
 | `job_cpp_symbol_index` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and optional scanner seeds. |
 | `job_cpg_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, and seed context; publishes `CPG_BINARY` (`kind="dir"`) when enabled. |
 | `job_sanitizer_build` | `LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` (`dir_inputs`), `BUILD_ACTIONS`, `JVM_BUILD_ACTIONS`, and `LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS`; publishes zero-copy `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`), compilation only. |
@@ -122,7 +123,7 @@ real `JobRunner`, `JobContext`, and `builtin_registry().validate_contracts()`:
 
 - Import/build-time registry validation (`runtime/registry.py`) proves every `Artifact` in every
   job's `CONSUMES` is an exact member of `producer.produces`, every artifact name is unique within
-  its producer, and the resulting 68-job dependency graph is acyclic.
+  its producer, and the resulting 69-job dependency graph is acyclic.
 - `JobContext` unit tests verify that undeclared `Artifact` reads fail immediately with `ValueError`,
   in-progress or failed `attempt_<NNNN>` directories without a `current` symlink are invisible to
   downstream `inputs()` / `sqlite_inputs()` / `dir_inputs()`, and `seal_tree` marks published files

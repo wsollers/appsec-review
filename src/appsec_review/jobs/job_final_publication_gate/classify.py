@@ -60,6 +60,7 @@ def reference_feed_gaps(gaps: Iterable[ProducerGap]) -> list[dict[str, str]]:
 ASKED_PACKAGES = {"job_inference_security_review": "inference review", "job_independent_review_club": "review club",
                   "job_owasp_control_assessment": "OWASP control assessment"}
 _MAX_NAMED = 20
+_MAX_STATEMENT = 3000
 _UNANSWERED = re.compile(rf"(.+?: )?{re.escape(NO_ANSWER)} \((.+)\)", re.DOTALL)
 
 
@@ -161,7 +162,7 @@ def package_counts(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _limitation(identity: str, kind: str, statement: str, count: int = 0) -> dict[str, Any]:
-    return {"limitation_id": identity, "kind": kind, "statement": statement[:2000], "count": count}
+    return {"limitation_id": identity, "kind": kind, "statement": statement[:_MAX_STATEMENT], "count": count}
 
 
 def repeated_pattern_limitations(patterns: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

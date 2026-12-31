@@ -1,4 +1,4 @@
-"""The opt-in Lean jobs and ESBMC are part of the graph. A run that does not switch them on must not notice.
+"""The opt-in jobs for Lean, ESBMC and object memory are part of the graph. A run without them must not notice.
 
 A run from before them restarts with the same steps and keeps every finished job, and nothing asks for the
 Lean fleet.
@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[3]
 OPT_IN = tuple(f"job_{name}" for name in (
     "esbmc_analysis", "lean_claim_intake", "lean_correspondence", "lean_coverage_indexing", "lean_determination",
     "lean_fact_proof", "lean_history", "lean_model_generation", "lean_proposition_freeze", "lean_round_record",
-    "lean_statement_check"))
+    "lean_statement_check", "memory_introspection"))
 # These work out their identity from the run's own files, which this test does not have.
 OWN_IDENTITY = {"job_codeql_analysis", "job_cpp_compiled_analysis", "job_debug_symbol_indexing",
                 "job_program_reachability", "job_review_intake", "job_source_history_analysis"}
