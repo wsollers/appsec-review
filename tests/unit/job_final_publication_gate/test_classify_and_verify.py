@@ -15,10 +15,12 @@ from appsec_review.jobs.engineering_contracts import (
 )
 from appsec_review.jobs.job_final_publication_gate import classify as gate_classify
 from appsec_review.jobs.job_final_publication_gate import verify as gate_verify
+from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.lost_jobs import NOT_CHECKED as JOBS_THAT_CAN_BE_LOST
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.provider_outage import NOT_CHECKED
 from appsec_review.storage import atomic_json
-from tests.unit.review_decision_audit_wiring.helpers import HASH, package, verified_document
+from tests.unit.review_decision_audit_wiring.helpers import HASH, ROOT, package, verified_document
 
 
 def test_clean_review_is_publishable_and_not_run_stages_keep_completed_status() -> None:
@@ -189,6 +191,27 @@ def test_long_names_never_push_a_count_out_of_the_report() -> None:
     doc["unanswered_packages"] = {job: [f"{number}-{'n' * 300}" for number in range(9)] for job in gate_classify.ASKED_PACKAGES}
     row, = [row for row in gate_classify.classify(doc)["limitations"] if row["limitation_id"] == "packages_not_checked"]
     assert "(inference review 9, review club 9, OWASP control assessment 9)" in row["statement"]
+
+
+def test_the_longest_statements_still_satisfy_the_gate_schema() -> None:
+    schemas = SchemaSet(ROOT / "docs/schemas/final-report")
+
+    def published(doc) -> tuple[list[str], dict[str, int]]:
+        gate = gate_classify.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, doc, gate_classify.classify(doc))
+        return (schemas.errors("final-publication-gate", gate),
+                {row["limitation_id"]: len(row["statement"]) for row in gate["limitations"]})
+
+    assert published(verified_document())[0] == []
+    doc = verified_document()
+    doc["jobs_lost"] = [{"job": job, "steps": ["a.b"]} for job in sorted(JOBS_THAT_CAN_BE_LOST)]
+    doc["unanswered_packages"] = {job: [f"{number}-{'n' * 60}" for number in range(30)] for job in gate_classify.ASKED_PACKAGES}
+    doc["unscored_claim_gaps"] = [f"claim_scoring_unrated: lane {number}: {'r' * 200}" for number in range(12)]
+    doc["lanes"] = [{"lane": f"lane-{number:02}-{'l' * 40}", "outcome": "FAILED", "gapped_cells": 1000, "gapped_packages": 1000,
+                     "cells_missing": 1000} for number in range(30)]
+    errors, lengths = published(doc)
+    assert errors == []
+    assert lengths["packages_not_checked"] == lengths["claims_not_scored"] == lengths["lane_degraded"] == 2000
+    assert 1500 < lengths["jobs_lost"] <= 2000
 
 
 def test_load_accepted_gate_rejects_corrupt_missing_wrong_job_and_non_object_documents(
