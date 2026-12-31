@@ -165,7 +165,7 @@ _JS = _Language("JavaScript/TypeScript", "brace", (_JS_FUNCTION, _JS_BINDING, _J
 LANGUAGES: dict[str, _Language] = {
     **{suffix: _Language("Python", "indent", (_PYTHON_DEF,)) for suffix in (".py", ".pyi", ".pyw")},
     **{suffix: _C_FAMILY for suffix in (".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++",
-                                        ".inl", ".ipp", ".tpp")},
+                                        ".inl", ".ipp", ".tpp", ".tcc", ".txx", ".ixx", ".cppm")},
     **{suffix: _Language("Objective-C", "brace", (_OBJC_METHOD, _GENERIC), _C_LEXIS) for suffix in (".m", ".mm")},
     ".java": _Language("Java", "brace", (_GENERIC,), _C_LEXIS),
     ".cs": _Language("C#", "brace", (_GENERIC,), _C_LEXIS),

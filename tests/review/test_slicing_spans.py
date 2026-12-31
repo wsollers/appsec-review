@@ -101,6 +101,18 @@ def test_every_catalog_and_generated_suffix_has_a_text_rule():
     assert set(spans.CALLABLES) >= set(spans.GRAMMARS.values())
 
 
+@pytest.mark.parametrize("suffix", [".cppm", ".ixx", ".tcc", ".txx"])
+def test_a_cpp_module_or_template_file_has_function_spans(suffix):
+    lines = ["template <typename T>", "void Buffer<T>::append(const T *from, size_t count)", "{",
+             "    memcpy(data_ + size_, from, count);", "}", "", "int unrelated;"]
+    path = f"src/buffer{suffix}"
+    resolution = resolve(lines, 4, path, "0" * 64)
+    assert resolution.extent is not None, resolution.reason
+    assert (resolution.extent.first, resolution.extent.last) == (2, 5)
+    assert resolution.extent.name == "Buffer<T>::append"
+    assert spans.function_extents(lines, path) == [(2, 5, "Buffer<T>::append")]
+
+
 @pytest.mark.parametrize(("relative", "line", "expected"), CASES, ids=[f"{r}:{n}" for r, n, _ in CASES])
 def test_tree_sitter_rows_resolve_the_marked_function(relative, line, expected):
     data, lines, sha = _load(relative)

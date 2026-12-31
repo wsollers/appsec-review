@@ -57596,7 +57596,7 @@
     "src/appsec_review/review/slicing/macro_functions.py": "7d258c22d872c34c896872ff9b6bb501b5ae0ef36e8caabce571819cd30b727f",
     "src/appsec_review/review/slicing/registry.py": "75772a5bbf7a10bc72eb7d673a21d0417126de4f045f6f5a1ceeffda36cbb029",
     "src/appsec_review/review/slicing/sources.py": "3a1594d481c3d12777c9d23ebd5c19f6ec5a6aede84303dc39f286163f038d7c",
-    "src/appsec_review/review/slicing/spans.py": "f9a73be84244719cebe06109f52a79197816b706646e88201dd36142fb6dd254",
+    "src/appsec_review/review/slicing/spans.py": "5a14f9c5c513186bb74560284ed1470190c4013f9401f9e9024f5986aafe5f10",
     "src/appsec_review/review/slicing/strategies/__init__.py": "7856fef9b57f75883f97f27073384ce840b0034ddd9a797e333563b64118551f",
     "src/appsec_review/review/slicing/strategies/lexical.py": "07266f11c9c3f9ab746866c0db4404af11f7106d4e7c1b33066f74a898aedd57",
     "src/appsec_review/review/slicing/strategies/llvm_ir.py": "5ae3f70e64787879072a430a46cb14c9da23efb8333ac30712dbe8146e382578",

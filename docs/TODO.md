@@ -201,6 +201,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
 | T-180 | [Hide credentials that model requests still show](#t-180-hide-credentials-that-model-requests-still-show) | review | open |
 | T-182 | [Read adopted settings in the remaining jobs and reports](#t-182-read-adopted-settings-in-the-remaining-jobs-and-reports) | pipeline | open |
+| T-183 | [Use one list of C and C++ file endings in review and reachability](#t-183-use-one-list-of-c-and-c-file-endings-in-review-and-reachability) | review | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3222,6 +3223,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** use `attempt_configuration_revision` in the two jobs. In the reports take the hash from the `claim.json` of the attempt shown and load that revision, as the trackers do (`reporting/_tracker_common.py`). `admitted_run_configuration` isn't enough: it needs `data/recovery/current.json`, which `review-restart` doesn't write. The execution plan is part of the input fingerprint of the debug-symbol job, so show which stored results stay usable. Readers whose values can't be adopted (source dispositions, record and feed folders, tool images, CodeQL version) don't need a change.
 - **Done when:** unit tests with an original and an admitted revision show the adopted reader memory, the adopted models at intake and the adopted values in each report named above, and unchanged results for a run without revisions.
 - **Refs:** `src/appsec_review/runtime/configuration.py` (`attempt_configuration_revision`), `src/appsec_review/observability/monitor_inputs.py` (`admitted_run_configuration`), `src/appsec_review/config/operational.py`, `docs/operations/recovery-repair.md`.
+
+### T-183 — Use one list of C and C++ file endings in review and reachability
+
+- **State:** open
+- **Area:** review
+- **Why:** Five modules keep their own list of C and C++ file endings, and each lacks some that the target catalog knows (`jobs/cataloging.py` `C_FAMILY_SOURCE_SUFFIXES` and `C_FAMILY_SUFFIXES`, `jobs/build_discovery.py` `C_FAMILY_HEADER_SUFFIXES`). Files with these endings are then treated as another language there, without a gap. Missing: `review/line_owners.py` `C_FAMILY`: `.cppm`, `.ixx`, `.tcc`; `review/memory_context.py` `C_FAMILY_SUFFIXES`: `.cppm`, `.ixx`, `.tcc`, `.tpp`, `.txx`, `.h++`; `review/package_view.py` `_NATIVE_SOURCE_SUFFIXES`: `.cppm`, `.ixx`, `.tpp`, `.txx`, `.h++`; `review/value_checks.py` `_FAMILY`: `.cppm`, `.ixx`, `.tpp`, `.txx`; `reachability/outside.py` `COMPILED` and `HEADERS`: `.tcc`. The same difference in `review/slicing/spans.py` is fixed.
+- **Scope:** take the endings in all five from one shared list, and keep what a list adds on purpose (for example `.s`, `.asm`, `.rs` and `.go` in `package_view.py`, `.inc` in `value_checks.py`, `.cu` and `.ino` in `outside.py`). `reachability/` is part of the identity of the reachability store, so that change makes stored results of older runs unusable; make it between runs. `jobs/cataloging.py` is slow to import, so the shared list belongs in a small module.
+- **Done when:** a test compares each of the five lists with the catalog, as `tests/review/test_slicing_spans.py` does for the function spans, and a `.tcc` or `.cppm` file is handled like a `.cpp` file in each of them.
+- **Refs:** the files above; `tests/review/test_slicing_spans.py` `test_every_catalog_and_generated_suffix_has_a_text_rule`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
