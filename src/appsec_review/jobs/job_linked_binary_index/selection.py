@@ -29,7 +29,7 @@ UNREADABLE = "its debug record or its PDB's list of source files can't be read"
 FOREIGN = "its PDB names no source file of the reviewed build"
 SAME_LINK = "it is another copy of a binary that is read"
 NOT_CHOSEN = "the setting binaries doesn't name it"
-OVER_LIMIT = "there are more than max_binaries, and larger ones go first"
+OVER_MAX_BINARIES = "there are more than max_binaries, and larger ones go first"
 OUT_OF_TIME = "total_timeout_seconds was over before its turn"
 # The build's own files, which can be larger than those that the debug-symbol job extracts. They are mapped, not read.
 _LIMITS = {"max_input_bytes": 1 << 40}
@@ -165,7 +165,7 @@ def select(run_root: Path, receipts: Iterable[Mapping[str, Any]], settings: Link
         if settings.binaries and not any(fnmatchcase(name, pattern.lower()) for pattern in settings.binaries):
             result.left_out.append((item.image.name, NOT_CHOSEN))
         elif settings.max_binaries and len(result.binaries) >= settings.max_binaries:
-            result.left_out.append((item.image.name, OVER_LIMIT))
+            result.left_out.append((item.image.name, OVER_MAX_BINARIES))
         else:
             result.binaries.append(item)
     return result
