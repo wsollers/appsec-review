@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import tomllib
+from typing import get_args
 
 import pytest
 
@@ -254,11 +255,11 @@ def test_repair_instructions_name_actual_cli_limits_and_release_identity_behavio
     assert bound["schema"] == "appsec-review/job-result/1"
     assert bound["implementation"] != "job-v4" and len(bound["implementation"]) == 64
     assert bound["validation"] != "validation-v3" and len(bound["validation"]) == 64
-    assert "does not fingerprint edited Python source" in text
+    assert "it does not look at edited Python source" in text
 
 
 def test_job_checklist_covers_real_contract_fields_and_missing_output_semantics() -> None:
-    from appsec_review.runtime.artifacts import Artifact
+    from appsec_review.runtime.artifacts import Artifact, ArtifactKind
 
     text = _text("add-a-job-contract")
     for item in ("Responsibility and lifecycle", "Typed configuration", "Registry and topology",
@@ -269,8 +270,9 @@ def test_job_checklist_covers_real_contract_fields_and_missing_output_semantics(
     assert {"job", "name", "kind", "schema", "optional", "sensitivity", "description"} <= {
         field.name for field in fields(Artifact)
     }
-    for disposition in ("indexed", "artifact_only", "protected", "unavailable"):
-        assert f"`{disposition}`" in text
+    for kind in get_args(ArtifactKind):
+        assert f"`{kind}`" in text
+    assert "A missing output is a named gap, not a declaration that pretends it succeeded." in " ".join(text.split())
 
 
 def test_guidance_checklist_names_real_bundle_operations_and_runtime_boundaries() -> None:

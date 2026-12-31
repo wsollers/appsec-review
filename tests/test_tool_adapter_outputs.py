@@ -262,13 +262,13 @@ def test_offline_database_mounts_expose_every_synchronized_ecosystem(tmp_path: P
 
 
 def test_artifact_runner_withholds_lockfile_whose_ecosystem_is_not_synchronized(tmp_path: Path) -> None:
-    runner = object.__new__(ContainerScannerRunner)
-    runner.catalog = load_catalog(ROOT)
-    runner.scratch_root = tmp_path / "scratch"
+    runner = ContainerScannerRunner(ROOT, tmp_path, tmp_path / "scratch")
     runner._identities = {"osv": {"scanner": "tool-osv-scanner", "adapter": "fixture"}}
     runner._osv_ecosystems = {"PyPI": tmp_path / "PyPI.zip"}
 
     class Unlaunchable:
+        runner = None
+
         def execute(self, request):  # pragma: no cover - reaching this is the failure
             raise AssertionError("osv-scanner must not be launched without the ecosystem database")
 
