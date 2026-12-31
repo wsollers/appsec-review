@@ -15,7 +15,8 @@ from appsec_review.jobs.job_final_report_publication.render import render_markdo
 from appsec_review.jobs.job_final_report_publication.report import build_report, report_schema_name
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.observability import EventLog
-from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
+from appsec_review.reporting.executive_report import executive_document, render_executive_html, with_attached_records
+from appsec_review.reporting.model import Heading
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages, verify_package_manifest
 from appsec_review.review.scope import accept_manifest
@@ -213,6 +214,20 @@ def test_a_joint_confirmation_without_a_machine_check_is_reported_as_that(gate_c
              "before shipping.")
     assert "not machine-proven" in markdown and "Confirmed by all verifiers, machine check missing" in html
     assert count in markdown and count in html
+    # The claim stands between the confirmed issues and the open ones, with what a person needs to judge it.
+    title = verifier_results_view.UNCHECKED_TITLE
+    confirmed, _, after = markdown.partition(f"## {title}\n")
+    listed, _, later = after.partition("\n## ")
+    assert f"- {title.lower()}: 1 (" in confirmed and "## Findings (confirmed)" in confirmed
+    assert later.startswith("Attack chains") and f"## {verifier_results_view.TITLE}" in later
+    for part in (f"Claim: {row['claim_id']}", "Place: src/parse.c:1-3", "Verifier 1: claude-opus-5.6: confirms",
+                 "Verifier 2: gemini-4-neon: confirms",
+                 "Automatic check: machine check missing: no recorded guard or range fact is tied to the access itself"):
+        assert part in listed, part
+    assert html.index('id="findings"') < html.index('id="confirmed-unchecked"') < html.index('id="card-B01"')
+    document = executive_document(shown)
+    headings = [block.text for block in document.blocks if isinstance(block, Heading)]
+    assert headings.index("Technical findings") + 1 == headings.index(title)
     # No sentence calls the finding unconfirmed or its verifiers absent.
     for text in (markdown, html):
         for wrong in ("(unconfirmed)", "unconfirmed finding package", "Supported but not independently confirmed",

@@ -2479,14 +2479,14 @@ def build_model_comparison_document(
         blocks.append(Box(BoxKind.VERIFICATION, "Independent verifiers per run", items=(
             table(_VERIFIER_HEADINGS, rows, LIMITS, widths=(0.20, 0.25, 0.11, 0.13, 0.09, 0.09, 0.13)),)))
     if unchecked := _unchecked_claims(runs):
-        blocks += [Heading(2, UNCHECKED_TITLE, "confirmed-unchecked"), Para(UNCHECKED_NOTE)]
+        blocks += [Heading(2, UNCHECKED_TITLE, "confirmed-unchecked"), Box(BoxKind.RESULT, "Claims to look at first", items=(
+            Para(UNCHECKED_NOTE),
+            *(Para(f"{run_id}: {claims if isinstance(claims, str) else f'{len(claims)} claim(s)'}")
+              for run_id, claims in unchecked)))]
         for run_id, claims in unchecked:
-            if isinstance(claims, str):
-                blocks.append(Para(f"{run_id}: {claims}"))
-                continue
             blocks += [Box(BoxKind.CLAIM, clean(claim["title"] or claim["claim_id"]), items=(
                 Fields(tuple(Field(label, clean(text)) for label, text in (("Run", run_id), *unchecked_facts(claim)))),))
-                for claim in claims]
+                for claim in (() if isinstance(claims, str) else claims)]
 
     blocks.extend(
         [

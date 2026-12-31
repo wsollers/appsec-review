@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -29,11 +29,15 @@ from appsec_review.reporting.model_comparison_report import (
     TELEMETRY_RECORD_SCHEMA,
     TEX_NAME as MC_TEX_NAME,
     build_model_comparison_document,
+    build_model_comparison_report,
     extract_run_model_telemetry,
+    render_model_comparison_markdown,
+    _unchecked_claims,
     _verifier_rows,
 )
 from appsec_review.reporting.run_over_run_report import MD_NAME as ROR_MD_NAME
 from appsec_review.reporting.smoke_score import DOSSIER_JOB, GATE_JOB, GRAPH_JOB, REPORT_JOB, REVIEW_JOB
+from appsec_review.review.risk_exceptions import TrackerExceptions
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "containers" / "report" / "latex" / "template"
@@ -804,7 +808,8 @@ def test_live_in_progress_preview_reads_pipeline_jsonl_without_mutating_history(
     assert "0+1*" in preview_md
 
 
-def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_are_several(tmp_path: Path) -> None:
+def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_are_several(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = _build_model_run(tmp_path / "runs", "2026-11-28-0001", profile_name="p", provider="copilot-sdk", model="model-a",
                            findings_spec=[("F1", "src/http_server.cpp", 42, "CWE-78", "high", "lead")],
                            calls=[(REVIEW_JOB, "independent_verifier", "copilot-sdk", "model-a", "SUCCEEDED", 8, 18, 12)])
@@ -829,3 +834,34 @@ def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_ar
         "models": ["model-b", "model-a"], "decisions": {"confirmed": 2, "confirmed_without_machine_check": 1, "verifiers_disagree": 4}}
     assert _verifier_rows([{"run_id": run.name, "telemetry": telemetry}, {"run_id": "old", "telemetry": {}}]) == [
         (run.name, "model-b, model-a", "2", "1", "0", "4", "0")]
+    # The run of an earlier version has only the count.
+    (_name, words), = _unchecked_claims([{"run_id": run.name, "telemetry": telemetry}])
+    assert words.startswith("1 claim(s); this run did not record the list")
+
+    said = {"stand_in": False, "result": "confirm", "reason": None, "rationale": "The index is | not limited.",
+            "supports": [], "contradicts": [], "machine_check": "machine_check:inconclusive"}
+    results_path = attempt / "out" / "claims" / "verifier-results.json"
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    results["counts"]["review"]["confirmed_without_machine_check"] = 2
+    results["confirmed_unchecked"] = [
+        {"source": "review", "claim_id": f"claim-{name}", "title": f"Index of the {name}", "places": ["src/a.c:7-7"],
+         "severity": {"rating": "high", "floor": None, "ceiling": None}, "reason": "machine check missing: not settled",
+         "verifiers": [{"configured": {"provider": "p", "model": model}, **said} for model in ("model-b", "model-a")]}
+        for name in ("accepted", "shown")]
+    _write_json(results_path, results)
+    decided = TrackerExceptions(None, hidden=frozenset({"claim-accepted"}), findings_decided=True)
+    monkeypatch.setattr(TrackerExceptions, "for_run", lambda _run: decided)
+    verifiers = extract_run_model_telemetry(run)["independent_verifiers"]
+    assert [row["claim_id"] for row in verifiers["confirmed_unchecked"]] == ["claim-shown"]
+    assert verifiers["decisions"]["confirmed_without_machine_check"] == 1
+    # Until the final report has decided which findings are accepted risks, no claim is named.
+    monkeypatch.setattr(TrackerExceptions, "for_run", lambda _run: replace(decided, findings_decided=False))
+    assert extract_run_model_telemetry(run)["independent_verifiers"]["confirmed_unchecked"] is None
+
+    monkeypatch.setattr(TrackerExceptions, "for_run", lambda _run: decided)
+    payload = build_model_comparison_report(target_id="target", history_root=tmp_path / "history", live_run_roots=[run])
+    markdown, document = render_model_comparison_markdown(payload), build_model_comparison_document(payload)
+    assert "### Confirmed by all verifiers, automatic check incomplete" in markdown
+    assert "1. Index of the shown" in markdown and "The index is \\| not limited." in markdown
+    assert "Index of the accepted" not in markdown
+    assert "Index of the shown" in render_html(document) and "Index of the shown" in render_latex(document)

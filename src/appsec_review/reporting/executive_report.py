@@ -589,8 +589,8 @@ def _unchecked_blocks(report: Mapping[str, Any]) -> list[Any]:
     left_out = left_out_note(report, rows)
     return [
         Heading(1, verifier_results_view.UNCHECKED_TITLE, "confirmed-unchecked"),
-        Para(verifier_results_view.UNCHECKED_NOTE),
-        *((Para(left_out, muted=True),) if left_out else ()),
+        Box(BoxKind.RESULT, f"Claims to look at first: {len(rows)}", items=(
+            Para(verifier_results_view.UNCHECKED_NOTE), *((Para(left_out, muted=True),) if left_out else ()))),
         *(Box(BoxKind.CLAIM, clean(row["title"] or row["claim_id"]), items=(_fields(row["facts"]),)) for row in rows),
     ]
 
