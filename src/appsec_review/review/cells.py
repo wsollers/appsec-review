@@ -3877,7 +3877,12 @@ def _scope_row(tool: str, row: Any, capability: CellCapability,
                          if isinstance(item, dict) and visible(item)]
         dropped += len(row.get("relationships", ()) or ()) - len(relationships)
         return {**row, "entity": entity, "relationships": relationships}, dropped
-    return (row, 0) if _endpoints_in_scope(row, capability, known) else (None, 1)
+    if _endpoints_in_scope(row, capability, known):
+        return row, 0
+    if tool == "query_input_routes" and row.get("index") in capability.indexes:
+        # Input goes through the whole program. A place outside the package shows the way, but can't be cited.
+        return {**{key: value for key, value in row.items() if key != "identity"}, "outside_package": True}, 0
+    return None, 1
 
 
 def _without_scope_data(row: Any) -> str | None:

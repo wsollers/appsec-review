@@ -33,6 +33,7 @@ LIMIT_S = 10.0                  # for the lookup itself; reading and checking th
 _TARGETS = 20                   # functions of one name that are answered for
 _STEPS = 40                     # steps of a route that are shown
 _TEXT = 200
+_BRIEF = 70                     # of a name or path in a gap: a review cell shows 200 characters of one
 
 NO_ROUTE = "That does not show that outside input can't get there."
 _ROUTE_NOTE = "Shows how outside input can get here, not that a given value comes from outside. Other routes can exist."
@@ -77,7 +78,7 @@ def summary(run_root: Path) -> tuple[Mapping[str, Any] | None, Path | None, str]
 
 
 def _unavailable(reason: str) -> str:
-    return f"the index of outside-input routes is unavailable: {reason}. Nothing follows from that about any code."
+    return f"the index of outside-input routes is unavailable, and nothing follows from that about any code: {reason}"
 
 
 def opened(run_root: Path) -> Opened:
@@ -164,7 +165,7 @@ class _Request:
 
     @property
     def place(self) -> str:
-        return self.function_name or f"{self.path}{f':{self.line}' if self.line else ''}"
+        return _brief(self.function_name or f"{self.path}{f':{self.line}' if self.line else ''}")
 
 
 def query_input_routes(core: Any, *, mode: str, function_name: str | None = None, path: str | None = None, line: int | None = None,
@@ -296,9 +297,9 @@ def _routes(builds: Sequence[Routes], request: _Request, wanted: int, check: Cal
         row["builds"] = sorted(set(row["builds"]))
     unknown = sorted(place for place, known in shown.items() if not known)
     if whole_file and len(unknown) > 3:
-        texts = [f"{len(unknown)} of {len(shown)} functions in {request.path} have no known route of outside input. " + NO_ROUTE]
+        texts = [f"{len(unknown)} of {len(shown)} functions in {request.place} have no known route of outside input. " + NO_ROUTE]
     else:
-        texts = [f"{_cut(name)} ({path}:{line}): no route of outside input is known. {NO_ROUTE}" for path, line, name in unknown[:6]]
+        texts = [f"no route of outside input is known for {_brief(name)}. {NO_ROUTE} {path}:{line}" for path, line, name in unknown[:6]]
         texts += [f"{len(unknown) - 6} more function(s) of this name have no known route either"] if len(unknown) > 6 else []
     return list(rows.values()), [*texts, *(() if ways else dict.fromkeys(gaps)), *_more_names(gaps), *_hidden(len(hidden))]
 
@@ -348,8 +349,8 @@ def _reaches(builds: Sequence[Routes], request: _Request, _wanted: int, check: C
                                                 else {"function": _cut(before.name), **_place(before.path, before.line)})))
     texts = [] if started else list(dict.fromkeys(gaps)) or [f"nothing is known about {request.place}. {NO_ROUTE}"]
     if not_an_entry:
-        texts.append(f"{', '.join(map(_cut, sorted(not_an_entry)[:3]))}: not a known entry place of outside input. The rows show what "
-                     "is reached from it, not that outside input gets there")
+        texts.append("the rows show what is reached, not that outside input gets there, because this is not a known entry place of "
+                     f"outside input: {', '.join(map(_brief, sorted(not_an_entry)[:3]))}")
     if started and not rows and not hidden:
         texts.append("no function is known to be reached from here" + (" in this folder" if request.folder else "") + ". " + NO_ROUTE)
     if capped:
@@ -374,7 +375,7 @@ def _targets(build: Routes, request: _Request, gaps: list[str]) -> Iterator[tupl
     if request.path is None:
         numbers = build.named(request.function_name or "", _TARGETS + 1)
         if not numbers:
-            gaps.append(f"no function named {_cut(request.function_name or '')} is in the indexed C/C++ builds. {NO_ROUTE}")
+            gaps.append(f"no function named {request.place} is in the indexed C/C++ builds. {NO_ROUTE}")
         if len(numbers) > _TARGETS:
             gaps.append(_MORE_NAMES)
         numbers = numbers[:_TARGETS]
@@ -388,8 +389,8 @@ def _targets(build: Routes, request: _Request, gaps: list[str]) -> Iterator[tupl
         if request.function_name is not None:
             named = set(build.named(request.function_name, 5_000))
             if numbers and not (both := [number for number in numbers if number in named]):
-                gaps.append(f"{_cut(request.function_name)} is not at {request.path}{f':{request.line}' if request.line else ''} in the "
-                            "indexed C/C++ builds")
+                gaps.append(f"{_brief(request.function_name)} is not in the indexed C/C++ builds at {request.path}"
+                            + (f":{request.line}" if request.line else ""))
             numbers = [number for number in numbers if number in named]
         if reasons and not numbers:
             gaps.append(_REASONS.get(reasons[-1], f"no function is known there ({', '.join(reasons)})").format(place=request.place)
@@ -401,7 +402,7 @@ def _targets(build: Routes, request: _Request, gaps: list[str]) -> Iterator[tupl
 
 
 _REASONS = {
-    NO_FILE: "{place} is in none of the indexed C/C++ builds, so nothing is known about it; other languages are not covered",
+    NO_FILE: "{place} is not in the indexed C/C++ builds; other languages are not covered",
     "line_not_in_a_function": "{place} is in no function that was compiled",
     "compiled_file_without_function": "{place}: the file was compiled, but no function of it is known",
     "path_ambiguous": "{place}: several files of the build match this path",
@@ -417,8 +418,8 @@ def _starts(build: Routes, request: _Request, gaps: list[str]) -> list[int]:
         return exact or [number for number, _place in _targets(build, request, gaps)]
     arrived = [entry.function for entry in here if entry.arrival != PASSED_ON] or [entry.function for entry in here]
     if not arrived:
-        gaps.append(f"no entry place of outside input is known in {request.path}. {NO_ROUTE} Give a line or function_name to start from "
-                    "another function")
+        gaps += [f"no entry place of outside input is known in {request.place}. {NO_ROUTE}",
+                 "to start from another function of the file, give its line or function_name"]
     return sorted(set(arrived))
 
 
@@ -427,6 +428,10 @@ def _starts(build: Routes, request: _Request, gaps: list[str]) -> list[int]:
 
 def _cut(text: str) -> str:
     return text if len(text) <= _TEXT else text[:_TEXT - 3] + "..."
+
+
+def _brief(text: str) -> str:
+    return text if len(text) <= _BRIEF else f"{text[:20]}...{text[23 - _BRIEF:]}"
 
 
 def _place(path: str, line: int) -> dict[str, Any]:

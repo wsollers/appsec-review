@@ -114,7 +114,7 @@ def test_a_function_without_a_known_route_is_never_a_row(make):
     core = make()
     answer = core.query_input_routes(mode="routes", function_name="alone")
     assert answer["results"] == []
-    assert "alone (src/auth.c:40): no route of outside input is known. That does not show that outside input can't get there." in told(answer)
+    assert "no route of outside input is known for alone. That does not show that outside input can't get there. src/auth.c:40" in told(answer)
     unknown = core.query_input_routes(mode="routes", function_name="nobody")
     assert unknown["results"] == [] and "no function named nobody" in told(unknown)
     elsewhere = core.query_input_routes(mode="routes", path="web/index.js", line=3)
@@ -124,7 +124,7 @@ def test_a_function_without_a_known_route_is_never_a_row(make):
 def test_a_file_gives_the_best_route_of_each_function_the_nearest_first(make):
     answer = make().query_input_routes(mode="routes", path="src/auth.c")
     assert names(answer) == ["main", "authenticate", "check"]
-    assert "alone (src/auth.c:40): no route" in told(answer)
+    assert "no route of outside input is known for alone" in told(answer)
 
 
 def test_steps_in_hidden_files_are_counted_but_not_shown(make):
@@ -174,7 +174,7 @@ def test_without_the_index_the_answer_names_the_gap(make):
     core = RetrievalCore(make.runs, RUN_ID)
     for request in ({"mode": "entries"}, {"mode": "routes", "function_name": "check"}):
         answer = core.query_input_routes(**request)
-        assert answer["results"] == [] and "index of outside-input routes is unavailable: job_input_route_index has not finished" in told(answer)
+        assert answer["results"] == [] and "nothing follows from that about any code: job_input_route_index has not finished" in told(answer)
     publish(make.run_root, [], gaps=["reachability: no program store for the C++ database"])
     assert "no program store for the C++ database" in told(core.query_input_routes(mode="entries"))
 
@@ -207,3 +207,14 @@ def test_a_lookup_that_runs_out_of_time_says_so(make, monkeypatch):
 def test_a_request_that_makes_no_sense_is_refused(make, request_, reason):
     with pytest.raises(RequestError, match=reason):
         RetrievalCore(make.runs, RUN_ID).query_input_routes(**request_)
+
+
+def test_the_meaning_of_a_missing_route_survives_long_names():
+    """A review cell shows the first 200 characters of a gap."""
+    from appsec_review.retrieval import input_routes as lookup
+
+    request = lookup._Request("routes", None, "src/" + "deep/" * 60 + "file.cpp", 12, None, None, False)
+    assert len(request.place) <= lookup._BRIEF and request.place.endswith("file.cpp:12")
+    long = lookup._brief("space::" * 60 + "function")
+    text = f"no route of outside input is known for {long}. {lookup.NO_ROUTE}"
+    assert len(text) <= 200

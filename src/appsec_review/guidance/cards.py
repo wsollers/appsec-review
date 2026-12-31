@@ -350,6 +350,8 @@ _DATASETS = {
     "sanitizer_readiness": tuple(_Source(index, projection="sanitizer_readiness")
                                 for index in ("build_security", "inventory")),
 }
+# Datasets that another job's index serves, not a shard of the review index: name and the index its places come from.
+_FILE_DATASETS = {"input_routes": "source"}
 _TOOL_DATASET = {
     "read_excerpt": "source", "query_syntax": "syntax", "query_cfg_function": "cfg",
     "query_guard_dominators": "cfg", "query_cpg_slice": "alternate_cpg", "query_call_paths": "alternate_cpg",
@@ -566,7 +568,7 @@ def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admi
 def _population_row(raw: Mapping[str, Any], index_names: Sequence[str] = ()) -> dict[str, Any]:
     name = raw["name"]
     state = raw["availability"]
-    if (name not in {*_DATASETS, "indexed_entities", *(f"index/{i}" for i in index_names)}
+    if (name not in {*_DATASETS, *_FILE_DATASETS, "indexed_entities", *(f"index/{i}" for i in index_names)}
             or state not in {"available", "unavailable", "not_admitted", "partial"}):
         raise GuidanceError("invalid review dataset state")
     row = dataset(name, available=False, authority=raw["evidence_authority"], producer=raw.get("producer"),
@@ -602,7 +604,7 @@ def _reviewer_rows(raw_rows: Sequence[Mapping[str, Any]], tools: set[str], index
                    ) -> list[dict[str, Any]]:
     """Join backing populations and *issued* routes; generic lookups address indices, not specialized projections."""
     from appsec_review.review.capability import INDEX_PARAMETER_TOOLS
-    expected = {*_DATASETS, "indexed_entities", *(f"index/{i}" for i in indexes)}
+    expected = {*_DATASETS, *_FILE_DATASETS, "indexed_entities", *(f"index/{i}" for i in indexes)}
     if len(raw_rows) != len(expected) or {r["name"] for r in raw_rows} != expected:
         raise GuidanceError("incomplete reviewer evidence directory")
     rows = []
@@ -613,6 +615,11 @@ def _reviewer_rows(raw_rows: Sequence[Mapping[str, Any]], tools: set[str], index
             row["operations"] = sorted(tools & INDEX_PARAMETER_TOOLS)
         elif name == "indexed_entities":
             row["operations"] = sorted(tools - _TOOL_DATASET.keys())
+        elif name in _FILE_DATASETS:
+            if _FILE_DATASETS[name] not in indexes:
+                continue
+            row["indexes"] = [_FILE_DATASETS[name]]
+            row["operations"] = sorted(t for t in tools if _TOOL_DATASET.get(t) == name)
         else:
             scope = sorted({s.index for s in _DATASETS[name]} & set(indexes))
             if not scope:
