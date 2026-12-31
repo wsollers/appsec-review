@@ -429,13 +429,16 @@ def test_max_output_bytes_applies_per_artifact_not_cumulatively_across_the_job(t
     from appsec_review.retrieval.model import canonical_json
 
     single_size = len(canonical_json(asdict(extracted())))
+    # The job measures the filtered extraction, whose compilation unit also carries the two filter counters.
+    enough = single_size + 128
     three_objs = [
         ("build/main.cpp.o", ELF + b"m", "object"),
         ("build/lz4frame.c.o", ELF + b"f", "object"),
         ("build/lz4hc.c.o", ELF + b"h", "object"),
     ]
-    # Cumulative output is 3 * single_size, which exceeds single_size + 32, yet each artifact fits within its budget.
-    run = _run(tmp_path / "ok", monkeypatch, settings={"reader": {"max_output_bytes": single_size + 32}},
+    # Cumulative output is over 3 * single_size, which exceeds the budget, yet each artifact fits within it.
+    assert enough < 2 * single_size
+    run = _run(tmp_path / "ok", monkeypatch, settings={"reader": {"max_output_bytes": enough}},
                artifacts=three_objs)
     assert run.result["gaps"] == []
     assert run.result["artifact_count"] == 3 and run.result["record_count"] == 9

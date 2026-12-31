@@ -176,7 +176,8 @@ def test_run_owned_build_output_binds_checksumless_cpp_spans_while_keeping_prebu
                      SourceSpan("/usr/include/c++/13/bits/basic_string.h", 120, 3), "cu:req"),
     )
 
-    # 1. Run-owned build-output artifact resolves both C++ files and leaves /usr/include unverified with 0 gaps.
+    # 1. Run-owned build-output artifact resolves both C++ files and counts the /usr/include record as filtered,
+    # with 0 gaps.
     context = job_context(tmp_path / "built")
     run_root = context.run_root
     shards = [
@@ -195,8 +196,8 @@ def test_run_owned_build_output_binds_checksumless_cpp_spans_while_keeping_prebu
     assert by_key["fn:req"]["source_path"] == "src/request.cpp"
     assert by_key["line:main"]["source_path"] == "src/main.cpp"
     assert by_key["line:main"]["source_mapping"] == "workspace-verified"
-    assert by_key["fn:std"]["source_mapping"] == "unverified"
-    assert "source_path" not in by_key["fn:std"] and "source_identity" not in by_key["fn:std"]
+    assert set(by_key) == {"cu:req", "fn:req", "line:main"}
+    assert (result["filtered_system_records"], result["filtered_third_party_records"]) == (1, 0)
     with shard(context, result) as database:
         serialized = json.dumps(database.execute("SELECT * FROM entities").fetchall())
         assert "/usr/include" not in serialized and "/workspace" not in serialized

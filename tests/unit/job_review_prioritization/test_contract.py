@@ -715,7 +715,7 @@ def test_full_unit_executor_with_disabled_sources_bounds_and_shard_reuse(tmp_pat
     extra_files = [
         {"path": "README.md", "sha256": "1" * 64, "size_bytes": 10, "language": None,
          "generated": False, "delivery_role": "production", "first_party": True, "vendored": False},
-        {"path": "scripts/tool.py", "sha256": "2" * 64, "size_bytes": 20, "language": "Python",
+        {"path": "scripts/tool.sh", "sha256": "2" * 64, "size_bytes": 20, "language": "Shell",
          "generated": False, "delivery_role": "production", "first_party": True, "vendored": False},
         {"path": "go/store/store_test.go", "sha256": "3" * 64, "size_bytes": 20, "language": "Go",
          "generated": False, "delivery_role": "test", "scope_role": "supplied_platform",
@@ -782,7 +782,7 @@ def test_full_unit_executor_with_disabled_sources_bounds_and_shard_reuse(tmp_pat
     assert "third_party/vendor.go: ast_unavailable" not in gaps
     assert "ruby/failed.rb: ast_unavailable (tree-sitter scope FAILED: crash)" in gaps
     assert "java/src/main/java/com/example/web/UserController.java: ast_truncated" in gaps
-    assert "language_not_scored:Python (1 files)" in gaps
+    assert "language_not_scored:Shell (1 files)" in gaps
     assert "semgrep_review_signals_disabled" in gaps
     assert "semantic_paths_disabled" in gaps
     assert "history_hotspots_disabled" in gaps

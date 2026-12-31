@@ -104,10 +104,11 @@ they are bound to, or `<callback:CALLEE>` when passed as a call argument (for ex
 | Rust | `function_item`, `closure_expression` |
 | PHP | `function_definition`, `method_declaration`, `anonymous_function`, `arrow_function` |
 | Ruby | `method`, `singleton_method`, `lambda`, and call-attached `block`/`do_block` |
+| Python | `function_definition`, `async_function_definition`, `lambda` |
 
 Qualified names join enclosing namespaces, classes, structs, `impl` types, Go method receivers, and
-enclosing functions. Python is parsed by Tree-sitter but is outside this batch's scored languages;
-its files are reported as `language_not_scored:Python`.
+enclosing functions. A language without a scored grammar, such as Shell, is reported as
+`language_not_scored:Shell`.
 
 ### Cyclomatic complexity (`appsec-review/cyclomatic-complexity/1`)
 
