@@ -41,6 +41,7 @@ from appsec_review.jobs.job_results_repository_push import (
 )
 from appsec_review.observability import EventLog
 from appsec_review.orchestration.topology import describe_wave1
+from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import flip_current_symlink, unseal_tree, write_instance_status
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
@@ -208,7 +209,8 @@ def test_registry_topology_config_and_matrix_parity() -> None:
     push_node = next(entry for entry in enabled_wave["jobs"] if entry["job_id"] == JOB_ID)
     assert "job_final_report_publication" in push_node["dependencies"]
 
-    _, discrepancies = reconcile(registry.job_ids(), (), (), {}, "job_review_data_indexing")
+    # Like the real job, which never tells reviewers about the private index.
+    _, discrepancies = reconcile(set(registry.job_ids()) - PRIVATE_JOBS, (), (), {}, "job_review_data_indexing")
     assert not discrepancies
 
 

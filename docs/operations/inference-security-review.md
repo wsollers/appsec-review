@@ -405,7 +405,7 @@ or judge call, no further search. A claim has it once, and only while the check 
 the claim, when two verifiers confirm different faults, or when no index has the check. An undecided verifier counts, because the
 missing check may be why. In the lanes the stage event is `checks_handed_over`. The claim stays open, with the place named, when
 the round can't take place because the budget is used up or the run stops, and when its verifier call fails; the round before it
-stands then.
+stands then. That is deliberate: a used-up budget must not confirm a claim whose required check nobody read.
 
 Checks in the callers of the claimed function count for the second rule only when every known caller checks the value. If one
 way in is open already, checks on the other ways can't prevent the fault; they are listed, not required.

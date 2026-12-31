@@ -24,7 +24,7 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_review_data_indexing import job as indexing_job
-from appsec_review.jobs.job_review_intake.job import configured_models
+from appsec_review.jobs.job_review_intake.job import required_models
 from appsec_review.jobs.job_threat_model_generation.job import _render_views_and_exports
 from appsec_review.jobs.job_threat_model_report.job import _reconstruct_built_report
 from appsec_review.jobs.job_threat_model_report.settings import ThreatModelReportSettings
@@ -284,7 +284,7 @@ def test_copilot_prod_hybrid_bounds_astra_to_360s_one_retry_and_carbon_to_420s()
 
     astra_count = 0
     neon_count = 0
-    for entry in configured_models(resolved):
+    for entry in required_models(resolved)[0]:
         node = resolved["jobs"][entry["job_id"]]
         for part in entry["setting"].split("."):
             node = node[part]

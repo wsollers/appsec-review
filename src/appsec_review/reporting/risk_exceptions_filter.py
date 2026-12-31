@@ -235,7 +235,7 @@ def _detailed_report(run_root: Path, repository_root: Path, view: ExceptionView,
         dossiers = collect_report_dossiers(view.gate, bound, include_backlog=settings.include_backlog,
                                            run_root=run_root)
 
-    shown = detailed._shown(run_root, view.gate, report, view)
+    shown = detailed._shown(run_root, view.gate, report, view, {})
 
     def render_pdfs(output: Path, executor_factory: Any) -> dict[str, Mapping[str, Any]]:
         return {detailed.PDF_NAME: _pdf(lambda: detailed._render_detailed_pdf(
@@ -267,6 +267,7 @@ def _filter(run_root: Path, output: Path, *, exceptions_file: Path | None, suppr
     from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate
     from appsec_review.jobs.job_final_report_publication.job import SCHEMA_ROOT
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+    from appsec_review.jobs.lean_decisions import decisions_shown_identity
     from appsec_review.reporting.detailed_finding_report import write_defect_diagram_files
 
     run_root = Path(run_root).resolve()
@@ -305,6 +306,8 @@ def _filter(run_root: Path, output: Path, *, exceptions_file: Path | None, suppr
     for stage in stages:
         pdfs.update(stage(output, executor_factory or ContainerExecutor))
     missing = [f"{name}: {row['reason']}" for name, row in sorted(pdfs.items()) if "reason" in row]
+    if decisions_shown_identity(None, run_root, repository_root) is not None:
+        missing.append("Lean decisions: only the run's own reports show them")
     if detailed is None:
         missing.append("detailed finding report: the run published none")
     else:

@@ -13,7 +13,11 @@ Units:
 - ``report.render_pdf`` renders ``detailed-finding-report.tex`` (vector TikZ diagrams) and compiles
   ``detailed-finding-report.pdf`` through ``appsec-review/tool-report-latex:1.0.0``.
 - ``acceptance.publish_handoff`` re-proves all upstream bindings and output bytes and publishes the
-  schema-validated handoff with ``strict_gaps=True``.
+  schema-validated handoff with ``strict_gaps=True``. What the Lean coverage index says about the reported
+  findings goes into a separate ``lean-coverage.json``, never into the report.
+
+If the run has Lean decisions, the Markdown, HTML and PDF reports show the decision of each defect. The JSON
+report has none.
 """
 from __future__ import annotations
 
@@ -44,7 +48,10 @@ from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG,
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
+    DETAILED_REPORT_LEAN_COVERAGE,
     LANGUAGE_BUILD_RECEIPTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json, resolve_bound
@@ -67,8 +74,10 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
     valid_pdf,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.lean_decisions import INPUTS, decisions_shown_identity, read_decisions, with_decisions
 from appsec_review.jobs.review_scope_view import certified_scope
 from appsec_review.lean.consumer import load_lean_verification_context
+from appsec_review.lean.coverage.report import write_defects
 from appsec_review.reporting.detailed_finding_report import (
     CpgSliceIndex,
     _extract_primary_location,
@@ -104,12 +113,15 @@ GATE_JOB = "job_final_publication_gate"
 CODE_GRAPH_JOB = "job_code_graph_index"
 LANGUAGE_BUILD_JOB = "job_language_build"
 EXE_VIEWER_TOOL_ID = "tool-exe-viewer"
-PRODUCES = (DETAILED_FINDING_REPORTS,)
+PRODUCES = (DETAILED_FINDING_REPORTS, DETAILED_REPORT_LEAN_COVERAGE)
 CONSUMES = dedup_artifacts(
     PUBLICATION_GATE_DECISIONS,
     CODE_GRAPH_SUMMARY,
     ALTERNATE_CPG,
     LANGUAGE_BUILD_RECEIPTS,
+    *INPUTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
 )
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 _NATIVE_BIN_MAGICS = (
@@ -182,10 +194,12 @@ def _settings(unit: UnitContext) -> DetailedFindingReportSettings:
     return DetailedFindingReportSettings.from_mapping(raw)
 
 
-def _shown(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any],
-           exceptions: ExceptionView | None) -> Mapping[str, Any]:
-    """The report as Markdown, HTML and PDF show it: with the certified list of what was not examined further."""
-    return with_attached_records(report, review_scope=pruned(exceptions, certified_scope(run_root, gate)))
+def _shown(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any], exceptions: ExceptionView | None,
+           assembled: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The report as Markdown, HTML and PDF show it: with the certified list of what was not examined further and
+    the Lean decisions of the run, if it has any."""
+    scoped = with_attached_records(report, review_scope=pruned(exceptions, certified_scope(run_root, gate)))
+    return with_decisions(scoped, assembled, "finding_id", "disposition", ("defects", "backlog_defects"))
 
 
 def _validate(context: Any, _result: Any) -> None:
@@ -1257,10 +1271,12 @@ def build_job(
                 lean_verified_count=int(loaded.get("lean_verified_count", 0)),
                 duration_ms=max(0, round((time.monotonic() - started) * 1000)),
             )
+            lean = read_decisions(unit.job, move_refuted=settings.move_refuted_findings)
             return {
                 "artifact": artifact_ref(run_root, out_path),
                 "counts": counts,
                 "settings": settings.identity(),
+                **({"lean": lean.shown} if lean else {}),
                 "gaps": assemble_gaps,
                 "terminal_status": (
                     ProducerStatus.COMPLETED_WITH_GAPS.value
@@ -1308,7 +1324,7 @@ def build_job(
                     "dot": artifact_ref(run_root, dot_file),
                 })
 
-            shown = _shown(run_root, gate, report, exceptions)
+            shown = _shown(run_root, gate, report, exceptions, assembled)
             md_text = render_detailed_markdown(shown)
             if md_text != render_detailed_markdown(shown):
                 raise IntegrityError("detailed finding report Markdown rendering is not deterministic")
@@ -1351,7 +1367,7 @@ def build_job(
             result = _render_detailed_pdf(
                 run_root,
                 pdf_dir,
-                _shown(run_root, gate, report, exceptions),
+                _shown(run_root, gate, report, exceptions, assembled),
                 report_ref=assembled["artifact"],
                 certified_dossier_count=len(gate.get("attachments", {}).get("dossiers", ())),
                 read_dossier_count=len(bound_dossiers),
@@ -1431,7 +1447,7 @@ def build_job(
             )
 
             shown_decision, exceptions = shown_gate(unit, reverified["gate"])
-            shown = _shown(run_root, shown_decision, report, exceptions)
+            shown = _shown(run_root, shown_decision, report, exceptions, assembled)
             expected_md = render_detailed_markdown(shown).encode("utf-8")
             if read_bound(run_root, rendered["artifact"]) != expected_md:
                 raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")
@@ -1517,6 +1533,7 @@ def build_job(
                 pdf=receipt["status"],
                 terminal_status=terminal_status,
             )
+            write_defects(unit.job, DETAILED_REPORT_LEAN_COVERAGE, [*report["defects"], *report["backlog_defects"]])
             return handoff
 
     units = (
@@ -1548,4 +1565,5 @@ def build_job(
         strict_gaps=True,
         propagate_handoff=True,
         stop_on_fault=True,
+        external_input_identity=decisions_shown_identity,
     )

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/failure-classes-answer.schema.json",
+  "title": "The Kinds of Failure That a Finding Reports",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "reason",
+    "failure_classes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/failure-classes-answer/1"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000,
+      "pattern": "\\S"
+    },
+    "failure_classes": {
+      "description": "Every kind of failure that the text reports, from choose_from of the task. Empty if it reports none.",
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    }
+  }
+}

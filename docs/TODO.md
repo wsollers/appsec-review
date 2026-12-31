@@ -516,6 +516,21 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
+| T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | done (2026-12-22, ae39acbf5) |
+| T-5282 | [Repair the job tests that the snapshot error was hiding](#t-5282-repair-the-job-tests-that-the-snapshot-error-was-hiding) | testing | open |
+| T-5283 | [Generate the missing job dossiers and refresh the rest](#t-5283-generate-the-missing-job-dossiers-and-refresh-the-rest) | pipeline | open |
+| T-5284 | [Stop containers that a killed worker left running](#t-5284-stop-containers-that-a-killed-worker-left-running) | pipeline | open |
+| T-5285 | [Limit an unreadable execution folder to its CodeQL scope](#t-5285-limit-an-unreadable-execution-folder-to-its-codeql-scope) | codeql | open |
+| T-5286 | [Check where the Windows build keeps its own records](#t-5286-check-where-the-windows-build-keeps-its-own-records) | windows | open |
+| T-5287 | [Report where special compiler options were used or left out](#t-5287-report-where-special-compiler-options-were-used-or-left-out) | native | open |
+| T-5288 | [Give the CodeQL images Node.js for TypeScript](#t-5288-give-the-codeql-images-nodejs-for-typescript) | codeql | open |
+| T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`) |
+| T-5290 | [Reconcile the documentation with the code since b51de8986](#t-5290-reconcile-the-documentation-with-the-code-since-b51de8986) | pipeline | done (2026-12-27, 038e6c185) |
+| T-5291 | [Look up known vulnerabilities of the system libraries that the target links](#t-5291-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
+| T-5292 | [Build a CMake project whose directories come from add_subdirectory](#t-5292-build-a-cmake-project-whose-directories-come-from-add_subdirectory) | topology | open |
+| T-5293 | [Model the code of app that its own Dockerfile builds](#t-5293-model-the-code-of-app-that-its-own-dockerfile-builds) | native | open |
+| T-5294 | [Let a repaired comparison end a contradiction it checked again](#t-5294-let-a-repaired-comparison-end-a-contradiction-it-checked-again) | native | open |
+| T-5295 | [Finish the fallback for refused model calls](#t-5295-finish-the-fallback-for-refused-model-calls) | review | open |
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
@@ -546,7 +561,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
 | T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 | T-5325 | [Close the open points of the OWASP rule for passes that rest on callers](#t-5325-close-the-open-points-of-the-owasp-rule-for-passes-that-rest-on-callers) | review | open |
-| T-5326 | [Close the open points of the search for checks far from the claimed code](#t-5326-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
+| T-5326 | [Refute findings about code that no input can reach](#t-5326-refute-findings-about-code-that-no-input-can-reach) | native | open |
+| T-5327 | [Close the open points of the search for checks far from the claimed code](#t-5327-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
 
 ## Active entries
 
@@ -6881,14 +6897,153 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** `audit-codeql:custom-2.27.0` passes `inventory` verification with both `cert-cpp` and `cert-c` locked in `assets.lock.json`, `job_codeql_analysis` executes `cert-c-default.qls` alongside `cert-cpp-default.qls` on C/C++ scopes, and C translation units emit verified `c/cert/*` SARIF findings without coverage gaps.
 - **Refs:** `containers/tools/codeql/Dockerfile.custom-source`, `containers/tools/codeql/assets.lock.json`, `appsec-review.toml`, `rules/cpp-cert/bundle-lock.json`, `src/appsec_review/jobs/job_codeql_analysis/job.py`.
 
+### T-5281 — Accept the snapshot argument in the integration retrieval manifest patch
+
+- **State:** done (2026-12-22, ae39acbf5)
+- **Area:** testing
+- **Why:** `_install_runner_retrieval_manifest_closure_patch` in `tests/integration/conftest.py` replaces `runner._materialize_retrieval_manifest` with a function that takes no `snapshot` argument. `runtime/runner.py` has passed one since `c65acca00`, so an integration test that runs a job through `JobRunner` fails with a `TypeError`.
+- **Scope:** Accept and forward the runner's current arguments in the patch, or remove the patch if the runner no longer needs it. Then remove the bypass in `tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py`.
+- **Done when:** that test passes without its bypass.
+- **Refs:** `tests/integration/conftest.py`, `src/appsec_review/runtime/runner.py`
+
+### T-5282 — Repair the job tests that the snapshot error was hiding
+
+- **State:** open
+- **Area:** testing
+- **Why:** T-5281 stopped most tests that run a job through `JobRunner` before they reached their own checks. With it fixed, 41 of 157 tests in nine integration files still fail, and so do 40 of 72 in `tests/orchestration`. 32 of the 41 already failed before `c65acca00`.
+- **Scope:** Each cause below; none is a fault in the T-5281 fix.
+  - `_wrapped_execute_unit` in `tests/orchestration/conftest.py` does not accept the runner's `oom_guard` argument (10 tests).
+  - Tests that read files the job runtime no longer writes: `latest.json` (14, `test_build_environment_graph.py`) and `attempts/attempt_0001/status.json` (5, `test_ci_configuration_analysis_graph.py`), and three imports of removed `datasets` modules.
+  - `AssertionError: emit_svg = true` (9, `test_threat_model_jobrunner.py`) and `invalid run id: test-run` (10, `test_definitions.py`).
+  - Four tests in `test_review_data_indexing_jobrunner.py` that passed at `c65acca00` and a later change broke: `test_review_packages_keep_complete_membership_and_detect_tampering`, `test_build_facts_keep_order_and_never_expose_exact_argv_or_environment` and both cases of `test_indexing_can_resume_after_real_downstream_attempts`.
+  - Single failures in the evidence collection, inference review, completion and topology tests.
+- **Done when:** both sets pass, or each test that no longer applies is removed with its reason.
+- **Refs:** T-5281, `tests/integration/conftest.py`, `tests/orchestration/conftest.py`
+
+### T-5283 — Generate the missing job dossiers and refresh the rest
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** These registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze`, `job_lean_statement_check`, `job_lean_fact_proof`, `job_lean_determination`, `job_lean_round_record` and `job_lean_coverage_indexing`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
+- **Scope:** Run `scripts/generate-job-dossiers.py` for all jobs where a browser is available, then rebuild the developer guide. CBMC's dossier changes too, because it now shares its engine with ESBMC.
+- **Done when:** every registered job has a Markdown page and a PDF, and the developer guide includes them.
+- **Refs:** `scripts/generate-job-dossiers.py`, `scripts/build-developer-guide.sh`, `docs/generated/developer-guide-jobs.tex`
+
+### T-5284 — Stop containers that a killed worker left running
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `docker run` containers are removed by `tracked_container` when a step ends in order. When a worker is killed, `quiesce_for_retry` ends its process group, closes the retrieval pools and cleans temporary folders, but it does not look for the containers that worker had started. An old container, for example one building a CodeQL database, can keep using memory and writing to its folder while the retry runs. This was found by reading the code; it has not been observed.
+- **Scope:** Before a retry starts, find the containers recorded for the ended attempt, remove them, and confirm that they are gone. `ResourceAdmission.reconcile` already compares records with running containers, but only the image builder's admission uses it. A container that cannot be confirmed as removed has to stop the retry with a clear message.
+- **Done when:** a test ends a worker while its container is recorded as running, and the retry starts only after that container is confirmed gone; a second test shows the message when it cannot be removed.
+- **Refs:** `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/resources.py`
+
+### T-5285 — Limit an unreadable execution folder to its CodeQL scope
+
+- **State:** open
+- **Area:** codeql
+- **Why:** When the `executions` folder of one CodeQL scope cannot be read, the executor raises `PermissionError`. The job treats that as a failure of the whole job instead of the scope, so the results of all other scopes are lost for that attempt. This was seen with stand-in containers, not in a review.
+- **Scope:** Report the scope as failed with the path and the reason, and let the other scopes finish. An unreadable folder must not count as an empty one, and its contents must not be reused.
+- **Done when:** a test with two scopes, one with an unreadable `executions` folder, publishes the results of the other scope and a named gap for the unreadable one.
+- **Refs:** `src/appsec_review/container_runtime/executor.py`, `src/appsec_review/jobs/job_codeql_analysis/`
+
+### T-5286 — Check where the Windows build keeps its own records
+
+- **State:** open
+- **Area:** windows
+- **Why:** The project, language, JVM and WebAssembly builds keep their receipts in a metadata folder that no build mounts. For the Windows build this has not been checked: its published files lie below the build workspaces, and it is not established which of its records share a folder with files that a build writes. A build that cleans or replaces its output folder could then remove or change a record that the job reads later.
+- **Scope:** List every file that the Windows build job writes for itself and reads again, and where it lies relative to the folders a build can write. Move any that share such a folder to the metadata folder, as the other builds do.
+- **Done when:** the list is in the job's operations document, and a test shows that a build which replaces its output folder leaves the job's records unchanged.
+- **Refs:** `src/appsec_review/jobs/job_language_build/windows.py`
+
+### T-5287 — Report where special compiler options were used or left out
+
+- **State:** open
+- **Area:** native
+- **Why:** A compile command can have options that load code into the compiler or read more options from a file, such as `-fplugin=`, `-specs=` or `@file`. The analyses treat them in two ways, and most results do not say which. `job_sanitizer_build` and the build mode of `job_codeql_analysis` run the target's own build commands again, so the options apply in full, and neither job reports it. `job_clang_static_analysis`, `job_svf_alias_analysis`, `job_cpg_analysis`, `job_cpp_symbol_index`, `job_cbmc_analysis` and `job_esbmc_analysis` take their commands from `job_cpp_compiled_analysis`, which has already left these options out. If macros or include paths may be missing because of that, only the C++ job has a gap for it. This was found by reading the code.
+- **Scope:** Name the affected files in the results of the two jobs that run the build again. Keep the options there, because without them the build makes a different program. Let the other six jobs repeat the C++ job's gap for the files they analyze, using `dropped_options` in the normalized commands. No change is needed in `job_evidence_collection` (cppcheck gets no options from the target), `job_remediation_validation` (refuses options it does not know), `job_poc_generation` (leaves these options out and records it) or `job_lean_model_generation` (makes no model of such a file).
+- **Done when:** for a target with one file that is compiled with `@file`, a test of each of the eight jobs finds that file named in the job's result.
+- **Refs:** `src/appsec_review/jobs/compiler_options.py`, `src/appsec_review/jobs/cpp_index_scopes.py`, `docs/operations/cpp-compiled-analysis.md`
+
+### T-5288 — Give the CodeQL images Node.js for TypeScript
+
+- **State:** open
+- **Area:** codeql
+- **Why:** CodeQL needs Node.js to read TypeScript, and none of the CodeQL images on the review host had `node` on its `PATH`. In a small test project with TypeScript files, creating the JavaScript database ended with exit code 2 in the `preinstalled-source` image. The scope was reported as failed, not as clean. That Node.js is the cause is likely but was not confirmed.
+- **Scope:** Confirm the cause by running the same project in an image with Node.js. If it is confirmed, add a pinned Node.js to the image used for JavaScript and TypeScript scopes that are not built.
+- **Done when:** a project with one TypeScript file gives a database that contains the file, and the scope's result says so.
+- **Refs:** `src/appsec_review/codeql/runtime.py`, `src/appsec_review/jobs/job_codeql_analysis/`, T-118
+
+### T-5289 — Record every option the C++ replay leaves out
+
+- **State:** done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`)
+- **Area:** native
+- **Why:** `job_cpp_compiled_analysis` keeps only some kinds of options when it repeats a compile command: include paths, `-x`, `--target`, `-D`, `-U`, `-std=`, `-f…`, `-m…` and `-W…`. Options that load code are recorded when they are left out, but others are not. Some of those change what is compiled: `-O2` defines `__OPTIMIZE__`, `-pthread` defines `_REENTRANT`, and `-ansi`, `-undef`, `-nostdinc` and `-isysroot` change the language, the macros or the headers. The replay, every job that uses its commands and the Lean models can then describe slightly different code, and no result says so. This was found by reading the code.
+- **Scope:** Keep the options that affect preprocessing or the language where the analysis compiler supports them. Record every other option that is left out, except those that only name outputs or control messages. Decide for each recorded kind whether it is a gap, and whether `job_lean_model_generation` can still make a model of the file.
+- **Done when:** a test with one command for each option above shows that it is either in the replayed command or recorded as left out.
+- **Refs:** `src/appsec_review/jobs/job_cpp_compiled_analysis/job.py` (`_sanitize_arguments`), `src/appsec_review/jobs/job_lean_model_generation/project.py`
+
+### T-5290 — Reconcile the documentation with the code since b51de8986
+
+- **State:** done (2026-12-27, 038e6c185)
+- **Area:** pipeline
+- **Why:** The last pass over all documentation had ended at `b51de8986cdc5ed32eeb07844c7783b3a50b2c88` (`f449b706b`, 2026-12-21), and later commits had moved `synced_commit` in `docs/docs-sync.json` forward without such a pass. The pass up to `1504ebf45` (`038e6c185`) closed this gap; it checked the code by area, not every changed file.
+- **Scope:** Follow `.claude/skills/docs-sync/SKILL.md` for everything since `b51de8986`, update the pages that no longer fit the code, then move `synced_commit` and every `last reconciled` line forward together.
+- **Done when:** `docs/docs-sync.json` and all pages name the commit up to which the pages were compared with the code, and `tests/docs` and `tests/test_docs_sync.py` pass.
+- **Refs:** `docs/docs-sync.json`, `.claude/skills/docs-sync/SKILL.md`, `tests/docs/test_docs_frontmatter.py`
+
+### T-5291 — Look up known vulnerabilities of the system libraries that the target links
+
+- **State:** open
+- **Area:** data
+- **Why:** `job_dependency_intelligence` looks up the library copies in the target's source. A build can link the package of the build image instead, often in another version. The Lean model manifest records the linked package with its version, but nothing looks it up. The page with the Lean decisions therefore says "not looked up" for each of these libraries. It also says so for the copies in the source, because `job_final_report_publication` does not read the records of `job_dependency_intelligence`: as a new input they would make the finished final report of every existing run start again.
+- **Scope:** Look up the packages of the build image that the target links, by the package URLs in `linked_libraries` of the model manifest or in the build's own record. A distribution fixes a vulnerability without changing the upstream version, so version ranges from NVD would report fixed packages as vulnerable. Use the distribution's own advisory data, which names the fixed package version. Without that data, keep the answer "not looked up".
+- **Done when:** a test with a package that the distribution has fixed reports no known vulnerability, the same test with the version before the fix reports it, and the page shows both answers.
+- **Refs:** `src/appsec_review/jobs/job_dependency_intelligence/native_advisories.py`, `src/appsec_review/lean/determination/model.py` (`LinkedLibrary`), `src/appsec_review/reporting/suite/library_advisories.py`, `docs/operations/dependency-intelligence.md`
+
+### T-5292 — Build a CMake project whose directories come from add_subdirectory
+
+- **State:** open
+- **Area:** topology
+- **Why:** Build discovery folds a directory that its parent includes with a literal `add_subdirectory` into the parent's unit. The build topology then looks for a unit of its own at that directory, finds none, and records an `unresolved_owner` gap. Targets from that directory end up as `external_requirement` gaps. Both kinds block, so an ordinary CMake project that is split into directories gets no build. This was found with a small test project; the C++ projects reviewed so far have no such call.
+- **Scope:** Treat a directory that discovery folded into a parent as part of that parent: read its declarations and resolve its targets there. A directory that neither is a unit nor was folded must still block, and so must one that two parents include.
+- **Done when:** a test with a root `CMakeLists.txt`, a library in a directory added with `add_subdirectory` and an executable that links it gives one build unit without blocking gaps, and the two cases that must still block have a test each.
+- **Refs:** `src/appsec_review/jobs/build_topology.py`, `src/appsec_review/jobs/build_discovery.py`, `src/appsec_review/jobs/build_points.py` (`FOLDING_VIAS`), `docs/architecture/build-topology-and-iterations.md`
+
+### T-5293 — Model the code of app that its own Dockerfile builds
+
+- **State:** open
+- **Area:** native
+- **Why:** the review of Smoke C++ builds the top folder, which uses replacement headers for `cpp-httplib`, OpenSSL and JSON. The Dockerfile builds `app` on its own with the real libraries. The Lean models describe the first version, so a finding in a function that differs can be confirmed but not refuted. On the real code, 58 of the 124 modeled functions of `app` differ, and only 25 places in its files can be refuted.
+- **Scope:** Make `app` the main build for the `smoke-app-*` contracts, so that their models describe the code its Dockerfile builds. The top folder then becomes the other project in the comparison. This needs an image with the real packages for the main build of these contracts, and contracts for the library functions that the replacement headers hide today. Its package versions and its Clang would have to match those of the Dockerfile. Decide this after the first registered Smoke C++ run.
+- **Done when:** the manifests of the `smoke-app-*` contracts name the `app` build, and a finding in a function that uses the real JSON or HTTP library can be refuted.
+- **Refs:** `src/appsec_review/jobs/job_lean_model_generation/other_projects.py`, `src/appsec_review/jobs/job_lean_model_generation/other_code.py`, `docs/operations/job_lean_model_generation.md`
+
+### T-5294 — Let a repaired comparison end a contradiction it checked again
+
+- **State:** open
+- **Area:** native
+- **Why:** if a real call contradicts the description of an outside function, no refutation may rest on that description until its Lean text changes, even if the comparison itself was at fault and has been repaired. This is safe, but leaves claims undecided.
+- **Scope:** record the digest of the full input text with each contradiction, and let `DescriptionTests` name the earlier contradictions whose call was made again. A contradiction ends only if the same call of the same code was checked again and fits. A document that lists as many contradictions as it may hold never ends one.
+- **Done when:** unit tests show that a contradiction ends for such a call, and stays if the call was not made, could not be checked, or got another answer from the real function.
+- **Refs:** `src/appsec_review/lean/determination/description_tests.py`, `src/appsec_review/jobs/job_lean_correspondence/described.py`, `docs/operations/job_lean_determination.md`
+
+### T-5295 — Finish the fallback for refused model calls
+
+- **State:** open
+- **Area:** review
+- **Why:** when a Copilot model refuses a request, the models of `inference.refusal_fallback_models` get it in turn. `job_lean_statement_check` doesn't use that list yet, so a refusal there leaves a claim undecided. No live review has used the list.
+- **Scope:** use `RefusalFallback` in the question loop of `job_lean_statement_check`, with its own rule for a yes from another model than the configured one. `index_checks` counts only the answers of the configured checker, so it must learn about those models too. Add a unit test for the bridge of the independent review club, whose own second model must not get a request that a Copilot model refused. Read the counts per job after the next review that meets a refusal.
+- **Done when:** a unit test shows a refused question of the statement check answered by the next model under that rule, the bridge has its test, and the metrics of a live review show which models refused and which answered.
+- **Refs:** `src/appsec_review/inference/refusal_fallback.py`, `src/appsec_review/jobs/job_lean_statement_check/asking.py`, `src/appsec_review/lean/determination/statement_check.py`, `src/appsec_review/jobs/job_independent_review_club/manager.py`, `docs/operations/model-profiles.md`
 ### T-5296 — Complete the source-only judgment after its first reviews
 
 - **State:** open
 - **Area:** review
-- **Why:** `job_source_only_judgment` records one blind verdict per finding. It has been tested with scripted answers and with a few real calls on made-up code, not in a review. The shared helper that sends a refused request to other models isn't on this branch yet, so here a refusal is a gap at once; the job uses the helper without a change as soon as it is merged, but only scripted answers have shown that. The job has no visual dossier, because the generator needs a browser for the PDF. Ids T-5281 to T-5295 belong to a branch that isn't merged yet, which is why this one doesn't follow T-5280.
-- **Scope:** After the merge with the shared refusal helper, check that `test_a_refused_finding_goes_to_the_fallback_models` runs instead of being skipped, and remove its skip; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them; drop `ALLOCATED_ELSEWHERE` from `tests/test_todo_registry.py` once those ids have arrived.
-- **Done when:** The refusal test runs without a skip, the job has its dossier, the user has decided on the future role of the verdict from real runs, and the TODO test has no list of ids from elsewhere.
-- **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `src/appsec_review/inference/execution.py`, `scripts/generate-job-dossiers.py`, `tests/test_todo_registry.py`.
+- **Why:** `job_source_only_judgment` records one blind verdict per finding. It has been tested with scripted answers and with a few real calls on made-up code, not in a review. It has no visual dossier, because the generator needs a browser for the PDF.
+- **Scope:** Generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them.
+- **Done when:** The job has its dossier, and the user has decided on the future role of the verdict from real runs.
+- **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `scripts/generate-job-dossiers.py`.
 
 ### T-5297 — Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead
 - **State:** open
@@ -7196,14 +7351,23 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Refs:** [a pass that rests on callers](architecture/owasp-control-workbench.md#a-pass-that-rests-on-callers),
   `owasp_workbench/known_callers.py`, `owasp_workbench/relied_on.py`
 
-### T-5326 — Close the open points of the search for checks far from the claimed code
+### T-5326 — Refute findings about code that no input can reach
+
+- **State:** open
+- **Area:** native
+- **Why:** a finding is only refuted if an input of the comparison ran its lines. Code that nothing can reach never runs, so a finding there is always undecided, although it is a false positive.
+- **Scope:** Prove that the place is never reached, on a model in which every compiled definition of the place ends with an error instead. A definition where that changes nothing leaves the finding undecided. The error must be one that the frozen statement forbids, not one it excuses. Every path to the place needs a branch that an agreed input ran and left the other way, because otherwise the model of the branch itself is untested. Any run of the compiled program that reaches the place contradicts the proof, also one of the input search and one that proves nothing else. Give such a refutation its own mark in the result.
+- **Done when:** unit tests show a refutation for an unreachable place, and that a wrong model of the branch before it, an excused error, a definition without the place and a native run that reaches it each prevent one.
+- **Refs:** `src/appsec_review/lean/determination/reached.py`, `src/appsec_review/lean/determination/acceptance.py`, `docs/operations/job_lean_determination.md`
+
+### T-5327 — Close the open points of the search for checks far from the claimed code
 
 - **State:** open
 - **Area:** review
 - **Why:** The search for the checks of a claim's values covers only C and C++; for other languages the section only says that. A member that no code sets, or
   that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
   construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
-  A claim whose hand-over round for left-out checks can't run, because the budget is used up or the verifier call fails, stays open.
+  A claim whose hand-over round for left-out checks fails or never runs stays open, also after a restart.
 - **Scope:** Give the search the other languages that the syntax index has. Decide whether a single verifier may refute a claim with lines that need reading.
   Decide whether a restart repeats a hand-over round that could not run.
 - **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.

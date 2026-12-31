@@ -35,7 +35,7 @@ The review pipeline separates scanner/nomination evaluation from blind structura
 neither contaminates the other's attribution or recall:
 
 - **Fixed-question and SAST lanes (`job_inference_security_review`):** scanner alerts, CodeQL SARIF
-  findings, Clang/CBMC static-analyzer alerts, derived cross-source nominations, and owner-approved
+  findings, Clang, CBMC and ESBMC static-analyzer alerts, derived cross-source nominations, and owner-approved
   fixed questions route to Lane A (`lead` review) and post-seal
   [Bounded Hunt Club](../reviews/bounded-hunt-club/operating-model.md) inside
   [`job_inference_security_review`](inference-security-review.md).

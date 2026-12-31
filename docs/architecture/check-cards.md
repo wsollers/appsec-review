@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "a840e1eb67cf108f8b9de00c703c0aa004e54495"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Check cards: the minimum a review looks at
 

@@ -3,7 +3,7 @@ title: "Starting an appsec review: features and flags"
 kind: "operations"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
+jobs: ["job_cbmc_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_esbmc_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Starting an appsec review: features and flags
@@ -39,6 +39,8 @@ Complete the [repository setup](../../README.md#what-you-need) and
   on each review host. Applying host pins resolves configured settings tags even when a job is
   disabled; disabling CBMC alone cannot bypass a missing image binding. Provisioned/signed WSL
   tooling does not establish HAL's bindings or native acceptance ([T-5263](../TODO.md)).
+- Build the [ESBMC image](job_esbmc_analysis.md) on each review host that should run it. It isn't a
+  prerequisite: without the image `job_esbmc_analysis` records a gap for every seed and the review continues.
 - Prepare the required [third-party metadata](third-party-data-sync.md). Review scanners do not
   refresh their databases during scanning.
 - Confirm resource headroom and required build readiness. A Docker daemon alone does not commission
@@ -188,6 +190,7 @@ their frozen configuration.
 | Full assessment branches | Both drivers include enabled CI configuration analysis, post-build security assessment, OWASP control assessment and security tagging. | Choose the direct or Dagster route for its execution/operations boundary, not different semantic job membership. |
 | ASan/UBSan rebuild evidence | `jobs.job_sanitizer_build.settings.enabled = true` | No opt-in needed. Rebuilds accepted native units; does **not** execute produced binaries. See [sanitizer builds](sanitizer-build.md). |
 | CBMC bounded model checking | `jobs.job_cbmc_analysis.settings.enabled = false` | Disabled by default (CBMC `goto-cc` supports C/C++98 only and unconstrained function-entry harnesses). Opt in via base or profile TOML (`enabled = true`), `APPSEC_REVIEW_CBMC=true` (`stack-restart --cbmc` / `-Cbmc`), or `--cbmc` (`-Cbmc`) on CLI / `review-start`. See [CBMC operations](job_cbmc_analysis.md#enabling-and-disabling-cbmc). |
+| ESBMC bounded model checking | `jobs.job_esbmc_analysis.settings.enabled = false` | Disabled by default; checks C and modern C++. Build `tool-esbmc` on the host; without it the job records a gap. Opt in via base or profile TOML (`enabled = true`), `APPSEC_REVIEW_ESBMC=true` (`stack-restart --esbmc` / `-Esbmc`), or `--esbmc` (`-Esbmc`) on CLI / `review-start`. See [ESBMC operations](job_esbmc_analysis.md). |
 | SVF points-to cross-checks | `jobs.job_svf_alias_analysis.settings.enabled = false` | Set `true` and provision the pinned SVF image and accepted C/C++ inputs. See [SVF analysis](svf-alias-analysis.md). |
 | PoC unit-test generation | `jobs.job_poc_generation.settings.enabled = true`; `settings.build.compile_check = true` | Automatic pre-gate inclusion; historical disabled runs remain disabled. Multi-language static/Python-AST checks plus Clang AST policy checks and offline C/C++ object/sanitizer compile replay run without linking or execution. See [PoC generation](poc-generation.md). |
 | Remediation and dossiers | Planning, nonexecuting validation and dossier publication are enabled for new runs. | They precede the final gate; validation requires planning. Frozen historical configurations are unchanged. See [remediation](remediation.md) and [dossiers](dossier-publication.md). |

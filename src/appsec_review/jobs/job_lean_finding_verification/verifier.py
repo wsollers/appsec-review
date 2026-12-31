@@ -44,6 +44,7 @@ from appsec_review.lean import (
     safe_item_call,
     validate_lean_document,
 )
+from appsec_review.lean.runner import ExecutorFactory, fleet_or_local
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
@@ -122,6 +123,7 @@ def build_lean_runner(
     *,
     repository_root: Path,
     runner_factory: Callable[..., Any] | None = None,
+    executor_factory: ExecutorFactory = fleet_or_local,
 ) -> Any:
     if runner_factory is not None:
         sig = inspect.signature(runner_factory)
@@ -166,6 +168,7 @@ def build_lean_runner(
         lean_num_threads=settings.lean_num_threads,
         lean_memory_mb=settings.lean_memory_mb,
         lean_max_heartbeats=settings.lean_max_heartbeats,
+        executor_factory=executor_factory,
     )
 
 

@@ -21,6 +21,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Target build topology and bounded iterations](build-topology-and-iterations.md) | target acquisition and build | current |
 | [Finding-seeded CBMC bounded analysis](cbmc-bounded-analysis.md) | code intelligence | current |
 | [Change-context analysis](change-context-analysis.md) | scanners and evidence collection | current |
+| [Check cards: the minimum a review looks at](check-cards.md) | review inference and guidance | current |
 | [Static CI configuration analysis](ci-configuration-analysis.md) | scanners and evidence collection | historical |
 | [Clang static analysis](clang-static-analysis.md) | scanners and evidence collection | current |
 | [Code-graph precomputation for direct review evidence](code-graph-precomputation.md) | code intelligence | historical |
@@ -36,6 +37,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Target document analysis and finding handoff](document-evidence-analysis.md) | scanners and evidence collection | current |
 | [Dossier data, queries and provenance](dossier-data-inventory.md) | reporting and metrics | historical |
 | [Engineering security signals](engineering-security-signals.md) | scanners and evidence collection | current |
+| [Finding-seeded ESBMC bounded analysis](esbmc-bounded-analysis.md) | code intelligence | current |
 | [Evidence completion and remediation](evidence-completion-and-remediation.md) | review inference and guidance | current |
 | [Evidence sources, dataflow precomputation, and model-facing retrieval](evidence-sources-and-dataflow-retrieval.md) | runtime interchange | historical |
 | [The filtered issue stream](filtered-issue-stream.md) | review inference and guidance | current |
@@ -93,4 +95,5 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Effective worker prompt contracts](worker-prompt-contracts.md) | review inference and guidance | current |
 | [Bounded static deployment inventory](../deployment-inventory.md) | scanners and evidence collection | current |
 | [How an appsec-review run works](../overview.md) | overview | current |
+| [Work plan: deciding vulnerabilities on generated Lean models](../plans/lean-vulnerability-determination.md) | scanners and evidence collection | current |
 | [Deliver native Windows/MSVC builds](../plans/windows-msvc-build.md) | target acquisition and build | current |

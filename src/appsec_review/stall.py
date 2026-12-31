@@ -8,6 +8,8 @@ import threading
 import time
 from weakref import WeakSet
 
+MAX_OUTAGE = 30     # provider failures in a row, over all requests, that end the dispatch
+
 # A review job has a process to itself, so every clock here belongs to the same stage.
 _CLOCKS: WeakSet[StallClock] = WeakSet()
 _CLOCKS_LOCK = threading.Lock()
@@ -118,4 +120,4 @@ def provider_refusing() -> Iterator[None]:
                 clock.resume()
 
 
-__all__ = ["StallClock", "provider_refusing", "work_finished"]
+__all__ = ["MAX_OUTAGE", "StallClock", "provider_refusing", "work_finished"]

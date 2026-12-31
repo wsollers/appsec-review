@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/statement-check.schema.json",
+  "title": "One Independent Answer about a Statement, Harness or Assumption",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (statement_check).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "check_id",
+    "subject",
+    "subject_id",
+    "subject_sha256",
+    "attempt",
+    "author",
+    "checker",
+    "request_sha256",
+    "response_sha256",
+    "answer",
+    "reason",
+    "cost"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/statement-check/1"
+    },
+    "check_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "subject": {
+      "type": "string",
+      "enum": [
+        "lean_statement",
+        "assumption",
+        "assumption_kind",
+        "reported_input",
+        "outside_answer",
+        "failure_class",
+        "harness",
+        "harness_condition",
+        "input_limits",
+        "harness_limits",
+        "harness_setup"
+      ]
+    },
+    "subject_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S"
+    },
+    "subject_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "claim": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/reference"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "author": {
+      "$ref": "#/$defs/agent"
+    },
+    "checker": {
+      "$ref": "#/$defs/agent"
+    },
+    "request_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "response_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "answer": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no",
+        "cannot_tell"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "pattern": "\\S"
+    },
+    "cost": {
+      "$ref": "#/$defs/cost"
+    },
+    "failure_classes": {
+      "type": "array",
+      "description": "The kinds of failure that the finding reports, sorted. Only for subject failure_class, and left out when it reports none.",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "out_of_bounds",
+          "null_pointer",
+          "released_memory",
+          "unset_data",
+          "undefined_operation",
+          "invalid_call",
+          "endless_loop",
+          "program_stops",
+          "wrong_value",
+          "check_bypassed",
+          "over_limit",
+          "resource_not_released",
+          "concurrency",
+          "exhaustion",
+          "injection",
+          "access_policy",
+          "weak_protection",
+          "disclosure",
+          "several_calls",
+          "other"
+        ]
+      }
+    },
+    "lists": {
+      "type": "array",
+      "description": "Which lists of source the question had and what of each was missing. An answer without it does not count, except for subject failure_class.",
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/$defs/source_list"
+      }
+    },
+    "said": {
+      "const": "yes",
+      "description": "What the agent answered. Only when that was yes and answer is cannot_tell, because source that decides it was missing, or because passes_on is needed and is not no."
+    },
+    "passes_on": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no",
+        "cannot_tell"
+      ],
+      "description": "Whether a direct caller hands on something that the condition depends on and that code not shown decides. Only for a condition about the direct callers, and only if the agent answered it. A yes counts only with no."
+    }
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "description": "Who wrote or checked something. name is the role; provider and model come together.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "deterministic",
+            "model",
+            "human"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "prompt_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "description": "cost_microusd is null when the provider reported no price.",
+      "additionalProperties": false,
+      "required": [
+        "wall_ms",
+        "container_ms",
+        "model_calls",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "properties": {
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "container_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "model_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "cost_microusd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        }
+      }
+    },
+    "source_list": {
+      "type": "object",
+      "description": "One list of source that a question had. missing names the parts that were not shown, nearest first, and count is their number. settled: code worked the whole list out by following every pointer.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "settled",
+        "count",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "may_change",
+            "can_call",
+            "caller_without_source",
+            "is_called",
+            "calls_caller",
+            "other_writes",
+            "other_threads",
+            "other"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  }
+}

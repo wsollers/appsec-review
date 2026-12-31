@@ -1,0 +1,1981 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-save-index",
+  "title": "Smoke C++ save index (app/src/save_index.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.LabelIndex.add_text:75dcf4c5bd",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LabelIndex::add_text",
+      "linkage_name": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 45,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "index-chunk",
+          "statement": "chunk is a view of at most 512 live bytes, apart from the label index.",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 32), chunk_coerce1)",
+          "assumption_ids": [
+            "index-chunk"
+          ]
+        },
+        {
+          "precondition_id": "index-storage",
+          "statement": "this_ is live storage for one LabelIndex.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "index-storage"
+          ]
+        },
+        {
+          "precondition_id": "label-lists",
+          "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "assumption_ids": [
+            "label-lists"
+          ]
+        },
+        {
+          "precondition_id": "labels-so-far",
+          "statement": "The index has at most 1190 labels.",
+          "lean_expr": "(ptr(this_ + 32) = null ∨ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ 19040)",
+          "assumption_ids": [
+            "labels-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LabelIndex.add_items:2434f3b804",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LabelIndex::add_items",
+      "linkage_name": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 51,
+      "end_line": 60,
+      "preconditions": [
+        {
+          "precondition_id": "index-chunk",
+          "statement": "chunk is a view of at most 512 live bytes, apart from the label index.",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 32), chunk_coerce1)",
+          "assumption_ids": [
+            "index-chunk"
+          ]
+        },
+        {
+          "precondition_id": "index-storage",
+          "statement": "this_ is live storage for one LabelIndex.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "index-storage"
+          ]
+        },
+        {
+          "precondition_id": "label-lists",
+          "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "assumption_ids": [
+            "label-lists"
+          ]
+        },
+        {
+          "precondition_id": "labels-so-far",
+          "statement": "The index has at most 1190 labels.",
+          "lean_expr": "(ptr(this_ + 32) = null ∨ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ 19040)",
+          "assumption_ids": [
+            "labels-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LabelIndex.LabelIndex:96af0930da",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LabelIndex::LabelIndex",
+      "linkage_name": "_ZN12_GLOBAL__N_110LabelIndexC2Ev",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 43,
+      "end_line": 43,
+      "preconditions": [
+        {
+          "precondition_id": "index-storage",
+          "statement": "this_ is live storage for one LabelIndex.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "index-storage"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LabelIndex.-LabelIndex:0280835637",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LabelIndex::~LabelIndex",
+      "linkage_name": "_ZN12_GLOBAL__N_110LabelIndexD2Ev",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 41,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "index-storage",
+          "statement": "this_ is live storage for one LabelIndex.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "index-storage"
+          ]
+        },
+        {
+          "precondition_id": "label-lists",
+          "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "assumption_ids": [
+            "label-lists"
+          ]
+        },
+        {
+          "precondition_id": "labels-done",
+          "statement": "The index has at most 1360 labels.",
+          "lean_expr": "(ptr(this_ + 32) = null ∨ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ 21760)",
+          "assumption_ids": [
+            "labels-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PaletteColor.PaletteColor:59d7decede",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PaletteColor::PaletteColor",
+      "linkage_name": "_ZN12_GLOBAL__N_112PaletteColorC2Ev",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 76,
+      "end_line": 76,
+      "preconditions": [
+        {
+          "precondition_id": "new-color",
+          "statement": "this_ has aligned storage for one PaletteColor.",
+          "lean_expr": "writable(this_, 3) ∧ aligned(this_, 1)",
+          "assumption_ids": [
+            "new-color"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.byte_at:aec53be3ea",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::byte_at",
+      "linkage_name": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 26,
+      "end_line": 27,
+      "preconditions": [
+        {
+          "precondition_id": "viewed-bytes",
+          "statement": "data is a view of 1 to 262144 live bytes.",
+          "lean_expr": "1 ≤ data_coerce0.toNat ∧ data_coerce0.toNat ≤ 262144 ∧ plain(data_coerce1, data_coerce0.toNat)",
+          "assumption_ids": [
+            "viewed-bytes"
+          ]
+        },
+        {
+          "precondition_id": "byte-offset",
+          "statement": "offset is below the length of the view.",
+          "lean_expr": "offset.toNat < data_coerce0.toNat",
+          "assumption_ids": [
+            "byte-offset"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Thumbnail.add_pixels:c4f4268b3d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Thumbnail::add_pixels",
+      "linkage_name": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 96,
+      "end_line": 102,
+      "preconditions": [
+        {
+          "precondition_id": "image-chunk",
+          "statement": "chunk is a view of at most 512 live bytes, apart from the thumbnail.",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 24), chunk_coerce1)",
+          "assumption_ids": [
+            "image-chunk"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-storage",
+          "statement": "this_ is live storage for one Thumbnail.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "thumbnail-storage"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-lists",
+          "statement": "The thumbnail holds two sound lists.",
+          "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
+          ]
+        },
+        {
+          "precondition_id": "known-colours",
+          "statement": "Every pixel is below the number of colours.",
+          "lean_expr": "ptr(this_ + 24) = ptr(this_ + 32) ∨ (ptr(this_) ≠ null ∧ every(i, 3584, i < distance(ptr(this_ + 24), ptr(this_ + 32)) → 3 * u8(ptr(this_ + 24) + i) < distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "known-colours"
+          ]
+        },
+        {
+          "precondition_id": "pixels-so-far",
+          "statement": "There are at most 170 colours and 3072 pixels.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3072)",
+          "assumption_ids": [
+            "pixels-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Thumbnail.set_palette:104849bae6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Thumbnail::set_palette",
+      "linkage_name": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 84,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "image-chunk",
+          "statement": "chunk is a view of at most 512 live bytes, apart from the thumbnail.",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 24), chunk_coerce1)",
+          "assumption_ids": [
+            "image-chunk"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-storage",
+          "statement": "this_ is live storage for one Thumbnail.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "thumbnail-storage"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-lists",
+          "statement": "The thumbnail holds two sound lists.",
+          "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
+          ]
+        },
+        {
+          "precondition_id": "known-colours",
+          "statement": "Every pixel is below the number of colours.",
+          "lean_expr": "ptr(this_ + 24) = ptr(this_ + 32) ∨ (ptr(this_) ≠ null ∧ every(i, 3584, i < distance(ptr(this_ + 24), ptr(this_ + 32)) → 3 * u8(ptr(this_ + 24) + i) < distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "known-colours"
+          ]
+        },
+        {
+          "precondition_id": "pixels-so-far",
+          "statement": "There are at most 170 colours and 3072 pixels.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3072)",
+          "assumption_ids": [
+            "pixels-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Thumbnail.next:f31ac4cd15",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Thumbnail::next",
+      "linkage_name": "_ZN12_GLOBAL__N_19Thumbnail4nextEv",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 104,
+      "end_line": 106,
+      "preconditions": [
+        {
+          "precondition_id": "thumbnail-storage",
+          "statement": "this_ is live storage for one Thumbnail.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "thumbnail-storage"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-lists",
+          "statement": "The thumbnail holds two sound lists.",
+          "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
+          ]
+        },
+        {
+          "precondition_id": "known-colours",
+          "statement": "Every pixel is below the number of colours.",
+          "lean_expr": "ptr(this_ + 24) = ptr(this_ + 32) ∨ (ptr(this_) ≠ null ∧ every(i, 3584, i < distance(ptr(this_ + 24), ptr(this_ + 32)) → 3 * u8(ptr(this_ + 24) + i) < distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "known-colours"
+          ]
+        },
+        {
+          "precondition_id": "pixels-so-far",
+          "statement": "There are at most 170 colours and 3072 pixels.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3072)",
+          "assumption_ids": [
+            "pixels-so-far"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Thumbnail.Thumbnail:a90b0ac57c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Thumbnail::Thumbnail",
+      "linkage_name": "_ZN12_GLOBAL__N_19ThumbnailC2Ev",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 82,
+      "end_line": 82,
+      "preconditions": [
+        {
+          "precondition_id": "thumbnail-storage",
+          "statement": "this_ is live storage for one Thumbnail.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "thumbnail-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Thumbnail.-Thumbnail:c672f9f5f4",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Thumbnail::~Thumbnail",
+      "linkage_name": "_ZN12_GLOBAL__N_19ThumbnailD2Ev",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 82,
+      "end_line": 82,
+      "preconditions": [
+        {
+          "precondition_id": "thumbnail-storage",
+          "statement": "this_ is live storage for one Thumbnail.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "thumbnail-storage"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-lists",
+          "statement": "The thumbnail holds two sound lists.",
+          "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
+          ]
+        },
+        {
+          "precondition_id": "pixels-done",
+          "statement": "There are at most 170 colours and 3584 pixels.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3584)",
+          "assumption_ids": [
+            "pixels-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.printable:8858a4a46e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::printable",
+      "linkage_name": "_ZN12_GLOBAL__N_19printableESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 34,
+      "end_line": 39,
+      "preconditions": [
+        {
+          "precondition_id": "label-chunk",
+          "statement": "text is a view of at most 512 live bytes.",
+          "lean_expr": "text_coerce0.toNat ≤ 512 ∧ plain(text_coerce1, text_coerce0.toNat)",
+          "assumption_ids": [
+            "label-chunk"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.read_be16:1fd7f4b505",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::read_be16",
+      "linkage_name": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 30,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "viewed-bytes",
+          "statement": "data is a view of 1 to 262144 live bytes.",
+          "lean_expr": "1 ≤ data_coerce0.toNat ∧ data_coerce0.toNat ≤ 262144 ∧ plain(data_coerce1, data_coerce0.toNat)",
+          "assumption_ids": [
+            "viewed-bytes"
+          ]
+        },
+        {
+          "precondition_id": "word-offset",
+          "statement": "offset and the byte after it lie inside the view.",
+          "lean_expr": "offset.toNat + 2 ≤ data_coerce0.toNat",
+          "assumption_ids": [
+            "word-offset"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.index_save_container:e071e8590b",
+      "role": "entry",
+      "qualified_name": "camera::index_save_container",
+      "linkage_name": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 128,
+      "end_line": 167,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "container-bytes",
+          "statement": "raw is a live std::string of at most 3 MiB, apart from the result.",
+          "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ u64(raw + 8) ≤ 0x300000 ∧ separate(agg_result, 136, raw, 32) ∧ separate(agg_result, 136, ptr(raw), u64(raw + 8) + 1)",
+          "assumption_ids": [
+            "container-bytes"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LabelIndex.names:dc7906e41b",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LabelIndex::names",
+      "linkage_name": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 62,
+      "end_line": 69,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector<std::string>.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "names-result"
+          ]
+        },
+        {
+          "precondition_id": "index-storage",
+          "statement": "this_ is live storage for one LabelIndex.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "index-storage"
+          ]
+        },
+        {
+          "precondition_id": "label-lists",
+          "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "assumption_ids": [
+            "label-lists"
+          ]
+        },
+        {
+          "precondition_id": "label-lengths",
+          "statement": "Every label has at most 255 characters.",
+          "lean_expr": "ptr(this_ + 32) = ptr(this_ + 40) ∨ every(i, 1360, 16 * i < distance(ptr(this_ + 32), ptr(this_ + 40)) → u64(ptr(this_ + 32) + 16 * i) ≤ 255)",
+          "assumption_ids": [
+            "label-lengths"
+          ]
+        },
+        {
+          "precondition_id": "labels-done",
+          "statement": "The index has at most 1360 labels.",
+          "lean_expr": "(ptr(this_ + 32) = null ∨ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ 21760)",
+          "assumption_ids": [
+            "labels-done"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "index-result",
+          "statement": "The index does not overlap the result.",
+          "lean_expr": "separate(agg_result, 24, this_, 56)",
+          "assumption_ids": [
+            "index-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Thumbnail.colors:550b936980",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Thumbnail::colors",
+      "linkage_name": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv",
+      "unit": "app/src/save_index.cpp",
+      "source_path": "app/src/save_index.cpp",
+      "start_line": 109,
+      "end_line": 117,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector<int>.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "colors-result"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-storage",
+          "statement": "this_ is live storage for one Thumbnail.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "thumbnail-storage"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-lists",
+          "statement": "The thumbnail holds two sound lists.",
+          "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
+          ]
+        },
+        {
+          "precondition_id": "known-colours",
+          "statement": "Every pixel is below the number of colours.",
+          "lean_expr": "ptr(this_ + 24) = ptr(this_ + 32) ∨ (ptr(this_) ≠ null ∧ every(i, 3584, i < distance(ptr(this_ + 24), ptr(this_ + 32)) → 3 * u8(ptr(this_ + 24) + i) < distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "known-colours"
+          ]
+        },
+        {
+          "precondition_id": "pixels-done",
+          "statement": "There are at most 170 colours and 3584 pixels.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3584)",
+          "assumption_ids": [
+            "pixels-done"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "thumbnail-result",
+          "statement": "The thumbnail does not overlap the result.",
+          "lean_expr": "separate(agg_result, 24, this_, 48)",
+          "assumption_ids": [
+            "thumbnail-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "save-index-request",
+      "description": "A request to POST /api/saves/<slot>/index on the server's HTTPS port 8443. Its handler in app/src/studio_routes.cpp checks the content type and passes the body as it came to index_save_container. The client chooses the body. No login is needed.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: the callers of camera::index_save_container"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "0611ba4a0f2232a64e668548bd0be86232d611065130b12e2ee2d1af0125a1ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "names-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::vector<std::string> of 24 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: the callers of LabelIndex::names"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "4a18c6685a29e3a6e306669bff69cc5741accb16fe275801d7261172420d9a42"
+        }
+      ]
+    },
+    {
+      "assumption_id": "colors-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::vector<int> of 24 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: the callers of Thumbnail::colors"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
+        }
+      ]
+    },
+    {
+      "assumption_id": "container-bytes",
+      "kind": "caller_obligation",
+      "statement": "raw is a live std::string of at most 3 MiB, apart from the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The handler passes the request body, and the test program containers that it makes itself. The client chooses the bytes and how many there are. The HTTP server refuses a body above 3 MiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save index handler, within the server's limits, and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ u64(raw + 8) ≤ 0x300000 ∧ separate(agg_result, 136, raw, 32) ∧ separate(agg_result, 136, ptr(raw), u64(raw + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "app/src/camera_tools_test.cpp: main",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "0611ba4a0f2232a64e668548bd0be86232d611065130b12e2ee2d1af0125a1ee"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "viewed-bytes",
+      "kind": "caller_obligation",
+      "statement": "data is a view of live bytes of the save container, which the client chose. It is the whole container or one chunk of it. index_save_container has checked that the container has 14 to 262144 bytes, and that each chunk lies inside it. The compiler passes the length of the view first and then its pointer.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container, LabelIndex and Thumbnail",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ data_coerce0.toNat ∧ data_coerce0.toNat ≤ 262144 ∧ plain(data_coerce1, data_coerce0.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, read_be16, LabelIndex, Thumbnail",
+        "app/src/save_crash.hpp: kMaxSaveWireBytes, kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "2a3d1a1eb29b0802ab01c62b5f4a9a5689192bc4be2fe7bde1d0d3dbc2133e99"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "2f8c66db28c9fd3788ec334b80f8399fc9ddb3800071df10402f6d63b8e9e362"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "23639e3e4a1011a7a10bf06fcb532800573af4b48731ce75168c7bf3b393dd22"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "d5166996c1833558bb5d5d78b0eedbe32e4e17d32ab410f11183eac3fefc2134"
+        }
+      ]
+    },
+    {
+      "assumption_id": "byte-offset",
+      "kind": "caller_obligation",
+      "statement": "offset is below the length of the view. Each caller reads bytes of a header or an entry only after it has checked that all of it is there, or counts up to the length.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container, LabelIndex and Thumbnail",
+      "formal_role": "hypothesis",
+      "lean_expr": "offset.toNat < data_coerce0.toNat",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, read_be16, LabelIndex::add_items, Thumbnail::set_palette, Thumbnail::add_pixels"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "2a3d1a1eb29b0802ab01c62b5f4a9a5689192bc4be2fe7bde1d0d3dbc2133e99"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "2f8c66db28c9fd3788ec334b80f8399fc9ddb3800071df10402f6d63b8e9e362"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "23639e3e4a1011a7a10bf06fcb532800573af4b48731ce75168c7bf3b393dd22"
+        }
+      ]
+    },
+    {
+      "assumption_id": "word-offset",
+      "kind": "caller_obligation",
+      "statement": "offset and the byte after it lie inside the view. index_save_container calls it when at least 4 bytes are left. add_items calls it for entries of 3 bytes in a chunk whose length is a multiple of 3.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container and LabelIndex::add_items",
+      "formal_role": "hypothesis",
+      "lean_expr": "offset.toNat + 2 ≤ data_coerce0.toNat",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, LabelIndex::add_items"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "2f8c66db28c9fd3788ec334b80f8399fc9ddb3800071df10402f6d63b8e9e362"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
+          "sha256": "d5166996c1833558bb5d5d78b0eedbe32e4e17d32ab410f11183eac3fefc2134"
+        }
+      ]
+    },
+    {
+      "assumption_id": "label-chunk",
+      "kind": "caller_obligation",
+      "statement": "text is the chunk that add_text was given, a view of 0 to 512 live bytes. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "LabelIndex::add_text and index_save_container",
+      "formal_role": "hypothesis",
+      "lean_expr": "text_coerce0.toNat ≤ 512 ∧ plain(text_coerce1, text_coerce0.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: LabelIndex::add_text, index_save_container",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19printableESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "180ff37a2cfb3853526c375edf030fac9411f3e3057f3f2058949e1f9b7fa1c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19printableESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "5e784529cea6df9e75cd482decbf42a7ddeb60a1dcc4aa7afd066f4e4137d496"
+        }
+      ]
+    },
+    {
+      "assumption_id": "index-chunk",
+      "kind": "caller_obligation",
+      "statement": "chunk is a view of 0 to 512 live bytes, apart from the label index and in none of the blocks that it owns. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container",
+      "formal_role": "hypothesis",
+      "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 32), chunk_coerce1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "image-chunk",
+      "kind": "caller_obligation",
+      "statement": "chunk is a view of 0 to 512 live bytes, apart from the thumbnail and in none of the blocks that it owns. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container",
+      "formal_role": "hypothesis",
+      "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 24), chunk_coerce1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "index-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the local LabelIndex of index_save_container, 56 bytes, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, LabelIndex"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "3020750928cff435cae64f0d0661d1f920e43d2322bd319c211db4802736dc2d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "label-lists",
+      "kind": "data_invariant",
+      "statement": "Every LabelIndex holds its text in a block of its own from new, because the constructor reserves 2048 bytes. The text has at most 3072 characters, since add_text refuses a chunk that would make it longer. The list of labels has no memory or a block of its own from new, whose used part is set. The index itself is in neither block.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LabelIndex. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: LabelIndex, kLabelTextReserve, kMaxLabelText"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "29a1e2df377ba33f97f7a7765a361e50af29f379bba0f48079f83e95d04d8ae1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "5a570cf26ae58fdb1afc2f95d40b97ac8b347f0451551b33fe6aaf183eac0ff3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "3020750928cff435cae64f0d0661d1f920e43d2322bd319c211db4802736dc2d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
+          "sha256": "cfb6386b85f7fe2a2d2696be8423dac66290d362f5d0034a6cc1ca356b6ac2ff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "4a18c6685a29e3a6e306669bff69cc5741accb16fe275801d7261172420d9a42"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LabelIndex"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LabelIndex.LabelIndex:96af0930da"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LabelIndex.add_text:75dcf4c5bd",
+          "anonymous-namespace-.LabelIndex.add_items:2434f3b804",
+          "anonymous-namespace-.LabelIndex.names:dc7906e41b"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.LabelIndex.-LabelIndex:0280835637"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "label-lengths",
+      "kind": "data_invariant",
+      "statement": "Every label in a LabelIndex has at most 255 characters, because add_items reads its length from one byte. An entry of the list starts with the length. The condition covers the first 1360 labels, and index_save_container never adds more.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LabelIndex. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 32) = ptr(this_ + 40) ∨ every(i, 1360, 16 * i < distance(ptr(this_ + 32), ptr(this_ + 40)) → u64(ptr(this_ + 32) + 16 * i) ≤ 255)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: LabelIndex::add_items, byte_at",
+        "The C++ library header string_view: basic_string_view"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "29a1e2df377ba33f97f7a7765a361e50af29f379bba0f48079f83e95d04d8ae1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "5a570cf26ae58fdb1afc2f95d40b97ac8b347f0451551b33fe6aaf183eac0ff3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "3020750928cff435cae64f0d0661d1f920e43d2322bd319c211db4802736dc2d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
+          "sha256": "cfb6386b85f7fe2a2d2696be8423dac66290d362f5d0034a6cc1ca356b6ac2ff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "4a18c6685a29e3a6e306669bff69cc5741accb16fe275801d7261172420d9a42"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LabelIndex"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LabelIndex.LabelIndex:96af0930da"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LabelIndex.add_text:75dcf4c5bd",
+          "anonymous-namespace-.LabelIndex.add_items:2434f3b804",
+          "anonymous-namespace-.LabelIndex.names:dc7906e41b"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.LabelIndex.-LabelIndex:0280835637"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "labels-so-far",
+      "kind": "caller_obligation",
+      "statement": "index_save_container accepts at most 8 chunks of at most 512 bytes, and gives each to one function of a new index or a new thumbnail. So at most 7 came before this one. A chunk adds at most 170 labels of 3 bytes, so there are at most 1190.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container, for at most 8 chunks",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 32) = null ∨ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ 19040)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, LabelIndex::add_items, kMaxSaveChunks",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "labels-done",
+      "kind": "caller_obligation",
+      "statement": "index_save_container accepts at most 8 chunks of at most 512 bytes, and gives each to one function of a new index or a new thumbnail. It calls this function, or ends the life of the index, after all of them. A chunk adds at most 170 labels of 3 bytes, so there are at most 1360.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container, for at most 8 chunks",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 32) = null ∨ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ 21760)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, LabelIndex::add_items, kMaxSaveChunks",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "thumbnail-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the local Thumbnail of index_save_container, 48 bytes, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, Thumbnail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
+        }
+      ]
+    },
+    {
+      "assumption_id": "thumbnail-lists",
+      "kind": "data_invariant",
+      "statement": "Every Thumbnail holds two lists, the colours of the palette, 3 bytes each, and the pixels. Each has no memory or a block of its own from new, whose used part is set. The two lists never share a block, and neither shares memory with the thumbnail.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of Thumbnail. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: Thumbnail, PaletteColor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "be3a4a1a8a2e7535350a52d63d0def7863b2609f308f444888d9bd83f2bfb5fc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "3e5b1f2d2b774911179223de78c80d5dde6e80d15bdeb9745bc6ec3a37003292"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::Thumbnail"
+        ],
+        "established_by": [
+          "anonymous-namespace-.Thumbnail.Thumbnail:a90b0ac57c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.Thumbnail.set_palette:104849bae6",
+          "anonymous-namespace-.Thumbnail.add_pixels:c4f4268b3d",
+          "anonymous-namespace-.Thumbnail.next:f31ac4cd15",
+          "anonymous-namespace-.Thumbnail.colors:550b936980"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.Thumbnail.-Thumbnail:c672f9f5f4"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "thumbnail-apart",
+      "kind": "data_invariant",
+      "statement": "A Thumbnail and the memory of its two lists are different objects. So releasing or replacing the memory of a list leaves the thumbnail alone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of Thumbnail. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: Thumbnail, PaletteColor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "be3a4a1a8a2e7535350a52d63d0def7863b2609f308f444888d9bd83f2bfb5fc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "3e5b1f2d2b774911179223de78c80d5dde6e80d15bdeb9745bc6ec3a37003292"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::Thumbnail"
+        ],
+        "established_by": [
+          "anonymous-namespace-.Thumbnail.Thumbnail:a90b0ac57c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.Thumbnail.set_palette:104849bae6",
+          "anonymous-namespace-.Thumbnail.add_pixels:c4f4268b3d",
+          "anonymous-namespace-.Thumbnail.next:f31ac4cd15",
+          "anonymous-namespace-.Thumbnail.colors:550b936980"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.Thumbnail.-Thumbnail:c672f9f5f4"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "known-colours",
+      "kind": "data_invariant",
+      "statement": "Every pixel of a Thumbnail is below the number of colours in its palette, and a colour takes 3 bytes. add_pixels compares each pixel with that number before it adds any, and set_palette refuses to change the palette while there are pixels. The condition covers the first 3584 pixels, and index_save_container never adds more.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of Thumbnail. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 24) = ptr(this_ + 32) ∨ (ptr(this_) ≠ null ∧ every(i, 3584, i < distance(ptr(this_ + 24), ptr(this_ + 32)) → 3 * u8(ptr(this_ + 24) + i) < distance(ptr(this_), ptr(this_ + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: Thumbnail::add_pixels, Thumbnail::set_palette, PaletteColor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "be3a4a1a8a2e7535350a52d63d0def7863b2609f308f444888d9bd83f2bfb5fc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "3e5b1f2d2b774911179223de78c80d5dde6e80d15bdeb9745bc6ec3a37003292"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::Thumbnail"
+        ],
+        "established_by": [
+          "anonymous-namespace-.Thumbnail.Thumbnail:a90b0ac57c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.Thumbnail.set_palette:104849bae6",
+          "anonymous-namespace-.Thumbnail.add_pixels:c4f4268b3d",
+          "anonymous-namespace-.Thumbnail.next:f31ac4cd15",
+          "anonymous-namespace-.Thumbnail.colors:550b936980"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.Thumbnail.-Thumbnail:c672f9f5f4"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "pixels-so-far",
+      "kind": "caller_obligation",
+      "statement": "index_save_container accepts at most 8 chunks of at most 512 bytes, and gives each to one function of a new index or a new thumbnail. So at most 7 came before this one, and before the first pixels one of them was a palette. So there are at most 3072 pixels, and at most 170 colours, which take 510 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container, for at most 8 chunks",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3072)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, Thumbnail, kMaxSaveChunks",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pixels-done",
+      "kind": "caller_obligation",
+      "statement": "index_save_container accepts at most 8 chunks of at most 512 bytes, and gives each to one function of a new index or a new thumbnail. It calls this function, or ends the life of the thumbnail, after all of them, and before the first pixels one of them was a palette. So there are at most 3584 pixels, and at most 170 colours, which take 510 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "index_save_container, for at most 8 chunks",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 510) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 3584)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container, Thumbnail, kMaxSaveChunks",
+        "app/src/save_crash.hpp: kMaxSaveMetaBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "index-result",
+      "kind": "caller_obligation",
+      "statement": "The index does not overlap the storage for the returned list, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, this_, 56)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "4a18c6685a29e3a6e306669bff69cc5741accb16fe275801d7261172420d9a42"
+        }
+      ]
+    },
+    {
+      "assumption_id": "thumbnail-result",
+      "kind": "caller_obligation",
+      "statement": "The thumbnail does not overlap the storage for the returned list, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, this_, 48)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: index_save_container"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-color",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of one PaletteColor, 3 bytes, in the list that Thumbnail::set_palette makes. std::vector calls the constructor for each entry of a new list.",
+      "guarantor": "caller",
+      "guarantor_detail": "the list that Thumbnail::set_palette makes",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 3) ∧ aligned(this_, 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: PaletteColor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112PaletteColorC2Ev@app/src/save_index.cpp",
+          "sha256": "0ea06cd48fc6b31d12cbf6b58d69c67482bbd41303885df4320e1e8867b5df74"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112PaletteColorC2Ev@app/src/save_index.cpp",
+          "sha256": "dc206150df5e59f20f7d98b65efd78ffeab6d233e408468471bc02b87e910c4a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The functions of LabelIndex and Thumbnail make lists of at most 1360 labels, 170 colours and 3584 pixels, and texts of a few kilobytes. None of them makes JSON, so a call needs less than a megabyte. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than a megabyte",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: LabelIndex, Thumbnail, index_save_container",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "29a1e2df377ba33f97f7a7765a361e50af29f379bba0f48079f83e95d04d8ae1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "5a570cf26ae58fdb1afc2f95d40b97ac8b347f0451551b33fe6aaf183eac0ff3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
+          "sha256": "3020750928cff435cae64f0d0661d1f920e43d2322bd319c211db4802736dc2d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
+          "sha256": "4a18c6685a29e3a6e306669bff69cc5741accb16fe275801d7261172420d9a42"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "index_save_container gets the body of a request to POST /api/saves/<slot>/index, which needs no login. Everything in it comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two requests can be handled at once. The functions here keep no data from one request to the next."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The constructors and destructors of the classes defined in this file are in scope. Those of the library's classes are not."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "index_save_container relies on the library to build a complete reply from the numbers, the labels and the colours. No assumption says that memory requests succeed while it does."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "index_save_container throws camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status. A statement that they throw nothing is false by design."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "326284dff4a4dcb147d8a7c8c1bd442a2736a151ec518dc065a82b6f602633a1",
+      "sizes": []
+    }
+  ]
+}

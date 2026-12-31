@@ -1,14 +1,14 @@
 # appsec-review
 
 Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
-deterministic graph of **56 registered semantic jobs** (`54` `review_graph` declarations—`49`
-enabled by default and `4` opt-in—plus internal build iteration and standalone threat-feed
+deterministic graph of **68 registered semantic jobs** (`66` `review_graph` declarations—`50`
+enabled by default and `16` opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
 Rather than returning unfiltered scanner output or ungrounded LLM chat, `appsec-review` grounds discovery in
 isolated container builds, compiler AST/IR/symbol capture, CodeQL relational exports, universal
 Tree-sitter AST/CFG + Alternate CPG slices, Lean 4 formalization & forked finding verification,
-CBMC bounded model checking, Ghidra binary
+opt-in ESBMC and CBMC bounded model checking, Ghidra binary
 decompilation, SPDX 2.3 + vendored native SBOM reachability, OWASP ASVS 5.0.0 control assessment
 (`FM-*` → MITRE CWE/CAPEC/ATT&CK), and automated DFD & STRIDE threat modeling. Three discovery
 cohorts—the **SAST-blind Independent Hunt Club** ([`job_independent_review_club`](docs/architecture/independent-review-club.md)),
@@ -54,6 +54,15 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 ### Key Capabilities at a Glance
 
+- **External assumptions and Lean history:** [Track declaration dependencies](docs/operations/job_lean_history.md)
+  with the opt-in `job_lean_history`. It compares submitted revisions and evidence references
+  with accepted baseline metadata. A match means unchanged metadata, not a proof or source verdict.
+- **Collecting findings for Lean to decide:** [`job_lean_claim_intake`](docs/operations/job_lean_claim_intake.md)
+  turns vulnerability lists, SARIF files and the run's own findings into one set of claims, and
+  follows earlier claims to changed code. It is opt-in and decides nothing itself.
+- **Continuing after the code changed:** [`job_lean_round_record`](docs/operations/job_lean_round_record.md)
+  saves every claim with its result and evidence. A later run can start from there and keeps only what still
+  holds. It is opt-in.
 - **Lean 4 formalization & forked finding verification:** [`job_lean_formalization`](docs/operations/job_lean_formalization.md)
   verifies target `formalization/` Lake packages asynchronously off the indexing critical path
   (pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` `Partial`/`Excluded`/`Unsupported`
@@ -78,7 +87,7 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   text of the finding and the target's source, never what a tool or a reviewer concluded. The verdict is
   recorded beside the review and marked in the report where the two differ. It changes no finding.
 - **Global LLM structured-response contracts, input verification & 3-retry remediation:** Every
-  structured LLM request across all 13 model-calling jobs embeds an up-front
+  structured LLM request across all model-calling jobs embeds an up-front
   `appsec-review/llm-response-contract/1` specification compiled by `response_contract.py` (closed
   JSON skeletons, allowed enum values with per-token semantic definitions from `enum_meanings.py`,
   and cross-field/citation relational invariants), verifies and deterministically normalizes
@@ -117,10 +126,15 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   [`job_dossier_publication`](docs/operations/dossier-publication.md) builds protected developer
   dossiers (up to `128 MiB`); and [`job_openvex_export`](docs/operations/openvex-export.md) emits
   standalone affected-only OpenVEX statements.
-- **Seeded formal & multi-platform build lanes:** Opt-in [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
+- **Seeded formal & multi-platform build lanes:** Opt-in [ESBMC bounded model checking](docs/architecture/esbmc-bounded-analysis.md)
+  ([operations](docs/operations/job_esbmc_analysis.md), disabled by default; enable via `--esbmc`,
+  `APPSEC_REVIEW_ESBMC=true`, or TOML `jobs.job_esbmc_analysis.settings.enabled = true`) checks the C and
+  modern C++ functions that contain scanner findings. Opt-in
+  [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
   ([operations](docs/operations/job_cbmc_analysis.md), disabled by default; enable via `--cbmc`,
   `APPSEC_REVIEW_CBMC=true`, or TOML `jobs.job_cbmc_analysis.settings.enabled = true`) explores
-  accepted C/C++ scanner seeds as conditional review context. Build discovery separates recipe-independent whole-bundle **graph/2**
+  accepted C/C++98 scanner seeds. Both give conditional review context: "no bug found within the
+  bounds" is never reported as proven safe. Build discovery separates recipe-independent whole-bundle **graph/2**
   from immutable selection/refinement receipts ([build topology](docs/architecture/build-topology-and-iterations.md),
   [static build-environment analysis](docs/operations/build-environment-analysis.md)). Windows C++
   targets can opt into a separately commissioned [native MSVC worker](docs/operations/windows-msvc-build.md),
@@ -580,9 +594,9 @@ a named gap, and live enrichment still requires the configured credentials and e
 
 ## Build the tool container images
 
-[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`68` catalog
-entries; `51` enabled runtime images: `36` tool images including manual `tool-lean`, `4` shared
-runtime bases, and `11` language build environments under `containers/buildenv/` built on a shared
+[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`69` catalog
+entries; `52` enabled runtime images: `37` tool images including manual `tool-lean` and `tool-esbmc`,
+`4` shared runtime bases, and `11` language build environments under `containers/buildenv/` built on a shared
 native toolchain image). The Bash and PowerShell launchers call the same engine,
 [`containers/build.py`](containers/build.py). Downloads are checked against `assets.lock.json`
 before each build, and Docker build steps run without network access. Results go to
@@ -801,9 +815,10 @@ subcommand) select configuration and model profile; `logs` also filters by `--st
 `--attempt`; `plan-resume` and `plan-repair` accept `--restart-from-job <job-id>`;
 `start`, `quick-review`, and `run` also accept `--no-build` (source-only review) and
 `--cbmc` / `--no-cbmc` (or `APPSEC_REVIEW_CBMC=true|false`) to override `job_cbmc_analysis`
-(disabled by default); `appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries] [--no-build] [--cbmc|--no-cbmc]`
+(disabled by default) and `--esbmc` / `--no-esbmc` (or `APPSEC_REVIEW_ESBMC=true|false`) to override
+`job_esbmc_analysis` (disabled by default); `appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries] [--no-build] [--cbmc|--no-cbmc] [--esbmc|--no-esbmc]`
 runs or resumes a local review without Dagster/Postgres; and
-`appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule] [--no-build] [--cbmc|--no-cbmc]` dispatches one job,
+`appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule] [--no-build] [--cbmc|--no-cbmc] [--esbmc|--no-esbmc]` dispatches one job,
 optionally into an existing run. Five further subcommands run outside a review graph:
 `appsec-review export-github --run-id <id> [--output-dir <dir>] [--repo owner/repo] [--pr <N>] [--commit-sha <sha>] [--ref <ref>] [--diff-file <patch>]`
 (exports `appsec-review/github-export-bundle/1` PR review comments, GitHub Issues, and Code
@@ -1255,10 +1270,10 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
 | `profiles/` | The 17 runtime model profile overlays (`prod`, `fast-triage`, `wsollers1-dev` and 14 `copilot-*` profiles). Other names are refused. |
-| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 56 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 68 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `host-limits`, `apply-risk-exceptions`, `run-readiness`, `render-report`, `run-tests`), the WSL limit scripts (`configure-wsl-*.sh`) and the Windows build and CodeQL scripts, plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
-| `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`), bootstrap, lifecycle, and verification scripts. |
+| `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`, `compose.lean-fleet.yaml`), bootstrap, lifecycle, and verification scripts. |
 | `tools/` | cve-bin-tool database builder and quality-gate utilities. |
 | `rules/` | Checked-in rules: SEI CERT and Semgrep packs, C++ CERT CodeQL mappings, PMD, and the CodeQL graph-export query pack (`codeql-graph-export/`); mounted read-only in Dagster. |
 | `pipeline/` | Review-worker guidance: governing rules, personas, stacks, roles, tasks, the guidance registry, and registered runtime skills (`pipeline/skills/`). |

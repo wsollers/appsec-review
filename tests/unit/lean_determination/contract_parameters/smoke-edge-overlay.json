@@ -1,0 +1,36 @@
+{
+  "sources": [
+    "src/overlay.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::fold_caption": "agg_result:Ptr text:Ptr",
+    "(anonymous namespace)::next_word": "cursor:Ptr word:Ptr",
+    "(anonymous namespace)::glyph_advance": "c:8 weight:32",
+    "(anonymous namespace)::word_advance": "word:Ptr weight:32",
+    "(anonymous namespace)::widest_word": "text:Ptr weight:32",
+    "(anonymous namespace)::measure_rows": "text:Ptr cols:32",
+    "(anonymous namespace)::canvas_put": "canvas:Ptr c:8",
+    "(anonymous namespace)::put_run": "canvas:Ptr text:Ptr len:32",
+    "(anonymous namespace)::next_row": "canvas:Ptr",
+    "(anonymous namespace)::draw_word": "canvas:Ptr word:Ptr",
+    "(anonymous namespace)::append_rows": "canvas:Ptr out:Ptr",
+    "(anonymous namespace)::LayerStack::pop": "this_:Ptr",
+    "(anonymous namespace)::LayerStack::depth": "this_:Ptr",
+    "(anonymous namespace)::LayerStack::coverage": "this_:Ptr",
+    "(anonymous namespace)::LayerStack::visible_count": "this_:Ptr",
+    "(anonymous namespace)::LayerStack::select_active": "this_:Ptr",
+    "(anonymous namespace)::LayerStack::LayerStack": "this_:Ptr",
+    "(anonymous namespace)::LayerStack::push": "this_:Ptr opacity:64",
+    "(anonymous namespace)::LayerStack::fade": "this_:Ptr percent:64",
+    "(anonymous namespace)::LayerStack::hide": "this_:Ptr index:64",
+    "(anonymous namespace)::LayerStack::show": "this_:Ptr index:64",
+    "render_caption": "spec:Ptr out:Ptr",
+    "run_layer_script": "script:Ptr out:Ptr"
+  },
+  "outside": {
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "strcspn": "i64 (ptr, ptr)",
+    "memchr": "ptr (ptr, i32, i64)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)"
+  }
+}

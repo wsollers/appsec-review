@@ -1,0 +1,18 @@
+{
+  "sources": [
+    "src/script.cpp",
+    "src/script.h"
+  ],
+  "parameters": {
+    "next_script_op": "cursor:Ptr op:Ptr",
+    "read_bounded_int": "cursor:Ptr low:32 high:32 out:Ptr",
+    "skip_char": "cursor:Ptr expected:8",
+    "ScriptOp::ScriptOp": "this_:Ptr"
+  },
+  "outside": {
+    "strcspn": "i64 (ptr, ptr)",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "memchr": "ptr (ptr, i32, i64)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)"
+  }
+}
