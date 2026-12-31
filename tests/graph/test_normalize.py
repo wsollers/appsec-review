@@ -362,6 +362,25 @@ def test_network_output_sink_is_classified_and_an_unknown_remote_sink_stays_inel
     assert {item.payload["result"]["cwe_family"] for item in memcpy} == {"CWE-805"}
 
 
+def test_an_allocation_of_unknown_size_is_counted_and_names_no_argument(synthetic) -> None:
+    exports = _exports()
+    [row] = [item for item in _rows(exports["sink_sites"]) if item["api"] == "send"]
+    unknown = {**row, "api": "Pool_AllocSlot", "declared_in": "pool.h", "argument_index": -1,
+               "model": "HeuristicAllocationFunction.size_unknown", "operand_path": "", "operand_start_line": 0,
+               "operand_start_column": 0, "operand_end_line": 0, "operand_end_column": 0}
+    _set_rows(exports["sink_sites"], [*_rows(exports["sink_sites"]), unknown])
+    result = _normalize(exports)
+    [fact] = [item for item in _family(result, "sink_site") if item.name.startswith("Pool_AllocSlot")]
+    assert fact.payload["result"]["sink_class"] == "allocation_size" and fact.payload["result"]["argument_index"] == -1
+    assert fact.payload["result"]["operand"] == {"location": None, "exact": False}
+    assert [gap.split(":")[0] for gap in fact.payload["gaps"]] == ["allocation_size_unknown"]
+    assert fact.payload["admissibility"]["direct_eligible"] is False
+    coverage = result.coverage_for("sink_site")
+    assert coverage.status is c.Coverage.PARTIAL and coverage.counts["allocation_size_unknown"] == 1
+    assert [gap for gap in coverage.gaps if gap.startswith("allocation_size_unknown: 1 calls ")]
+    assert "allocation_size_unknown" not in synthetic.coverage_for("sink_site").counts
+
+
 def test_several_sink_rows_for_one_key_keep_the_best_ranked_rule() -> None:
     exports = _exports()
     # ``sendfile`` stands in for a remote-flow sink without an API rule (``send`` has one since T-5017).

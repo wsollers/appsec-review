@@ -40,7 +40,8 @@ everything that the converter asks for into one packed file of less than a hundr
 from the recording as from the index. What the index can't be used for (see [below](#which-index-is-refused)) is refused there already.
 
 Converting the recording of a DLL of 212 MB took two and a half minutes and 2.1 GB of memory. The DLL has 2 million calls, and the
-store 1.2 million functions.
+store 1.2 million functions. Loading that store again with the evidence took half an hour and 2.3 GB on a
+busy host. The new store is 6% larger, and a query of 1,000 places took 11% longer (225 instead of 203 seconds).
 
 ## Matching functions
 
