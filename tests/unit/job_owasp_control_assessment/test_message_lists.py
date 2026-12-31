@@ -85,7 +85,7 @@ def test_messages_of_one_subject_are_partners() -> None:
 
 LIST = "MSG_TO_SERVER(BuyMsg)\nMSG_TO_SERVER(SellMsg)\nMSG_TO_SERVER(MoveMsg)\nMSG_TO_SERVER(bets, ConfirmMsg)\n"
 KNOWN = methods("BuyMsg", "SellMsg", "MoveMsg")
-BASE = "namespace bets { class BetMsg : public Msg {\npublic:\n  void Execute(const Link& link) const;\n}; }\n"
+BASE = "class BetMsg : public Msg {\npublic:\n  void Execute(const Link& link) const;\n};\n"
 
 
 @pytest.mark.parametrize("declared, files, handler, why", [
@@ -106,7 +106,8 @@ BASE = "namespace bets { class BetMsg : public Msg {\npublic:\n  void Execute(co
     ("class ConfirmMsg {\n};\n", "", None, None),
 ], ids=["base", "through-a-template", "two-classes", "two-handlers", "declares-its-own", "macro", "cycle", "unknown-base", "none"])
 def test_a_message_without_a_handler_has_the_one_of_its_base_class_if_only_one_fits(declared, files, handler, why) -> None:
-    lists, handlers = read({"list.inl": LIST, "known.cpp": KNOWN, "bets.cpp": declared, "base.cpp": files})
+    lists, handlers = read({"list.inl": LIST, "known.cpp": KNOWN, "bets.cpp": "namespace bets { " + declared + "}\n",
+                             "base.cpp": "namespace bets { " + files + "}\n"})
     inherited = [item for item in handlers if "ConfirmMsg" in item.messages]
     assert [item.definition.name for item in inherited] == ([handler] if handler else [])
     assert [item[0] for item in lists.undefined] == ([] if handler else ["ConfirmMsg"])
@@ -114,6 +115,72 @@ def test_a_message_without_a_handler_has_the_one_of_its_base_class_if_only_one_f
 
 
 BUY = "void Bank::handle_buy(int id) {\n  Apply(id);\n}\n"
+
+
+def in_space(space: str, text: str) -> str:
+    return f"namespace {space} {{\n{text}}}\n"
+
+
+ASK = "class ConfirmMsg : public BetMsg {\n};\n"
+BETS = BASE + methods("BetMsg")
+OPEN = "it has no handler of its own in the reviewed source; it may be inherited from "
+
+
+@pytest.mark.parametrize("files, base", [
+    ({"a.cpp": in_space("bets", ASK), "b.cpp": in_space("bets", BETS), "c.cpp": in_space("club", BASE)}, "b.cpp"),
+    ({"a.cpp": in_space("club", ASK), "b.cpp": in_space("bets", BETS), "c.cpp": in_space("club", BETS)}, "c.cpp"),
+    ({"a.cpp": in_space("bets::live", ASK), "b.cpp": in_space("bets", BETS), "c.cpp": BETS}, "b.cpp"),
+    ({"a.cpp": in_space("bets", in_space("live", ASK)), "b.cpp": in_space("bets", BETS),
+      "c.cpp": in_space("bets::live", BETS)}, "c.cpp"),
+    ({"a.cpp": ASK, "b.cpp": BETS, "c.cpp": in_space("bets", BETS)}, "b.cpp"),
+    ({"a.cpp": in_space("bets", ASK.replace("BetMsg", "::BetMsg")), "b.cpp": BETS, "c.cpp": in_space("bets", BETS)}, "b.cpp"),
+    ({"a.cpp": ASK.replace("BetMsg", "bets::BetMsg"), "b.cpp": in_space("bets", BASE) + methods("BetMsg", scope="bets::"),
+      "c.cpp": BETS}, "b.cpp"),
+    ({"a.cpp": "using namespace bets;\n" + ASK, "b.cpp": in_space("bets", BETS), "c.cpp": in_space("club", BETS)}, "b.cpp"),
+    ({"a.cpp": "using bets::BetMsg;\n" + ASK, "b.cpp": in_space("bets", BETS), "c.cpp": in_space("club", BETS)}, "b.cpp"),
+    ({"a.cpp": "namespace b = bets;\nusing Base = b::BetMsg;\n" + ASK.replace("BetMsg", "Base"),
+      "b.cpp": in_space("bets", BETS), "c.cpp": in_space("club", BETS)}, "b.cpp"),
+    ({"a.cpp": ASK, "all.h": "using namespace bets;\n", "b.cpp": in_space("bets", BETS)}, "b.cpp"),
+    ({"a.cpp": in_space("", BETS) + ASK, "c.cpp": in_space("", BETS)}, "a.cpp"),
+    ({"a.cpp": in_space("bets", "NET_IMPLEMENT_NAMESPACED(bets, ConfirmMsg);\nLIVE_NAMESPACE::Kind kind;\n" + ASK),
+      "b.cpp": in_space("bets", BETS)}, "b.cpp"),
+], ids=["own-namespace", "other-namespace", "outwards", "innermost", "global", "from-global", "qualified", "using-namespace",
+        "using-name", "aliases", "using-in-a-header", "unnamed", "macros-of-names"])
+def test_a_base_class_is_the_one_that_its_name_means_where_it_is_written(files, base) -> None:
+    lists, handlers = read({"list.inl": LIST.replace("bets, ", ""), "known.cpp": KNOWN, **files})
+    paths = ["list.inl", "known.cpp", *files]
+    assert [paths[item.definition.file] for item in handlers if "ConfirmMsg" in item.messages] == [base]
+    assert lists.undefined == [] and lists.instead == {}
+
+
+SHOP = {"b.cpp": in_space("bets", BETS), "c.cpp": in_space("club", BASE)}
+
+
+@pytest.mark.parametrize("files", [
+    {"a.cpp": in_space("shop", ASK), **SHOP},
+    {"a.cpp": in_space("shop", ASK), "b.cpp": in_space("bets", BETS)},
+    {"a.cpp": in_space("club", ASK), **SHOP},
+    {"a.cpp": "using namespace bets;\nusing namespace club;\n" + ASK, **SHOP},
+    {"a.cpp": in_space("shop", ASK), "all.h": "using namespace bets;\n", **SHOP},
+    {"a.cpp": in_space("shop", ASK), "all.cpp": "using namespace bets;\n", "b.cpp": in_space("bets", BETS)},
+    {"a.cpp": in_space("shop", ASK), "all.h": in_space("shop", "using namespace live;\nnamespace live {\n" + BASE + "}\n"),
+     "b.cpp": BETS},
+    {"a.cpp": "using BetMsg = Pick<int>;\n" + ASK, **SHOP},
+    {"a.cpp": in_space("shop", "class BetMsg;\n" + ASK), "b.cpp": BETS},
+    {"a.cpp": "template <class BetMsg> " + ASK, "b.cpp": BETS},
+    {"a.cpp": "template <class BetMsg> struct Outer {\n" + ASK + "};\n", "b.cpp": BETS},
+    {"a.cpp": "struct Outer : Parent {\n" + ASK + "};\n", "p.h": "struct Parent {\n" + BASE + "};\n", "b.cpp": BETS},
+    {"a.cpp": "SHOP_NAMESPACE_BEGIN\n" + ASK + "SHOP_NAMESPACE_END\n", "b.cpp": BETS},
+    {"a.cpp": in_space("bets", ASK), "b.cpp": "#if A\nnamespace bets {\n#else\nnamespace club {\n#endif\n" + BETS + "}\n"},
+    {"a.cpp": ASK, "b.cpp": BASE + in_space("bets", BETS)},
+    {"a.cpp": in_space("bets", ASK) + in_space("club", ASK), "b.cpp": in_space("bets", BETS)},
+], ids=["two-others", "one-other", "no-body-here", "two-usings", "using-in-a-header", "using-in-another-source",
+        "namespace-of-a-header", "alias", "forward", "parameter", "outer-parameter", "from-the-base-of-the-outer", "macro",
+        "two-readings", "function-of-the-other", "two-messages"])
+def test_a_base_class_that_may_be_another_one_gives_no_handler(files) -> None:
+    lists, handlers = read({"list.inl": LIST.replace("bets, ", ""), "known.cpp": KNOWN, **files})
+    assert not [item for item in handlers if "ConfirmMsg" in item.messages]
+    assert [item[0] for item in lists.undefined] == ["ConfirmMsg"] and OPEN in lists.instead["ConfirmMsg"]
 
 
 @pytest.mark.parametrize("text, message", [
@@ -178,6 +245,9 @@ def test_a_class_that_names_its_message_again_is_no_second_unclear_list() -> Non
     "a" * 200_000, "{" * 60_000, "[" * 60_000, "f(" * 60_000, "a::" * 60_000, "{OP_A, " * 30_000, "case OP_A: " * 30_000,
     "[](int a) " * 20_000, "class A : B<" * 20_000, "&A::b, " * 30_000, "MSG_TO_SERVER(A)\n" * 20_000, "x[" + "a" * 200_000,
     "register" * 20_000, "case " + "a::" * 60_000, " " * 200_000, "&" + " " * 200_000, "subscribe(" * 20_000, "[]" * 60_000,
+    "namespace " * 20_000, "namespace a {" * 20_000, "using a::b;" * 20_000, "using namespace " * 20_000, "typedef a " * 20_000,
+    "class A {" * 20_000, "{class A {" * 20_000, "extern " * 30_000, "#\\\n" * 60_000, "A_" * 60_000,
+    "namespace a { class A : B {}; }" * 6_000,
 ], ids=lambda text: f"{text[:12].strip()}-{len(text)}")
 def test_odd_source_never_stalls_the_reading(text) -> None:
     began = time.process_time()

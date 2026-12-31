@@ -340,6 +340,10 @@ the job takes them from the program's own declaration instead of from names in t
 
 A message class without a handler of its own runs the one of its base class. The base function gets the questions when
 every class on the way is declared once, exactly one handler is found, and nothing suggests that the class has its own.
+The name of a base class is looked up as C++ does it: from the namespace of the class outwards, then through `using`
+and aliases of the same file. A `using` in another header counts only if the program has no second class of that name.
+If two classes could be meant, or the name is a template parameter, an alias of something else than a plain class, or is
+written in a file whose namespaces can't be told, the message stays "not checked".
 
 Every declared handler gets the questions that fit what its code does (`handler_code.py`, `handler_procedures.py`), as
 the question set `messages`:

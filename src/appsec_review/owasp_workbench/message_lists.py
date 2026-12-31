@@ -6,7 +6,8 @@ program that receives messages also names them somewhere, and that place is reco
 * a list: several lines ``MACRO(Name)`` whose macro says that the entries are messages or which side they go to, where
   ``Name`` is a class with a handling method somewhere in the program. The last argument names the class, the ones
   before it may name its scope. In each list the method that most of its classes have is the handler. A
-  class without that method has the one of its declared base class, if the declarations leave only one;
+  class without that method has the one of its declared base class. A base class is looked up as the language does it,
+  from the namespace of the class outwards; if that or the declarations don't leave exactly one, there is no handler;
 * a registration: a function handed to a call that registers handlers, or stored in a table under the name of a message;
 * a ``switch`` whose cases name messages and call a handling function;
 * a function that takes the server context of a remote procedure call.
@@ -18,8 +19,9 @@ messages but does not say for certain what handles them is returned by name in `
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 import re
@@ -42,6 +44,9 @@ _SERVICE_SIDE, _CLIENT_SIDE = frozenset({"server", "host", "service"}), frozense
 _LEAST_ENTRIES = 3
 _LOOK_BACK = 400
 _MOST_BASES = 32  # How many base classes are followed for one message.
+_MOST_SCOPES = 64
+_MOST_ALIASES = 8
+_BLOCK = "{"  # Begins the scope of a block that is neither a namespace nor a class; nothing outside can name what is in it.
 
 _LIST_LINE = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*\([ \t]*([A-Za-z_][\w:]*(?:[ \t]*,[ \t]*[\w:]+)*)[ \t]*\)[ \t]*[;,\\]*"
                         r"[ \t]*(?://[^\n]*|/\*[^\n]*)?\r?$", re.MULTILINE)
@@ -64,7 +69,19 @@ _BRACE_OR_CALL = re.compile(r"[{}]|\b([A-Za-z_]\w*)\s*\(")
 _WRITTEN_BY_MACRO = re.compile(r"\b([A-Z][A-Z0-9_]*)\s*\((?:\s*\w+\s*,)?\s*([A-Za-z_]\w*)\s*[,)]")
 _ARGUMENTS = re.compile(r"<[^<>]*>")
 _ACCESS = re.compile(r"\b(?:public|protected|private|virtual|typename)\b")
-_BASE = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
+_BASE = re.compile(r"(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
+_SCOPES = re.compile(
+    r"^[ \t]*#(?:[^\\\n]|\\[\s\S])*|\bextern\s*(?:\"[^\"\n]{0,9}\"\s*)?(?P<linkage>\{)"
+    r"|\b(?P<inline>inline\s+)?namespace\b(?P<namespace>[^;{}]{0,300})(?P<opens>[;{])"
+    r"|\busing\b(?P<using>[^;{}]{1,400});|\btypedef\b(?P<typedef>[^;{}]{1,400});"
+    r"|\b(?P<friend>friend\s+)?(?:class|struct)\s+(?:[A-Za-z_]\w*\s+)?(?P<forward>[A-Za-z_]\w*)\s*;|[{}]", re.MULTILINE)
+# A macro that may open a namespace; one before ``::`` is only a name.
+_SCOPE_MACRO = re.compile(r"\b[A-Z](?=[A-Z0-9_]*(?:NAMESPACE(?!D)|NS_BEGIN|BEGIN_NS|NS_OPEN|OPEN_NS))[A-Z0-9_]*\b(?!\s*::)")
+_NO_HEADER = (".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm")
+_LAST_NAME = re.compile(r"([A-Za-z_]\w*)\s*$")
+_PARAMETER = re.compile(r"\b(?:class|typename|[A-Za-z_]\w*)\s*(?:\.\.\.\s*|\s)([A-Za-z_]\w*)\s*(?=[,>=])")
+_SPECIAL = re.compile(r"[^:<]*(?:::[^:<]*)*\w\s*<")  # ``class Name<int>``: one of several classes of that name.
+_FUNCTION_HEAD = re.compile(r"\)\s*(?:const|noexcept|override|final)?\s*$")
 _CALLED = re.compile(r"\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>\s*)?\(")
 _USED_VALUE = re.compile(r"(?:\bcase\s+|[!=]=\s*)((?:[A-Za-z_]\w*\s*::\s*)+[A-Za-z_]\w*)\b(?!\s*\()")
 
@@ -85,6 +102,11 @@ class Handler:
     messages: list[str] = field(default_factory=list)
     declared: list[tuple[str, int]] = field(default_factory=list)  # Where the program names it: path and line.
     of_list: bool = False
+
+
+# The name of a class with the namespaces and classes around it, outermost first.
+_Path = tuple[str, ...]
+_Head = tuple[_Path, tuple[str, ...], frozenset[str]]  # A class, its base classes and its template parameters.
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,8 +167,20 @@ class MessageLists:
         self._handed: list[_Handed] = []
         self._definitions: dict[str, list[Definition]] = {}
         self._users: dict[str, set[int]] = {}
-        self._bases: dict[str, set[tuple[str, ...]]] = {}  # Class -> the base classes that each declaration of it names.
-        self._own: dict[str, set[str]] = {}  # Class -> the handling methods that its body names.
+        # Class -> the base classes that each declaration of it names, and its file.
+        self._classes: dict[_Path, set[tuple[tuple[str, ...], int]]] = {}
+        self._named: dict[str, list[_Path]] = {}  # Last name -> the classes.
+        self._says: dict[str, set[str]] = {}  # Last name -> all base classes that a declaration names, only to tell them.
+        self._unplaced: set[str] = set()  # Names declared in a file whose namespaces can't be told.
+        self._places: set[_Path] = set()  # Namespaces and classes.
+        self._forward: set[_Path] = set()  # Classes that are declared somewhere without a body.
+        self._aliases: dict[_Path, set[tuple[str, int]]] = {}  # Other name -> what it stands for, and the file.
+        self._usings: dict[int, set[tuple[_Path, str]]] = {}  # File -> ``using namespace``: where, and which.
+        self._headers: set[int] = set()  # Files that others may include.
+        self._regions: dict[int, list[tuple[int, _Path]] | None] = {}  # File -> from which line on which scope holds.
+        self._brought: dict[tuple[_Path, int, str], set[tuple[_Path, _Path]]] = {}  # What ``using namespace`` adds to a scope.
+        self._owners: dict[Definition, _Path | None] = {}
+        self._own: dict[_Path, set[str]] = {}  # Class -> the handling methods that its body names.
         self._by_macro: dict[str, tuple[str, int, str]] = {}  # Class -> where which macro seems to write its handler.
         self._unread: list[tuple[str, str, int, str]] = []
         self.to_client = 0
@@ -198,22 +232,28 @@ class MessageLists:
         for match in _USED_VALUE.finditer(text):
             self._users.setdefault(value_key(match.group(1)), set()).add(number)
 
-        self._read_classes(text, lines, path)
+        self._read_classes(number, text, lines, path)
 
-    def _read_classes(self, text: str, lines: _LineNumbers, path: str) -> None:
+    def _read_classes(self, number: int, text: str, lines: _LineNumbers, path: str) -> None:
         blanked = _blanked(text)
-        derived: dict[int, str] = {}
+        heads: dict[int, _Head] = {}
         for match in _CLASS.finditer(blanked):
             if match.group(1) or (declared := _bases(match.group(2))) is None:
                 continue
-            self._bases.setdefault(declared[0], set()).add(declared[1])
-            if declared[1]:
-                derived[match.end() - 1] = declared[0]
-        if derived:
-            within: list[str | None] = []
+            begin = max(0, match.start() - _LOOK_BACK)
+            begin = max(begin, *(blanked.rfind(mark, begin, match.start()) + 1 for mark in ";{}"))
+            before = blanked[begin:match.end()]
+            heads[match.end() - 1] = *declared, frozenset(_PARAMETER.findall(before) if "template" in before else ())
+            self._says.setdefault(declared[0][-1], set()).update(item.removeprefix("::") for item in declared[1])
+        placed = self._read_scopes(number, path, blanked, heads, lines)
+        if placed is None:
+            self._regions[number] = None
+            self._unplaced.update(name[-1] for name, _, _ in heads.values())
+        elif placed:
+            within: list[_Path | None] = []
             for match in _BRACE_OR_CALL.finditer(blanked):
                 if match.group() == "{":
-                    within.append(derived.get(match.start(), within[-1] if within else None))
+                    within.append(placed.get(match.start(), within[-1] if within else None))
                 elif match.group() == "}":
                     del within[-1:]
                 elif within and within[-1] and (said := words(match.group(1))) and said[0] in _HANDLES:
@@ -221,6 +261,92 @@ class MessageLists:
         for match in _WRITTEN_BY_MACRO.finditer(blanked):
             if _HANDLES.intersection(_parts(match.group(1))):
                 self._by_macro.setdefault(match.group(2), (path, lines.at(match.start()), match.group(1)))
+
+    def _read_scopes(self, number: int, path: str, blanked: str, heads: Mapping[int, _Head],
+                     lines: _LineNumbers) -> dict[int, _Path] | None:
+        """Where the classes of one file are declared, by the offset of their brace; None if its scopes can't be told."""
+        around: list[_Path] = [()]
+        placed: dict[int, _Path] = {}
+        bases: dict[int, tuple[str, ...]] = {}
+        parameters: dict[_Path, frozenset[str]] = {}
+        regions: list[tuple[int, _Path]] = [(0, ())]
+        aliases: list[tuple[_Path, str]] = []
+        usings: set[tuple[_Path, str]] = set()
+        forward: set[_Path] = set()
+        spaces: set[_Path] = set()
+        clear = _SCOPE_MACRO.search(blanked) is None
+        for match in _SCOPES.finditer(blanked):
+            scope, inner = around[-1], None
+            in_block = scope[-1:] and scope[-1].startswith(_BLOCK)
+            if match.group() == "}":
+                around.pop()
+                if not around:
+                    clear = False
+                    break
+                if not in_block and around[-1] != scope:
+                    regions.append((lines.at(match.start()), around[-1]))
+            elif match.group("linkage"):
+                around.append(scope)
+            elif match.group() == "{":
+                if (head := heads.get(match.start())) is not None:
+                    inner = placed[match.start()] = scope + head[0]
+                    unknown = parameters[inner] = head[2].union(*(parameters.get(inner[:size], ()) for size in range(len(inner))))
+                    bases[match.start()] = tuple("..." if item.split("::")[0] in unknown else item for item in head[1])
+                else:
+                    around.append(scope if in_block else (*scope, f"{_BLOCK}{number}:{match.start()}"))
+            elif (name := match.group("namespace")) is not None:
+                name = _plain(name.partition("=")[0])
+                if match.group("opens") == ";":
+                    if "=" in match.group("namespace"):
+                        aliases.append(((*scope, name), _plain(match.group("namespace").partition("=")[2])))
+                    continue
+                if match.group("inline"):  # Its names count as names of the namespace around it.
+                    inner = scope
+                elif name:
+                    inner = (*scope, *name.removeprefix("...").split("::"))
+                    clear = clear and name != "..."
+                else:
+                    inner = (*scope, f"(file {number})")
+                    usings.add((scope, "::" + "::".join(inner)))
+                spaces.update(inner[:size] for size in range(len(scope) + 1, len(inner) + 1))
+            elif in_block:
+                continue
+            elif match.group("forward"):
+                if not match.group("friend"):
+                    forward.add((*scope, match.group("forward")))
+            elif match.group("typedef"):
+                if name := _LAST_NAME.search(match.group("typedef")):
+                    aliases.append(((*scope, name.group(1)), _plain(match.group("typedef")[:name.start()])))
+            elif (said := match.group("using")) is not None:
+                name, equals, target = said.partition("=")
+                if equals:
+                    aliases.append(((*scope, _plain(name)), _plain(target)))
+                elif said.split()[:1] == ["namespace"]:
+                    usings.add((scope, _plain(said.split("namespace", 1)[1])))
+                else:
+                    aliases.extend(((*scope, item.rsplit("::", 1)[-1]), item) for item in map(_plain, said.split(",")))
+            if inner is not None:
+                around.append(inner)
+                regions.append((lines.at(match.end() - 1), inner))
+                if len(inner) > _MOST_SCOPES:
+                    clear = False
+                    break
+        if not clear or len(around) != 1:
+            self._unplaced.update(name[-1] for name, _ in aliases)
+            return None
+        self._regions[number], self._usings[number] = regions, usings
+        if not path.lower().endswith(_NO_HEADER):
+            self._headers.add(number)
+        self._forward |= forward
+        self._places |= spaces
+        for name, target in aliases:
+            self._aliases.setdefault(name, set()).add((target, number))
+        for offset, name in placed.items():
+            if name not in self._classes:
+                self._named.setdefault(name[-1], []).append(name)
+            self._classes.setdefault(name, set()).add((bases[offset], number))
+            self._places.add(name)
+        return placed
 
     def _read_tables(self, number: int, path: str, text: str, lines: _LineNumbers) -> None:
         """Functions stored under the name of a message, handlers without a name, and remote procedure calls."""
@@ -289,6 +415,7 @@ class MessageLists:
             by_list.setdefault(entry.path, []).append(entry)
         undefined: dict[str, _Entry] = {}
         self.instead = {}
+        self._brought, self._owners = {}, {}
         to_client = set()
         rest: list[_Entry] = []
         answered: dict[str, set[str]] = {}  # Message -> the scopes in which a list says what handles it, or that nothing does.
@@ -372,31 +499,130 @@ class MessageLists:
     def _inherited(self, entry: _Entry, counts: Counter[str],
                    of_class: Mapping[str, Mapping[str, Sequence[Definition]]]) -> Sequence[Definition]:
         """The handler that a message has from its base classes, if the declarations leave only one."""
-        usual = min(counts, key=lambda name: (-counts[name], name), default="")
-        found: dict[str, Sequence[Definition]] = {}
         path, line, macro = self._by_macro.get(entry.name, ("", 0, entry.macro))
         if macro != entry.macro:
             self.instead[entry.name] = f"the macro {macro} seems to write its handler at {path}:{line}"
             return ()
-        certain, seen, waiting = True, {entry.name}, [(entry.name, entry.scope)]
+        if said := self._says.get(entry.name):
+            self.instead[entry.name] = "it has no handler of its own in the reviewed source; it may be inherited from " + (
+                ", ".join(sorted(said - {"..."})) or "a base class")
+        usual = min(counts, key=lambda name: (-counts[name], name), default="")
+        classes = self._named.get(entry.name, [])
+        if scope := entry.scope.rpartition("::")[2]:
+            fitting = [item for item in classes if scope in item[:-1]]
+            if fitting or any(scope == item[-1] for item in self._places):
+                classes = fitting
+        if len(classes) != 1 or entry.name in self._unplaced:
+            return ()
+        found: dict[_Path, Sequence[Definition]] = {}
+        seen, waiting = set(classes), list(classes)
         while waiting:
-            name, scope = waiting.pop()
-            if own := of_class.get(name, {}).get(usual):
-                found[name] = _of_scope(own, scope)
+            name = waiting.pop()
+            own = of_class.get(name[-1], {}).get(usual, ())
+            owners = [self._owner(item) for item in own]
+            if not all(owners) or len(seen) > _MOST_BASES:
+                return ()  # It isn't clear whose function one of them is.
+            if name in owners:
+                found[name] = [item for item, owner in zip(own, owners) if owner == name]
                 continue
-            declared = self._bases.get(name, set())
-            if name == entry.name and any(declared):
-                self.instead[name] = "it has no handler of its own in the reviewed source; it may be inherited from " + (
-                    ", ".join(sorted({base for bases in declared for base in bases} - {"..."})) or "a base class")
-            # A class that isn't declared here, or not always with the same bases, may hold the handler itself.
-            certain = certain and len(declared) == 1 and usual not in self._own.get(name, ()) and len(seen) <= _MOST_BASES
-            for base in next(iter(declared), ()) if certain else ():
-                *scopes, last = base.split("::")
-                if last not in seen and scopes[:1] != ["std"]:
-                    seen.add(last)
-                    waiting.append((last, "::".join(scopes) or scope))
-        definitions = next(iter(found.values()), ())
-        return definitions if certain and len(found) == 1 and len({item.name for item in definitions}) == 1 else ()
+            declared = self._classes[name]
+            # A class that isn't always declared with the same bases, or whose handler isn't here, leaves it open.
+            if len({bases for bases, _ in declared}) != 1 or usual in self._own.get(name, ()):
+                return ()
+            for base in next(iter(declared))[0]:
+                if base.removeprefix("::").startswith("std::"):
+                    continue
+                meant = {self._meant(base, name[:-1], file) for _, file in declared}
+                if meant == {None}:
+                    # Its declaration isn't in the reviewed source, but its functions may be.
+                    meant, functions = self._undeclared(base, name[:-1], of_class, usual)
+                    found.update(functions)
+                if len(meant) != 1 or not (following := meant.pop()):
+                    return ()
+                if following not in seen:
+                    seen.add(following)
+                    if following not in found:
+                        waiting.append(following)
+        return next(iter(found.values())) if len(found) == 1 else ()
+
+    def _undeclared(self, base: str, scope: _Path, of_class: Mapping[str, Mapping[str, Sequence[Definition]]],
+                    method: str) -> tuple[set[_Path], dict[_Path, Sequence[Definition]]]:
+        parts = tuple(base.removeprefix("::").split("::"))
+        functions = of_class.get(parts[-1], {}).get(method, ())
+        names = {(*scope, *item.name.split("::")[:-1]) for item in functions for scope in self._scopes_at(item)}
+        visible = {(*scope[:size], *parts) for size in range(len(scope) + 1)} if not base.startswith("::") else {parts}
+        if len(names) != 1 or not names <= visible or parts[-1] in self._named or not all(map(self._scopes_at, functions)):
+            return set(), {}
+        return names, {name: functions for name in names}
+
+    def _scopes_at(self, item: Definition) -> set[_Path]:
+        """The namespaces and classes around a definition: several if its line has several, none if they can't be told."""
+        if (regions := self._regions.get(item.file)) is None:
+            return set()
+        begin = bisect_left(regions, item.first, key=lambda region: region[0])
+        end = bisect_right(regions, item.first, key=lambda region: region[0])
+        return {scope for _, scope in regions[max(0, begin - 1):end]} if end - begin <= _MOST_SCOPES else set()
+
+    def _owner(self, item: Definition) -> _Path | None:
+        if item not in self._owners:
+            written = "::".join(item.name.split("::")[:-1])
+            meant = {self._meant(written, scope, item.file) for scope in self._scopes_at(item)}
+            self._owners[item] = meant.pop() if len(meant) == 1 else ()
+        return self._owners[item]
+
+    def _meant(self, written: str, scope: _Path, file: int) -> _Path | None:
+        """The class that a name in ``scope`` stands for; None if it isn't declared here, () if that can't be told."""
+        last = written.rsplit("::", 1)[-1]
+        if written == "..." or last in self._unplaced:
+            return ()
+        near = self._look_up(written, scope, file, "file")
+        if near is not None:
+            # What another file adds to a namespace further in would come first.
+            return near if near == self._look_up(written, scope, file, "namespaces") else ()
+        # Another file may bring the name in. Which files are included isn't known here, so there must be no other class.
+        far = self._look_up(written, scope, file, "all")
+        return () if far and len(self._named[far[-1]]) > 1 else far
+
+    def _look_up(self, written: str, scope: _Path, file: int, reach: str, followed: int = 0) -> _Path | None:
+        if written.startswith("::"):
+            written, scope = written[2:], ()
+        parts = tuple(written.split("::"))
+        others = () if reach == "file" else self._headers
+        if (usings := self._brought.get((scope, file, reach))) is None:
+            usings = self._brought[scope, file, reach] = {
+                (place, meant) for number in {file, *others} for place, target in self._usings.get(number, ())
+                if place == scope[:len(place)] and (number == file or not target.endswith(")") and (place or reach == "all"))
+                and (meant := self._namespace(target, place)) is not None}
+        for size in range(len(scope), -1, -1):
+            outer = scope[:size]
+            if parts == outer[-1:] and outer in self._classes:
+                return outer
+            full = outer + parts
+            found = {full} if full in self._classes else set()
+            targets = {target for target, number in self._aliases.get((*outer, parts[0]), ())
+                       if number == file or number in others} - {parts[0]}
+            if len(targets) > 1 or targets and (followed >= _MOST_ALIASES or "..." in targets):
+                return ()
+            for target in targets:
+                if not (meant := self._look_up("::".join((target, *parts[1:])), outer, file, reach, followed + 1)):
+                    return ()
+                found.add(meant)
+            found.update((*meant, *parts) for place, meant in usings
+                         if (*meant, *parts) in self._classes and outer == _common(place, meant))
+            if len(found) == 1:
+                return found.pop()
+            if found or full in self._forward or len(parts) > 1 and (*outer, parts[0]) in self._places:
+                return ()
+            if any(bases for bases, _ in self._classes.get(outer, ())) and any(
+                    item[:-1] in self._classes for item in self._named.get(parts[0], ())):
+                return ()  # The class around may have the name from its own base class.
+        return None
+
+    def _namespace(self, written: str, scope: _Path) -> _Path | None:
+        if written.startswith("::"):
+            written, scope = written[2:], ()
+        parts = tuple(written.split("::"))
+        return next((full for size in range(len(scope), -1, -1) if (full := scope[:size] + parts) in self._places), None)
 
     def _handling_methods(self) -> dict[str, dict[str, list[Definition]]]:
         """Class -> method -> definitions, for the methods whose name says that they handle something."""
@@ -420,19 +646,32 @@ def _commented(text: str, offset: int) -> bool:
     return "//" in text[text.rfind("\n", 0, offset) + 1:offset]
 
 
-def _bases(head: str) -> tuple[str, tuple[str, ...]] | None:
+def _plain(name: str) -> str:
+    """A written type or namespace as a name; ``...`` if it is more than one, and empty if there is none."""
+    name = re.sub(r"\s*::\s*", "::", re.sub(r"\b(?:typename|class|struct)\b", " ", name)).strip()
+    return name if not name or _BASE.fullmatch(name) else "..."
+
+
+def _common(one: _Path, other: _Path) -> _Path:
+    size = next((at for at, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
+    return one[:size]
+
+
+def _bases(head: str) -> tuple[_Path, tuple[str, ...]] | None:
     """The class that ``head`` declares, and its base classes; ``...`` stands for what can't be read."""
     head = re.split(r"\b(?:class|struct)\b", head)[-1]  # The ones before are template parameters.
     if head.count("<") != head.count(">"):
         return None
+    special = _SPECIAL.match(head) is not None
     while (shorter := _ARGUMENTS.sub(" ", head)) != head:
         head = shorter
     declared, colon, listed = re.sub(r"\s*::\s*", "::", head).replace("::", "\0").partition(":")
     names = [name for name in _BASE.findall(declared.replace("\0", "::")) if name != "final"]
-    if not names:
+    if not names or _FUNCTION_HEAD.search(declared):
         return None
-    bases = [_ACCESS.sub(" ", item.replace("\0", "::")).strip().removeprefix("::") for item in listed.split(",")] if colon else []
-    return names[-1].rsplit("::", 1)[-1], tuple(item if _BASE.fullmatch(item) else "..." for item in bases)
+    bases = [_ACCESS.sub(" ", item.replace("\0", "::")).strip() for item in listed.split(",")] if colon else []
+    return tuple(names[-1].removeprefix("::").split("::")), (
+        "...",) if special else tuple(item if _BASE.fullmatch(item) else "..." for item in bases)
 
 
 def _of_scope(definitions: Sequence[Definition], scope: str) -> Sequence[Definition]:
