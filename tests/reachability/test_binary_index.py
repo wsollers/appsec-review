@@ -13,6 +13,7 @@ from appsec_review.reachability import Program, query, query_pairs
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.binary_index import LAMBDAS, NO_CALLER, ONLY_HERE, SHARED, UNSURE, WEAK, _short_names, write_evidence
 from appsec_review.reachability.export import load_export
+from appsec_review.reachability.recorded_index import RecordedIndex, record
 from appsec_review.reachability.peelf_index import (
     ADDRESS, DIRECT, FOLLOWED, JUMP_IMPORT, JUMP_INTO, JUMP_NAMELESS, JUMP_OUTSIDE, JUMP_REGISTER, JUMP_START, JUMP_UNKNOWN, JUMP_UNREAD,
     NO_TARGET, SIGNATURE, SINGLE, STORED, UNKNOWN_KIND, VIRTUAL, VIRTUAL_LACKING, WRITER, Absent, Callers, Code, PeelfIndex, Result, Site, Symbol,
@@ -63,6 +64,14 @@ class Case:
         """The counts and rows. The loader has to accept the file too, and ``loaded`` is what it says."""
         output = self.folder / f"evidence{index.binary_sha256[0]}.jsonl"
         self.counts = write_evidence(index, self.store, output, export=self.export, windows_paths=True, **options)
+        if not list(index.closed_callers()) and not list(index.absent()):
+            # A recording of the index has to give the same evidence. The order of targets that share a place isn't fixed.
+            recording, again = self.folder / "recording", self.folder / "again.jsonl"
+            for path in (recording, again):
+                path.unlink(missing_ok=True)
+            record(index, recording)
+            write_evidence(RecordedIndex(recording), self.store, again, export=self.export, windows_paths=True, **options)
+            assert sorted(again.read_bytes().splitlines()) == sorted(output.read_bytes().splitlines())
         return self.read(output)
 
     def load(self, evidence, binaries):
