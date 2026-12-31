@@ -340,7 +340,7 @@ The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \
   \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
 \end{itemize}
 
-The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 49-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
+The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 50-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
 
 \begin{table}[htbp]
   \centering

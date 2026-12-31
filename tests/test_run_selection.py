@@ -70,6 +70,17 @@ def test_tags_select_the_runs_profile_and_overlay(checkout: Path) -> None:
     assert configs.for_tags({PROFILE_TAG: "prod", OVERLAY_TAG: _overlay(checkout)}) is prod
 
 
+def test_collection_admits_the_default_profile_and_the_linked_binary_index(checkout: Path) -> None:
+    """Fails when a new job that is on by default feeds the review index without being admitted for collection."""
+    recipe = checkout / "appsec-review.toml"
+    assert "job_program_reachability" in load_config(recipe, collection_only=True).collection_graph
+    original = recipe.read_text(encoding="utf-8")
+    switch = "[jobs.job_linked_binary_index.settings]\nenabled = "
+    assert original.count(switch + "false\n") == 1
+    recipe.write_text(original.replace(switch + "false", switch + "true"), encoding="utf-8")
+    assert "job_linked_binary_index" in load_config(recipe, collection_only=True).collection_graph
+
+
 @pytest.mark.parametrize("profile", ["dev", "copilot-prod-astra-6.2"])
 def test_collection_preserves_the_full_profiles_publication_prefix(checkout: Path, profile: str) -> None:
     from appsec_review.config.collection import COLLECTION_GRAPH, PUBLICATION_JOB, CollectionUnavailable

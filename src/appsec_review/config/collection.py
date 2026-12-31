@@ -23,6 +23,7 @@ SUPPORTED_PRODUCERS = frozenset({
     "job_sanitizer_build", "job_review_prioritization", "job_code_graph_index", "job_security_tagging",
     "job_owasp_control_assessment", "job_threat_model_generation", "job_threat_model_report",
     "job_cpg_analysis", "job_svf_alias_analysis", "job_library_reachability", "job_memory_introspection",
+    "job_program_reachability", "job_linked_binary_index",
 })
 
 

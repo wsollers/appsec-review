@@ -329,14 +329,15 @@ cancellation or a resumable prefix of a review.
 
 An incompatible prefix is refused, not trimmed. In particular, a profile that includes
 `job_cbmc_analysis` (scanner-seeded counterexample traces) or dynamically authorized OWASP
-assessment is not admitted for collection. Unknown upstream jobs, native execution, system
+assessment is not admitted for collection. Upstream jobs that `SUPPORTED_PRODUCERS` in
+`src/appsec_review/config/collection.py` does not list, native execution, system
 acquisition, external binary publications and development input overrides are also refused.
 The deployment and selected profile must agree on the publication prefix.
 
 With the shipped base recipe (`[jobs.job_cbmc_analysis.settings] enabled = false`), preview
 the collection directly with `scripts/review-start.sh --profile dev --collection-only --dry-run`:
-that configuration has 33 jobs through publication, versus 49 in the default review. When CBMC
-is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 50-job
+that configuration has 34 jobs through publication, versus 50 in the default review. When CBMC
+is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 51-job
 review includes `job_cbmc_analysis` and `--collection-only` refuses `job_cbmc_analysis`.
 `--collection-only` never silently disables CBMC; choose the intended CBMC setting explicitly.
 
