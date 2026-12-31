@@ -49,6 +49,7 @@ from appsec_review.runtime import execution_safety
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
+from appsec_review.runtime.selection import missing_producer_reason, producer_is_enabled
 from appsec_review.storage import canonical_json
 
 from . import add_evidence, build
@@ -292,7 +293,9 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
     declared = tuple(job.config.declared_entry_points.entries) if job.config.declared_entry_points else ()
     evidence = binary_evidence(job.metadata_root, identity)
     codeql, _raw = codeql_settings(job.run_root)
-    linked = linked_binaries(job.run_root, scope_id, evidence)
+    index = LINKED_BINARY_INDEX_SUMMARY.job
+    linked = linked_binaries(job.run_root, scope_id, evidence,
+                             missing=missing_producer_reason(job, index) if producer_is_enabled(job, index) else "")
 
     def made_with(linked: LinkedBinaries) -> dict[str, Any]:
         return producer(pack_sha256=pack.sha256, release=f"{codeql.version} {codeql.commit}",

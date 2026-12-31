@@ -403,8 +403,8 @@ def normalize_job_output(run_root: Path, job_id: str, masks: Masks, *,
                 })
         if not gaps and (attempt_root / "gaps.jsonl").is_file():
             for gap_obj in iter_instance_gaps(attempt_root):
-                unit_name = gap_obj.scope or "instance"
-                gaps[(unit_name, canonical(normalize_value(gap_obj.to_dict(), masks)))] += 1
+                unit_name = gap_obj.unit_id or gap_obj.scope_id or "instance"
+                gaps[(unit_name, canonical(normalize_value(gap_obj.as_dict(), masks)))] += 1
         claim = _read(attempt_root / "claim.json") or {}
         current = resolve_current_attempt(run_root, job_id, attempt_root.parent.name)
         accepted_flag = (

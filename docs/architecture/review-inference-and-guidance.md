@@ -172,7 +172,7 @@ for source custody and output validation.
 
 The [cell executor](../../src/appsec_review/review/cells.py) owns bounded turns, cumulative
 transcript byte limits (`max_transcript_bytes`; they stop a long conversation from growing into the
-model's token limit), schema validation, automatic per-thread `worker_scope()` warm `CopilotClient` reuse,
+model's token limit), schema validation, warm `CopilotClient` reuse through one process-wide pool,
 microsecond `JobBudget` lock discipline, retrieval receipts and terminal outcomes. Ordinary unresolved work has explicit gaps, not
 fabricated evidence. Integrity errors block publication. An active
 [first-error controller](../../src/appsec_review/runtime/execution_safety.py) can stop execution

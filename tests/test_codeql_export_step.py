@@ -479,10 +479,10 @@ def _raw_settings() -> dict[str, Any]:
 def test_typed_export_settings_are_strict_and_default_to_the_graph_contract() -> None:
     settings = parse_codeql_settings(_raw_settings())
     assert asdict(settings.export_queries) == {
-        "enabled": True, "row_limit": 200000, "max_bytes": 268435456, "timeout_seconds": 1800,
-        "mode": "seeded", "seed_depth": 3, "max_seed_depth": 8, "seed_limit": 200,
+        "enabled": True, "row_limit": 200000, "max_bytes": 268435456, "timeout_seconds": 7200,
+        "mode": "seeded", "seed_depth": 3, "max_seed_depth": 8, "seed_limit": 400,
         "compile_timeout_seconds": 3600, "compile_threads": 8, "compile_ram_mb": 8192}
-    assert action_timeout(settings, "export") == settings.export_timeout_seconds == 1800
+    assert action_timeout(settings, "export") == settings.export_timeout_seconds == 7200
     assert action_timeout(settings, "compile") == settings.compile_timeout_seconds == 3600
     pinned = {name: [item.query_id for item in value.export_queries]
               for name, value in settings.languages.items() if value.export_queries}

@@ -155,6 +155,32 @@ def test_scope_byte_bound_excludes_an_oversized_single_file_with_a_named_gap(gen
         assert any("python/large.py: scope_source_byte_limit" in gap for gap in gaps[0]["gaps"])
 
 
+@pytest.mark.parametrize("keep_plain", [False, True], ids=["all-excluded", "partial"])
+def test_a_utf_16_file_is_left_out_with_a_named_gap(keep_plain):
+    files = [
+        {"path": "python/wide.py", "sha256": "a" * 64, "language": "Python", "size_bytes": 32, "encoding": "utf-16"},
+        *([{"path": "python/plain.py", "sha256": "b" * 64, "language": "Python", "size_bytes": 8}]
+          if keep_plain else []),
+    ]
+    scopes = plan_scopes({"files": files})
+    assert [item["path"] for scope in scopes for item in scope.files] == (["python/plain.py"] if keep_plain else [])
+    assert [(item["path"], item["reason"]) for scope in scopes for item in scope.exclusions] == [
+        ("python/wide.py", "utf_16_source_not_parsed")]
+    runnable, gaps = partition_scopes(scopes, {"Python": _lock()})
+    if keep_plain:
+        assert runnable == scopes and not gaps
+    else:
+        assert not runnable and [gap["terminal_status"] for gap in gaps] == ["UNAVAILABLE"]
+        assert any("python/wide.py: utf_16_source_not_parsed" in gap for gap in gaps[0]["gaps"])
+
+
+def test_a_source_file_that_is_binary_is_an_exclusion_of_its_scope():
+    [scope] = plan_scopes({
+        "files": [{"path": "python/a.py", "sha256": "a" * 64, "language": "Python", "size_bytes": 8}],
+        "gaps": [{"path": "python/blob.py", "reason": "binary_source_file"}]})
+    assert [dict(item) for item in scope.exclusions] == [{"path": "python/blob.py", "reason": "binary_source_file"}]
+
+
 def test_scope_files_are_ordered_first_party_first_and_chunked_in_that_order() -> None:
     files = [
         {"path": f"native/{name}", "sha256": f"{index:064x}", "language": "C", "generated": False, "size_bytes": 10}
@@ -370,7 +396,8 @@ def _reference_plan_scopes(
         metadata[key] = (project_root, translation_root)
     exclusions = tuple(
         dict(item) for item in catalog.get("gaps", ())
-        if isinstance(item, dict) and item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large"}
+        if isinstance(item, dict) and item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large",
+                                                         "binary_source_file"}
     )
     scopes: list[Scope] = []
     for key in sorted(buckets):

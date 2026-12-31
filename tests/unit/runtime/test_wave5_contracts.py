@@ -129,7 +129,10 @@ def test_all_fourteen_catalog_units_emit_strict_producer_gaps_and_gap_id_coverag
         if unit.unit_id == "repository_discovery.partition_repository":
             assert any(r["scope_id"] == ".hg" and r["reason"] == ".hg: excluded_directory" for r in records)
             part_doc = json.loads((ctx.job.run_root / res["artifact"]["path"]).read_text(encoding="utf-8"))
-            assert part_doc["gaps"] == [{"path": ".hg", "reason": "excluded_directory"}]
+            assert part_doc["gaps"] == [
+                {"path": ".hg", "reason": "excluded_directory"},
+                {"path": "src/bad.py", "reason": "binary_source_file"},
+            ]
         elif unit.unit_id == "build_discovery.discover_compile_commands":
             assert [r["scope_id"] for r in records] == ["compile_commands.json"]
             assert [r["code"] for r in records] == [str(GapCode.PRODUCER_REPORTED_GAP)]

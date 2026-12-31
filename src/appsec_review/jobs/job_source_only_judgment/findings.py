@@ -20,7 +20,12 @@ from appsec_review.jobs.artifacts import CLAIM_LEDGER, INDEPENDENT_CLUB_VERIFICA
 from appsec_review.jobs.job_lean_finding_verification.candidates import normalize_target_path, parse_locator
 from appsec_review.review.issue_stream import filtered_issues
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.artifacts import completed_instances
 from appsec_review.runtime.job import JobContext
+from appsec_review.runtime.selection import missing_producer_reason, producer_is_disabled
+
+#: The review publishes the check of the club's findings, so this job doesn't read the club itself.
+CLUB = "job_independent_review_club"
 
 MAX_LOCATIONS = 24
 WITHHELD = "[withheld]"
@@ -290,8 +295,31 @@ def _that_go_on(job: JobContext, gap: Callable[[str], None]) -> set[str]:
         return set()
 
 
+def _names(job: JobContext, artifact: Any) -> set[str]:
+    try:
+        return {item.relative_path for item in job.inputs(artifact)}
+    except FileNotFoundError:
+        return set()
+
+
+def _name_what_is_missing(job: JobContext, gap: Callable[[str], None]) -> None:
+    """A gap for the review and one for the club when its findings aren't there, but none for one that is switched off."""
+    review = CLAIM_LEDGER.job
+    reviewed = bool(completed_instances(job.run_root, review))
+    if not _names(job, CLAIM_LEDGER) and not producer_is_disabled(job, review):
+        gap("no finding of the review was judged: "
+            + (f"{review} published no claim ledger" if reviewed else missing_producer_reason(job, review)))
+    if "report.json" in _names(job, INDEPENDENT_CLUB_VERIFICATION) or producer_is_disabled(job, CLUB):
+        return
+    if not completed_instances(job.run_root, CLUB):
+        gap(f"no finding of the independent club was judged: {missing_producer_reason(job, CLUB)}")
+    elif reviewed:
+        gap(f"no finding of the independent club was judged: {review} published no check of them")
+
+
 def load_findings(job: JobContext, gap: Callable[[str], None]) -> tuple[list[Finding], dict[str, int]]:
     """The findings that go on to the later stages, one per claim, and how many were left out for which reason."""
+    _name_what_is_missing(job, gap)
     drafts: dict[str, _Draft] = {}
     _read_ledger(job, drafts, gap)
     _read_club(job, drafts, gap)

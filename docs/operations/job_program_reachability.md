@@ -34,8 +34,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L396) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L362) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L399) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L365) |
 
 ### Accepted input declarations
 
@@ -250,6 +250,22 @@ are meant for small programs and for programs with more than a million functions
 | `free_disk_mb` | 20480 | The job starts only with this much free space plus twice the size of the database. A query is stopped when half of it is left. |
 | `database_growth_mb` | 25600 | A query is stopped when CodeQL's working files have grown by this much. |
 
+A host can raise the limits, from `attempts` to `database_growth_mb` but not `wait_timeout_seconds`, in its private file
+`data/local-exclusions.toml`, also for a run that already started. In a program with more than a million functions `pointer_calls`
+can pass the default growth, and splitting it doesn't help, because every part still follows the data through the whole program.
+On Windows the container's own disk has to be larger too, and `D:` or wherever Docker keeps its data needs that much free space for
+each container that may run at once:
+
+```toml
+[jobs.job_codeql_analysis.settings.windows_analysis]
+disk_gb = 300        # default 120
+concurrency = 1
+
+[jobs.job_program_reachability.settings]
+database_growth_mb = 245760
+query_timeout_seconds = 14400
+```
+
 The databases of a run are done one after another.
 
 **Cost.** The job was run on two builds of one program, with 0.9 and 1.1 million functions and databases of 2.6 GB, with 4 threads
@@ -451,6 +467,9 @@ If [`job_linked_binary_index`](job_linked_binary_index.md) is on and read binari
 A recording belongs to a database only if the build's receipt says so. One that can't be read or converted is left out with a gap, and
 the others are still used. If the second step fails as a whole, the first store is published with a gap for each binary. After a
 machine fault, such as too little memory, the step is tried once more first. A later run of the job tries again in both cases.
+
+If the job is on but has no accepted output, a gap names `of this build` instead of a binary, and the store is built without these
+facts. This job runs again by itself once `job_linked_binary_index` has an output. There is no such gap if that job is off.
 
 These files never close an open call, because the job doesn't say that they are all binaries of the build.
 

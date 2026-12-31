@@ -745,7 +745,10 @@ def test_composite_priority_publication_preserves_review_order(tmp_path: Path, b
     (0.0, False), (2.0, False), (1e307, False), (0.00000051, False), (2.0, True),
 ], ids=["zero", "large", "large-finite", "rounded", "disabled"])
 def test_composite_maximum_matches_attainable_factor_bounds(tmp_path: Path, weight: float, disabled: bool) -> None:
-    """Use real loaders and scoring; every multiplier can reach one for files and functions."""
+    """Use real loaders and scoring; every multiplier can reach one for files and functions.
+
+    The SAST-silence boost counts only in the hunt queue, so only that queue reaches the maximum.
+    """
     run_root = tmp_path / "run"
     path = "src/parser.c"
     upstream = (
@@ -788,10 +791,17 @@ def test_composite_maximum_matches_attainable_factor_bounds(tmp_path: Path, weig
     maximum_boost = 0.0 if disabled else round(weight, 6)
     maximum = round(1.0 + 5 * maximum_boost, 6)
     assert signals["score_normalization"]["maximum"] == maximum
-    for item in [*files, *functions]:
+    hunted = signals["hunt_queue"]
+    assert sorted(item["item_id"] for item in hunted) == (
+        [f"file:{path}", f"function:{path}"] if maximum_boost else [])
+    for item, silence_boost in [*((item, 0.0) for item in (*files, *functions)),
+                                *((item, maximum_boost) for item in hunted)]:
         assert item["base_score"] == 0.5
-        assert set(item["composite_modifiers"].values()) == {maximum_boost}
-        assert item["raw_score"] == round(0.5 + 5 * maximum_boost, 6)
+        assert item["composite_modifiers"] == {
+            "change_context_boost": maximum_boost, "uncovered_risk_boost": maximum_boost,
+            "profile_hotpath_boost": maximum_boost, "sca_reachability_boost": maximum_boost,
+            "sast_silence_hunt_boost": silence_boost}
+        assert item["raw_score"] == round(0.5 + 4 * maximum_boost + silence_boost, 6)
         assert item["score"] == item["raw_score"] / maximum
         assert 0 <= item["score"] <= 1
     jsonschema.validate(signals, SIGNALS_SCHEMA, registry=SIGNALS_REGISTRY)

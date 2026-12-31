@@ -57,6 +57,7 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.indexing.store import ShardSet, shard_key
+from appsec_review.retrieval.source_text import UTF_16_LE, utf_16_text
 from appsec_review.retrieval.model import (
     EntityKind, EntityRecord, RelationKind, RelationRecord, SourceLocation, canonical_json,
 )
@@ -88,20 +89,31 @@ _STATE_RANK = {CrossCheckState.DISAGREE: 0, CrossCheckState.PARTIAL: 1, CrossChe
 
 @dataclass(frozen=True, slots=True)
 class SourceFile:
-    """An accepted source file's hash and bytes, for line/column to byte-offset mapping."""
+    """An accepted source file's hash and bytes, for line/column to byte-offset mapping.
+
+    ``utf_16`` names the encoding of a UTF-16 file with a byte order mark; other files count as UTF-8.
+    """
 
     sha256: str
     data: bytes
     line_starts: tuple[int, ...] = ()
+    utf_16: str | None = None
 
     def __post_init__(self) -> None:
         if hashlib.sha256(self.data).hexdigest() != self.sha256:
             raise ValueError("source bytes differ from their accepted sha256")
+        decoded = utf_16_text(self.data)
+        object.__setattr__(self, "utf_16", decoded.encoding if decoded else None)
+        newline = self.encode("\n")
+        width = len(newline)
         starts = [0]
-        position = self.data.find(b"\n")
+        position = self.data.find(newline)
         while position != -1:
-            starts.append(position + 1)
-            position = self.data.find(b"\n", position + 1)
+            if position % width:  # The second half of one character and the first half of the next.
+                position = self.data.find(newline, position + 1)
+                continue
+            starts.append(position + width)
+            position = self.data.find(newline, position + width)
         object.__setattr__(self, "line_starts", tuple(starts))
 
     @classmethod
@@ -116,6 +128,14 @@ class SourceFile:
     def line_count(self) -> int:
         return len(self.line_starts)
 
+    def encode(self, text: str) -> bytes:
+        """The bytes of ``text`` in this file."""
+        return text.encode(self.utf_16 or "utf-8")
+
+    def line_end(self, line: int) -> int:
+        """Byte offset of the end of a 1-based line, before its newline."""
+        return self.line_starts[line] - len(self.encode("\n")) if line < self.line_count else self.size
+
     def offset(self, line: int, column: int) -> int | None:
         """Byte offset of a 1-based line and 1-based UTF-16 column (SARIF/LSP convention).
 
@@ -125,8 +145,14 @@ class SourceFile:
         if not isinstance(line, int) or not isinstance(column, int) or not 1 <= line <= len(starts) or column < 1:
             return None
         start = starts[line - 1]
-        end = starts[line] - 1 if line < len(starts) else len(self.data)
+        end = self.line_end(line)
         units = column - 1
+        if self.utf_16:
+            position = start + 2 * units
+            if units and position <= end:
+                previous = int.from_bytes(self.data[position - 2:position], "little" if self.utf_16 == UTF_16_LE else "big")
+                position += 2 if 0xD800 <= previous <= 0xDBFF else 0  # Not between the halves of one character.
+            return None if position > end else position
         consumed = 0
         for character in self.data[start:end].decode("utf-8", errors="surrogateescape"):
             if units <= 0:

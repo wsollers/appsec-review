@@ -11,12 +11,17 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config.compiler_target import CompilerTarget
+from appsec_review.debug_symbols import _reader_pdb
+from appsec_review.debug_symbols._reader_binary import pe
 from appsec_review.debug_symbols.contract import (
     AddressRange, BatchedExtraction, Extraction, RecordKind, SymbolIntegrityError, SymbolRecord,
 )
+from appsec_review.debug_symbols.readers import extract_symbols
 from appsec_review.jobs.job_debug_symbol_indexing import job as job_module
 from appsec_review.jobs.job_debug_symbol_indexing.job import FrameworkIntegrityError
 from appsec_review.retrieval import INDEX_SCHEMA
+from tests.test_debug_symbol_pdb import IMAGE, _functions, _pdb
+from tests.test_debug_symbol_readers import export_pdb, settings as reader_settings
 from tests.unit.job_debug_symbol_indexing.support import (
     ELF, MSF, MZ, accepted_inputs, artifact, build_job, decide, events, extracted, extractor, handlers, job_context,
     manifest, payloads, shard, unit,
@@ -380,11 +385,65 @@ def test_symbol_integrity_errors_from_the_reader_propagate(tmp_path, monkeypatch
         _run(tmp_path, monkeypatch, reader=reader)
 
 
-def test_duplicate_record_keys_are_invalid_normalized_records(tmp_path, monkeypatch):
-    duplicate = Extraction((SymbolRecord("fn:1", RecordKind.SYMBOL, "a"), SymbolRecord("fn:1", RecordKind.SYMBOL, "b")),
+@pytest.mark.parametrize("second", ["a", "b"])
+def test_duplicate_record_keys_leave_only_that_binary_without_symbols(tmp_path, monkeypatch, second):
+    # Identical records are not merged either: a key is a position, so the whole extraction is suspect.
+    duplicate = Extraction((SymbolRecord("fn:1", RecordKind.SYMBOL, "a"), SymbolRecord("fn:1", RecordKind.SYMBOL, second)),
                            producer="fixture/1")
-    with pytest.raises(ValueError, match="invalid normalized debug-symbol records"):
-        _run(tmp_path, monkeypatch, reader=lambda *a, **k: duplicate)
+
+    def reader(binary, *_args, **_kwargs):
+        return duplicate if binary.read_bytes() == ELF + b"1" else extracted()
+
+    run = _run(tmp_path, monkeypatch, reader=reader, artifacts=[
+        ("bin/one", ELF + b"1", "executable"), ("bin/two", ELF + b"2", "executable")])
+    assert run.result["gaps"] == _gaps(run, "duplicate_record_keys")
+    assert run.result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert {row["artifact_identity"] for row in payloads(run.context, run.result)} == {run.items[1]["artifact_identity"]}
+    assert run.result["record_count"] == 3
+    assert sorted(_coverage(run)) == sorted([
+        (run.items[0]["artifact_identity"], "unavailable", "duplicate_record_keys"),
+        (run.items[1]["artifact_identity"], "complete", None)])
+
+
+def _repeated_line(export: bytes) -> bytes:
+    """The last line record of a PDB export written, and counted, twice."""
+    lines = export.splitlines(keepends=True)
+    record = next(line for line in reversed(lines) if line.startswith(b'["l"'))
+    trailer = json.loads(lines[-1])
+    for counts in (trailer["available"], trailer["emitted"]):
+        counts["source_lines"] += len(json.loads(record)[-1])
+    return b"".join([*lines[:-1], record, json.dumps(trailer).encode()])
+
+
+def test_a_repeated_line_in_a_large_pdb_is_refused_before_anything_is_written(tmp_path, monkeypatch):
+    guid, other_guid = pe(IMAGE.read_bytes(), 1000).guid, bytes(range(16))
+    program = _pdb(modules=[(f"unit{number}.obj", _functions("f", 30)) for number in range(6)])
+    broken = [("bin/broken", IMAGE.read_bytes(), "executable"), ("symbols/broken.pdb", program, "debug-information")]
+    sound = [(name.replace("broken", "sound"), content.replace(guid, other_guid), kind)
+             for name, content, kind in broken]
+    monkeypatch.setattr(_reader_pdb, "_BATCH_RECORDS", 50)
+    batched = []
+
+    def reader(binary, debug_file, *, target, settings):
+        def run(argv, **_limits):
+            export = export_pdb(tmp_path, debug_file)
+            return _repeated_line(export) if debug_file.read_bytes() == program else export
+
+        result = extract_symbols(binary, debug_file, target=target,
+                                 settings=reader_settings(tmp_path, "native_pdb"), runner=run)
+        batched.append(isinstance(result, BatchedExtraction))
+        return result
+
+    run = _run(tmp_path, monkeypatch, target="msvc", artifacts=[*broken, *sound], reader=reader)
+    rows = payloads(run.context, run.result)
+    sound_identity = run.items[2]["artifact_identity"]
+    assert any(batched), "the sound program is large enough for batches"
+    assert {row["artifact_identity"] for row in rows} == {sound_identity}
+    assert len(rows) == run.result["record_count"] == 6 * (1 + 30 + 60)
+    coverage = {area: (status, gap) for area, status, gap in _coverage(run)}
+    status, gap = coverage[run.items[0]["artifact_identity"]]
+    assert status == "unavailable" and "duplicate_record_keys" in gap.split("; ")
+    assert "duplicate_record_keys" not in (coverage[sound_identity][1] or "")
 
 
 # --- shard identity --------------------------------------------------------------------------------
@@ -429,13 +488,16 @@ def test_max_output_bytes_applies_per_artifact_not_cumulatively_across_the_job(t
     from appsec_review.retrieval.model import canonical_json
 
     single_size = len(canonical_json(asdict(extracted())))
+    # The job measures the filtered extraction, whose compilation unit also carries the two filter counters.
+    enough = single_size + 128
     three_objs = [
         ("build/main.cpp.o", ELF + b"m", "object"),
         ("build/lz4frame.c.o", ELF + b"f", "object"),
         ("build/lz4hc.c.o", ELF + b"h", "object"),
     ]
-    # Cumulative output is 3 * single_size, which exceeds single_size + 32, yet each artifact fits within its budget.
-    run = _run(tmp_path / "ok", monkeypatch, settings={"reader": {"max_output_bytes": single_size + 32}},
+    # Cumulative output is over 3 * single_size, which exceeds the budget, yet each artifact fits within it.
+    assert enough < 2 * single_size
+    run = _run(tmp_path / "ok", monkeypatch, settings={"reader": {"max_output_bytes": enough}},
                artifacts=three_objs)
     assert run.result["gaps"] == []
     assert run.result["artifact_count"] == 3 and run.result["record_count"] == 9

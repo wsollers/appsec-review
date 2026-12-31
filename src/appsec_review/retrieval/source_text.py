@@ -51,6 +51,21 @@ class SourceText:
         return part.decode(self.encoding)
 
 
+def has_utf_16_mark(data: bytes) -> bool:
+    """Whether the data starts with a UTF-16 byte order mark. The start of a file is enough."""
+    return data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+
+
+def utf_16_text(data: bytes) -> SourceText | None:
+    """The decoded source if it is UTF-16 with a byte order mark, else None."""
+    if not has_utf_16_mark(data):
+        return None
+    try:
+        return decode_source_text(data)
+    except SourceEncodingError:
+        return None
+
+
 def decode_source_text(data: bytes) -> SourceText:
     """Decode a whole source file, or raise ``SourceEncodingError``."""
     try:

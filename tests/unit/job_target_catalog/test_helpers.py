@@ -70,7 +70,7 @@ def test_fingerprint_binds_every_parser_and_producer_input(tmp_path, monkeypatch
     assert calls == [{
         "name": "source", "target_snapshot": "fixture-snapshot",
         "producer_artifacts": artifacts, "tool_identity": {"producer": "job_target_catalog"},
-        "parser_identity": "catalog-parser/4",
+        "parser_identity": "catalog-parser/5",
         "normalizer_identity": "retrieval-normalizer/1+appsec-review/delivery-propagation/2",
         "mapping_identity": "source-map/1",
     }]
@@ -84,6 +84,16 @@ def test_descriptor_read_is_accepted_hash_bound_and_inclusive(tmp_path):
     assert read("unaccepted") is None
     assert read("meson.build") == "project('game')\n"
     assert changed == [] and unread == {}
+
+
+@pytest.mark.parametrize("encoding,mark", [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")],
+                         ids=["little", "big"])
+def test_utf_16_descriptor_is_read_without_its_byte_order_mark(tmp_path, encoding, mark):
+    unit = context(tmp_path, "descriptor")
+    text = "project('caf\u00e9')\r\n"
+    entry = source(unit, "meson.build", mark + text.encode(encoding), None)
+    read, changed, unread = catalog.descriptor_reader(unit.job.target_root, {"meson.build": entry})
+    assert (read("meson.build"), changed, unread) == (text, [], {})
 
 
 @pytest.mark.parametrize("damage", ["hash", "length"], ids=["hash", "length"])

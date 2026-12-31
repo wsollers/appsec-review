@@ -954,7 +954,7 @@
       ],
       "integration": [],
       "acceptance": [
-        "tests/test_remediation_jobs.py::test_real_review_produces_exact_confirmed_only_proposals_and_regression_specs"
+        "tests/test_remediation_jobs.py::test_real_review_plans_confirmed_then_supported_findings_with_regression_specs"
       ],
       "live": []
     },

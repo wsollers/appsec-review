@@ -636,6 +636,24 @@ def test_end_to_end_job_populates_graph_and_cpg_when_codeql_exports_zero_rows(tm
         assert core.query_code_graph(mode="paths", subject=sink_row["identity"])["results"]
 
 
+@pytest.mark.parametrize("with_plain", [False, True], ids=["alone", "beside-utf-8"])
+def test_a_utf_16_file_gets_no_syntactic_facts_but_a_named_gap(with_plain) -> None:
+    from appsec_review.graph.crosscheck import SourceFile
+    from appsec_review.jobs.job_code_graph_index import supplement_scope_graph_facts
+
+    text = "#include <cstring>\nvoid copy(char* out, const char* in) {\n    memcpy(out, in, 8);\n}\n"
+    sources = {"svc/wide.cpp": SourceFile.from_bytes(text.encode("utf-16"))}
+    if with_plain:
+        sources["svc/plain.cpp"] = SourceFile.from_bytes(text.encode())
+    result = supplement_scope_graph_facts(
+        facts=(), symbols=(), relations=(), sources=sources,
+        scope={"scope_id": "s1", "language": "cpp", "build_unit_id": "bu-1", "component_id": None},
+        target_snapshot=SNAPSHOT)
+    assert {fact.location.path for fact in result.facts} == ({"svc/plain.cpp"} if with_plain else set())
+    assert [gap for gap in result.summary["gaps"] if gap.startswith("syntactic_models:")] == [
+        "syntactic_models: svc/wide.cpp: utf_16_source_not_parsed"]
+
+
 def test_drogon_asio_receive_from_sslclient_and_codeql_sink_reuse() -> None:
     from appsec_review.graph.crosscheck import SourceFile
     from appsec_review.jobs.job_code_graph_index import supplement_scope_graph_facts

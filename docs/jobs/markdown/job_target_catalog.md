@@ -264,7 +264,7 @@ flowchart LR
    Preserve decode failures and inventory gaps.
 2. Write `DECLARATION_SYMBOLS` (`out/declaration_symbols/<fingerprint>.sqlite`,
    `appsec-review/retrieval-index/2`) from the declaration scanner and dedicated C/C++ entity
-   extractor (`c_symbols.py`, `catalog-parser` version `4`), carrying each file's `disposition`
+   extractor (`c_symbols.py`, `catalog-parser` version `5`), carrying each file's `disposition`
    (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`) up to the AAA-scale ceiling of `5,000,000`
    symbols (`MAX_CPP_SYMBOLS = 5_000_000`). Name oversize or undecodable symbol sources and derive
    exact byte spans from the hash-verified original bytes, preserving CRLF. Text is read as strict
@@ -416,7 +416,7 @@ Instances write to `jobs/job_target_catalog/default/attempt_<NNNN>/out/` and ato
 `--restart-from-job job_target_catalog` (or `job_review_intake`) topologically unlinks `current` on
 `job_target_catalog` and all downstream consumers while preserving historical `attempt_<NNNN>`
 directories and upstream `*/current` outputs. Content-addressed SQLite shard fingerprints bind
-producer artifact hashes, `catalog-parser` version `4` (`MAX_CPP_SYMBOLS = 5_000_000` and
+producer artifact hashes, `catalog-parser` version `5` (`MAX_CPP_SYMBOLS = 5_000_000` and
 disposition tagging), retrieval normalizer, delivery policy, and `target-documents/6` JSON-aware
 interface parsing. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
 [recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and

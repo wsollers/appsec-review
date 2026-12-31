@@ -321,12 +321,12 @@ Workers run in SDK `empty` mode with a temporary working directory, no tools, no
 no skills, no extensions, no repository/user instruction discovery, and no file hooks or host Git
 operations. Only application-supplied bounded prompts reach the model (compacted and reconstituted
 losslessly in Python by `WireCodec` across OWASP, lead triage, post-build assessment, and
-remediation). Automatic per-thread `worker_scope()` reuses warm `CopilotClient` processes across
-dispatches alongside microsecond `JobBudget` lock discipline, while `config/loader.py` enforces
+remediation). One process-wide pool reuses warm `CopilotClient` processes across dispatches,
+threads and stages; `worker_scope()` only marks a worker's scope and closes no client. This works alongside microsecond `JobBudget` lock discipline, while `config/loader.py` enforces
 fail-closed startup guards on profile token/turn budgets and inflight ceilings. Session-store persistence
 and infinite-session compaction are disabled, and each `create_session` call immediately registers
 and tears down its ephemeral `session-state` directory on exit while preserving any exception raised
-by `session.__aexit__`. `_copilot_worker.py` runs each worker thread's persistent SDK client loop,
+by `session.__aexit__`. `_copilot_worker.py` runs the persistent SDK client loop of each pooled client,
 reaps child process groups cleanly on shutdown/rotation, and
 uses an independent bounded grace timeout when cancelling leaked tasks after `stack.aclose()`
 exhausts the call `deadline`, preventing hung teardown from wedging the worker thread. The transport

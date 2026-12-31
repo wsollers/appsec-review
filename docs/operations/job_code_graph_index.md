@@ -562,7 +562,9 @@ The producer streams canonical `appsec-review/producer-gap/1` records to `gaps.j
 - Coverage missing: inexact/macro/unmapped locations; unclassified sinks/sources; unavailable or
   truncated operand text; unknown sink-operand constraint; post-dominating-only checks; unsupported
   or non-integral ranges; unresolved indirect calls; limited flow summaries; truncated path steps,
-  ambiguous step locations, unmatched sources and omitted paths.
+  ambiguous step locations, unmatched sources and omitted paths. The syntactic models do not read
+  UTF-16 files: `syntactic_models: <path>: utf_16_source_not_parsed`. CodeQL facts in those files are
+  located as usual.
 - Independent disagreement: `cross_check_disagreements`, `svf_cross_check_disagreements`,
   `secondary_only`; unresolvable clangd references and per-edge location omissions are retained.
 - Correlation/neighborhood loss: `sarif_correlation_broken` (the first line has the totals), split into

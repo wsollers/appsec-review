@@ -456,7 +456,7 @@ def _needs_line_byte_resolution(row: Row) -> bool:
 
 
 def _materialize_line_bytes(row: Row, snapshot: str, source: SourceFile) -> Row:
-    """Resolve exact UTF-8 byte offsets from verified source bytes for an unambiguous line/column site."""
+    """Resolve exact byte offsets from verified source bytes for an unambiguous line/column site."""
     loc = row.location
     if not isinstance(loc, Mapping):
         raise ValueError("source location is missing")
@@ -502,13 +502,14 @@ def _materialize_line_bytes(row: Row, snapshot: str, source: SourceFile) -> Row:
         if end_line > source.line_count:
             raise ValueError("accepted lines do not resolve to source bytes")
         sb = source.line_starts[start_line - 1]
-        eb = source.line_starts[end_line] - 1 if end_line < source.line_count else source.size
-        if eb > sb and source.data[eb - 1 : eb] == b"\r":
-            eb -= 1
+        eb = source.line_end(end_line)
+        carriage_return = source.encode("\r")
+        if eb > sb and source.data[eb - len(carriage_return) : eb] == carriage_return:
+            eb -= len(carriage_return)
         end_line_start = source.line_starts[end_line - 1]
         end_line_bytes = source.data[end_line_start:eb]
         try:
-            end_line_text = end_line_bytes.decode("utf-8")
+            end_line_text = end_line_bytes.decode(source.utf_16 or "utf-8")
         except UnicodeDecodeError:
             if decode_source_text(source.data).encoding != WINDOWS_1252:
                 raise

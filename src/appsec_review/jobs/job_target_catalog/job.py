@@ -47,7 +47,7 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.retrieval.source_resolution import SourceUnreadable, read_source_bytes
 from appsec_review.retrieval.source_text import (
-    WINDOWS_1252, SourceEncodingError, SourceText, decode_source_text,
+    WINDOWS_1252, SourceEncodingError, SourceText, decode_source_text, utf_16_text,
 )
 from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.shared import safe_path
@@ -153,7 +153,7 @@ def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
 def _fingerprint(unit: UnitContext, name: str, artifacts: list[Mapping[str, Any]]) -> str:
     return index_fingerprint(
         name=name, target_snapshot=unit.job.source_fingerprint, producer_artifacts=artifacts,
-        tool_identity={"producer": "job_target_catalog"}, parser_identity="catalog-parser/4",
+        tool_identity={"producer": "job_target_catalog"}, parser_identity="catalog-parser/5",
         normalizer_identity="retrieval-normalizer/1+" + POLICY_IDENTITY, mapping_identity="source-map/1",
     )
 
@@ -248,7 +248,7 @@ def descriptor_reader(target: Path, accepted: Mapping[str, Mapping[str, Any]], *
     """A bounded reader of accepted target files for build discovery.
 
     Returns ``(read_text, changed, unread)``. ``read_text`` answers ``None`` for a path the catalog
-    did not accept, a file that cannot be read as UTF-8, and a file over ``limit``; the last is
+    did not accept, a file that is neither UTF-8 nor marked UTF-16, and a file over ``limit``; the last is
     recorded in ``unread`` with its size, because a descriptor that was not read is unknown, not a
     descriptor that declares no build. ``changed`` lists files that differ from the accepted bytes.
     """
@@ -275,7 +275,8 @@ def descriptor_reader(target: Path, accepted: Mapping[str, Mapping[str, Any]], *
                     hashlib.sha256(raw).hexdigest() != identity["sha256"]):
                 changed.append(relative)
                 raise CatalogIntegrityError("engine/build descriptor differs from the accepted catalog")
-            return raw.decode("utf-8")
+            utf_16 = utf_16_text(raw)
+            return raw.decode("utf-8") if utf_16 is None else utf_16.text.removeprefix("\ufeff")
         except (OSError, UnicodeError):
             return None
 
@@ -554,7 +555,9 @@ def build_job(*, fail_task: str | None = None) -> Job:
             path = _target(unit) / manifest
             try:
                 if path.name == "package.json":
-                    value = json.loads(path.read_text(encoding="utf-8"))
+                    raw = path.read_bytes()
+                    utf_16 = utf_16_text(raw)
+                    value = json.loads(utf_16.text.removeprefix("\ufeff") if utf_16 else raw.decode("utf-8"))
                     if not isinstance(value, dict):
                         gap_records.append(producer_gap(
                             GapCode.PARSER_ERROR, f"{manifest}: package manifest must be an object",
@@ -848,7 +851,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 "chunk_bytes": settings.max_chunk_bytes, "parse_depth": settings.max_parse_depth,
                 "parse_nodes": settings.max_parse_nodes}},
             parser_identity=f"{PARSER_IDENTITY}:{unit.job.review_policy.releases.values.get('target_documents', 'undeclared')}",
-            normalizer_identity="retrieval-normalizer/1", mapping_identity="source-line-exact/1",
+            normalizer_identity="retrieval-normalizer/1", mapping_identity="source-line-exact/2",
         )
         path = _sqlite_output(unit, TARGET_DOCUMENTS, f"{fingerprint}.sqlite")
         result = collect_target_documents(
@@ -937,9 +940,11 @@ def build_job(*, fail_task: str | None = None) -> Job:
                     raise CatalogDocumentIntegrityError(f"accepted target source hash mismatch: {source_path}")
                 offsets = []
                 position = 0
-                for line in raw.splitlines(keepends=True):
-                    offsets.append((position, position + len(line)))
-                    position += len(line)
+                decoded = decode_source_text(raw)
+                for line in decoded.text.splitlines(keepends=True):  # The lines the collector counts.
+                    size = len(decoded.encode(line))
+                    offsets.append((position, position + size))
+                    position += size
                 line_offsets[source_path] = offsets
             offsets = line_offsets[source_path]
             if not 1 <= record["line"] <= record["end_line"] <= len(offsets):

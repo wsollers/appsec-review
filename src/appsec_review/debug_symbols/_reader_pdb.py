@@ -74,11 +74,13 @@ class _Export:
         self.has_function = False
         # Compilation units wait here, when batched, until the first record of their module.
         self.units: dict[int, SymbolRecord] | None = {} if batched else None
-        # Symbols of the module being read, by record index; an inline frame needs its parent.
+        # Of the module being read: symbols by record index, as an inline frame needs its parent,
+        # and the keys of its line records, which come in address order and not in key order.
         self.module: int | None = None
         self.finished_modules: set[int] = set()
         self.last_symbol = -1
         self.scopes: dict[int, tuple[AddressRange, ...] | None] = {}
+        self.line_keys: set[str] = set()
 
     def take(self) -> tuple[SymbolRecord, ...]:
         records, self.records = tuple(self.records), []
@@ -111,6 +113,7 @@ class _Export:
             _require(module not in self.finished_modules)
             self.finished_modules.add(module)
             self.module, self.scopes, self.last_symbol = module, {}, -1
+            self.line_keys = set()
             if self.units and (unit := self.units.pop(module, None)) is not None:
                 self.records.append(unit)
         return f"pdb:module:{module:08x}"
@@ -243,8 +246,12 @@ class _Export:
             _require(start < end <= size)
             span = self.source(source, line, column)
             _require(span is not None)
+            key = f"{parent}:lines:{section}:{block}:{row}"
+            if key in self.line_keys:
+                raise ReaderFailure("duplicate_record_keys")
+            self.line_keys.add(key)
             self.add(SymbolRecord(
-                f"{parent}:lines:{section}:{block}:{row}", RecordKind.SOURCE_RANGE,
+                key, RecordKind.SOURCE_RANGE,
                 ranges=(AddressRange(base + start, base + end),), source=span, parent_key=parent,
                 data={"source_binding": "path_only", "address_kind": "rva"}))
             if span.checksum is None:

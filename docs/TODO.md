@@ -204,6 +204,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-183 | [Use one list of C and C++ file endings in review and reachability](#t-183-use-one-list-of-c-and-c-file-endings-in-review-and-reachability) | review | open |
 | T-184 | [Give each job an implementation identity of its own code again](#t-184-give-each-job-an-implementation-identity-of-its-own-code-again) | pipeline | open |
 | T-185 | [Name the identical binary when a debug-symbol lookup finds a duplicate](#t-185-name-the-identical-binary-when-a-debug-symbol-lookup-finds-a-duplicate) | evidence | open |
+| T-186 | [Report gaps of the two older Lean jobs as records](#t-186-report-gaps-of-the-two-older-lean-jobs-as-records) | pipeline | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -567,6 +568,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5326 | [Refute findings about code that no input can reach](#t-5326-refute-findings-about-code-that-no-input-can-reach) | native | open |
 | T-5327 | [Complete memory introspection after its first runs](#t-5327-complete-memory-introspection-after-its-first-runs) | scanners | open |
 | T-5328 | [Close the open points of the search for checks far from the claimed code](#t-5328-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
+| T-5329 | [Finish the job that confirms C and C++ findings with Lean](#t-5329-finish-the-job-that-confirms-c-and-c-findings-with-lean) | native | open |
 
 ## Active entries
 
@@ -3252,6 +3254,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** store in the index which binary holds the records of a duplicate. A lookup for the duplicate then either gives the records of that binary, marked as such, or a gap that names it. `deduplicated_of` holds the text `indexed_deliverable_superset` when an object file was skipped because its program is indexed; record the program's identity there too. The index format changes, so show that indices of older runs can still be read.
 - **Done when:** a test with two identical binaries looks up both by identity and gets the records or a gap with the other binary's identity for the second, and `complete` without records stays only for a binary that has none.
 - **Refs:** `src/appsec_review/retrieval/debug_symbols.py`, `src/appsec_review/jobs/job_debug_symbol_indexing/job.py` (`deduplicated_of`), `tests/unit/debug_symbols/test_first_party_dwarf_and_inlining.py` (`test_duplicate_cmake_build_artifacts_and_static_archives_deduplicated`).
+
+### T-186 — Report gaps of the two older Lean jobs as records
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `tests/test_gap_contract.py::test_every_registered_job_is_strict_or_explicitly_listed_as_legacy` fails: `job_lean_formalization` and `job_lean_finding_verification` set `strict_gaps=False` and aren't on the list of older jobs that may, and that list must not grow. The units of `job_lean_formalization` already return `producer-gap/1` records, so there only the flag is wrong. The units of `job_lean_finding_verification` return free text, `lean/fault_barrier.py` adds free text to every job that uses it, and the unit that publishes the summary reads the other units' gaps as text. `docs/architecture/lean-formalization-verification.md` names `strict_gaps = False` as part of the fault barrier, and a test of each job asserts it. Nothing is lost in a run: `gaps.jsonl` gets a record for each text, and since `413cf0cc8` no code outside the tests reads `strict_gaps`. Owner: the Lean Formalization work.
+- **Scope:** let the fault barrier and the units of `job_lean_finding_verification` return the records that `record_lean_gap` already creates, read their `reason` where the summary is built, set `strict_gaps=True` in both jobs, and correct the doc and the two tests. The reasons in the summary and the `gap_id` values in `gaps.jsonl` must stay the same. The results of the units change from text to records.
+- **Done when:** the test named above passes without a longer list, and a test of `job_lean_finding_verification` with a failing unit checks the unit's result with `validate_unit_output(..., strict_gaps=True)` and finds the same reasons in the summary as before.
+- **Refs:** `src/appsec_review/lean/fault_barrier.py` (`wrap_non_halting_unit`, `wrap_non_halting_job`), `src/appsec_review/jobs/job_lean_finding_verification/job.py` (`_publish_handler`, `_collect_recorded_gaps`), `src/appsec_review/jobs/job_lean_formalization/job.py`, `src/appsec_review/interchange.py` (`validate_unit_output`).
 
 ### T-5000 — Hunt packages reference their unit's context once
 
@@ -7130,10 +7141,10 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 ### T-5298 — Support target text that is not UTF-8 in remediation patches and build descriptors
 - **State:** open
 - **Area:** evidence
-- **Why:** Source review decodes Windows-1252 and marked UTF-16 files, but some target-text readers still require UTF-8. A finding in such a file is reported, yet remediation records `source_encoding_unsupported` and offers no patch. Build descriptors, CI files and dependency manifests in those encodings remain named gaps, or are left out silently by the catalog descriptor readers.
-- **Scope:** Define remediation edit offsets in original file bytes through the proposal, patch, validation workspace, GitHub export and suite reader, and write patched files back in their own encoding. Use `retrieval/source_text.py` in the descriptor, CI, deployment and dependency-manifest readers where the format allows it.
+- **Why:** Source review decodes Windows-1252 and marked UTF-16 files, but some target-text readers still require UTF-8. A finding in such a file is reported, yet remediation records `source_encoding_unsupported` and offers no patch. The catalog reads marked UTF-16 build descriptors and `package.json`; the same files in Windows-1252, and CI files and other dependency manifests in either encoding, remain named gaps or are left out silently. For marked UTF-16 there is also no syntax tree and no syntactic graph fact (`utf_16_source_not_parsed`), Unity discovery refuses its descriptors, and the npm and Composer builds fail with a named gap. The catalog's declaration scanner misses a declaration on line 1 behind a byte order mark, in UTF-8 files too.
+- **Scope:** Define remediation edit offsets in original file bytes through the proposal, patch, validation workspace, GitHub export and suite reader, and write patched files back in their own encoding. Use `retrieval/source_text.py` in the descriptor, CI, deployment and dependency-manifest readers where the format allows it, and give the tree-sitter parser UTF-8 text with offsets mapped back to the original bytes.
 - **Done when:** a unit test applies a remediation patch to a Windows-1252 file without changing any other byte, and a Windows-1252 build descriptor is parsed or named as a gap.
-- **Refs:** `src/appsec_review/retrieval/source_text.py`, `src/appsec_review/jobs/job_remediation_planning/`, `src/appsec_review/jobs/job_remediation_validation/workspace.py`, `src/appsec_review/reporting/github_export.py`, `src/appsec_review/jobs/build_discovery.py`
+- **Refs:** `src/appsec_review/retrieval/source_text.py`, `src/appsec_review/jobs/job_remediation_planning/`, `src/appsec_review/jobs/job_remediation_validation/workspace.py`, `src/appsec_review/reporting/github_export.py`, `src/appsec_review/jobs/build_discovery.py`, `src/appsec_review/jobs/engine_discovery.py`, `src/appsec_review/jobs/job_tree_sitter_ast/model.py`, `src/appsec_review/jobs/job_code_graph_index/syntactic_models.py`
 
 ### T-5299 — Let workspace copies wait for the host disk below WSL
 
@@ -7419,6 +7430,36 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.
 - **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
   `review/value_checks.py`, `review/verifier_facts.py`
+
+### T-5329 — Finish the job that confirms C and C++ findings with Lean
+
+- **State:** open
+- **Area:** native
+- **Why:** `src/appsec_review/lean/confirmation/` can model the functions of one finding, state "this failure occurs" and "it never occurs" as theorems, and
+  check a submitted proof. No job calls it and no test covers it. Work stopped there on 2026-12-31 at the user's request.
+  Not tried since the last change: the filter for helpers that touch memory (`USES_MEMORY`) on a finding that has such helpers, and the checker on proofs that cheat
+  (`sorry`, a changed statement, `native_decide` outside `case_exists`).
+  The checker accepts what a program prints that has imported the submitted proof. Code in a submission can change that output, or add declarations without the kernel
+  check. `lean/determination/checker.py` already avoids this. This was found by reading the code and has not been tried.
+- **Scope:**
+  - Before the job is connected: judge a proof the way `lean/determination/checker.py` does (export the environment, compare the statement with the prepared one, replay
+    with both kernels). For every verdict, refuse a submission that brings its own code, including `macro_rules`, `macro`, `syntax` and `notation`. Test this with proofs that
+    cheat.
+  - Tests with small invented C++ for `index`, `gather`, `pieces`, `statement` and `checker`.
+  - A build step from `cpp_case_material` to LLVM IR that also picks the program to model.
+  - One model call that picks the lines of the reported operation from the closed list of `statement.can_fail`. If it picks none, that is a named gap without a fallback.
+  - A reviewer who decides and proves, and a second agent who attacks what Lean cannot check. Both only through bounded requests that the job answers. Both list every
+    range or size check between the outside input and the failing call, because a missed check further up the call path is the main risk for a wrong confirmation.
+  - The job itself, off by default: findings only from `filtered_issues`, confirmed before supported, critical and high first, no fixed maximum, settings declared in
+    `config/operational.py`, `strict_gaps` on, Lean only through `LeanContainerRunner`.
+  - Report text. Only `true` changes how a finding is shown; `false` and `unclear` never drop or downgrade one. It says that the function fails in the generated model for a
+    stated input, that the way there in the real program is argued and challenged but not proven, that the compiled program was not run, whether the `_inner` theorem was used,
+    and whether reachability is unknown. A missing build, an unsupported type, a timeout and a refused model call are named gaps.
+    It also lists the functions that the model knows only by name. For a `true`, the proof may choose what they return and change, so each of them is an assumption that has to be
+    stated and challenged.
+- **Done when:** a run over findings with known answers confirms none that is not real, each `true` concerns the reported failure, and a restart test shows that the switched-off
+  job changes neither the job graph nor the input identity of an existing run.
+- **Refs:** `src/appsec_review/lean/confirmation/`, `src/appsec_review/lean/extract/`, `src/appsec_review/jobs/job_source_only_judgment/`, `review/issue_stream.py`
 
 ## Legacy backlog
 

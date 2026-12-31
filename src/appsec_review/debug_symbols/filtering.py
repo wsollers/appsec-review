@@ -240,6 +240,10 @@ def classify_symbol_record_filter(
     return None
 
 
+class DuplicateRecordKeys(ValueError):
+    """Two records of one extraction claim the same position in the debug file."""
+
+
 def filter_extraction_records(
     extraction: Extraction,
     *,
@@ -254,7 +258,7 @@ def filter_extraction_records(
     records_by_key: dict[str, SymbolRecord] = {}
     for record in extraction.records:
         if record.key in records_by_key:
-            raise ValueError("duplicate native debug-symbol record key")
+            raise DuplicateRecordKeys("duplicate native debug-symbol record key")
         records_by_key[record.key] = record
 
     def enclosing_cu_key(rec: SymbolRecord) -> str | None:

@@ -131,9 +131,15 @@ redacted, bounded events to `runs/<run-id>/data/logs/pipeline.jsonl`:
 | Event type | Level | Emitted when | Key `details` fields |
 | --- | --- | --- | --- |
 | `LLM_INPUT_SHAPE_REMEDIATED` | `INFO` | Pre-dispatch or handoff input drift is deterministically normalized | `scope`, `remediation_count`, `remediations` |
-| `LLM_RESPONSE_REMEDIATION_STARTED` | `INFO` | Attempt `1..N` begins after an invalid model output | `remediation_attempt`, `max_remediation_attempts`, `fault_cause`, `error_count`, `schema`, `role`, `cell_id`, `provider`, `model` |
+| `LLM_RESPONSE_REMEDIATION_STARTED` | `INFO` | Attempt `1..N` begins after an invalid model output | `remediation_attempt`, `max_remediation_attempts`, `fault_cause`, `error_count`, `schema`, `role`, `cell_id`, `provider`, `model`, `reasons_sha256` |
 | `LLM_RESPONSE_REMEDIATION_SUCCEEDED` | `INFO` | Attempt `1..N` produces a fully valid response | `remediation_attempt`, `max_remediation_attempts`, `fault_cause_resolved`, `schema`, `role`, `cell_id`, `provider`, `model` |
 | `LLM_RESPONSE_REMEDIATION_EXHAUSTED` | `WARNING` | All `N` remediation attempts fail validation | `remediation_attempts_tried`, `last_fault_cause`, `schema`, `role`, `cell_id`, `provider`, `model` |
+
+The events don't say why an answer was rejected, because these reasons quote the answer. They are in the
+private file `runs/<run-id>/data/logs/response-remediation/reasons.jsonl`, one line for each
+`LLM_RESPONSE_REMEDIATION_STARTED`, with the job, attempt, cell and remediation attempt, and with secrets
+redacted. `reasons_sha256` is the same in the event and in its line. It is `null` if the line couldn't be
+written; that doesn't stop the job.
 
 ## 3. Global call-site and boundary coverage matrix
 

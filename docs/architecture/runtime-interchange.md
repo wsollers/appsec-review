@@ -22,7 +22,7 @@ registered jobs and `appsec-review/job-contract/2` declarations from live `Job` 
 Run-wide state lives under `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`),
 `data/configuration/` (immutable resolved config snapshot), `data/guidance/<bundle-sha256>/`
 (hash-pinned worker guidance bundles), and `data/logs/` (`pipeline.jsonl`,
-`cyber-filter-rejections/`, telemetry). Every job instance writes inside
+`cyber-filter-rejections/`, `response-remediation/`, telemetry). Every job instance writes inside
 `runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` (with `<instance> = "default"` for
 singleton jobs and per-scope slugs for multi-project/multi-language jobs), separating internal
 `<task>/<step>/` forensics from published outputs under `out/<artifact_name>/`.

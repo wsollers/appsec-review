@@ -332,8 +332,12 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
                              facets: bool | str = False,
                              codeql_flows: Iterable[tuple[int, str, int | None, str]] = (), codeql_line: int = 5,
                              publish_v1_packages: bool = True,
-                             extra_components: Mapping[str, tuple[str, str]] | None = None) -> FixtureRun:
-    """``extra_components`` adds accepted components as ``{component_id: (root, manifest)}``."""
+                             extra_components: Mapping[str, tuple[str, str]] | None = None,
+                             encodings: Mapping[str, str] | None = None) -> FixtureRun:
+    """``extra_components`` adds accepted components as ``{component_id: (root, manifest)}``.
+
+    ``encodings`` names the encoding of the source files that are not UTF-8, by path.
+    """
     omit = frozenset(omit)
     unknown = omit - set(SHARDS)
     if unknown:
@@ -360,7 +364,7 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
         files.update(THIRD_PARTY_FILES)
     for path, (_language, text) in files.items():
         (target / path).parent.mkdir(parents=True, exist_ok=True)
-        (target / path).write_text(text, encoding="utf-8")
+        (target / path).write_text(text, encoding=(encodings or {}).get(path, "utf-8"))
     shuffle = random.Random(seed).shuffle if seed is not None else (lambda values: None)
     ids: dict[str, str] = {path: _identity(EntityKind.SOURCE_FILE, path) for path in files}
     identities: list[IndexIdentity] = []

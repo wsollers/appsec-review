@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -25,6 +27,7 @@ from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 
 from .cyber_filter import (
+    _append_jsonl_locked,
     is_cyber_refusal_exception,
     is_json_embedded_cyber_refusal,
     is_soft_cyber_refusal_text,
@@ -42,11 +45,13 @@ REMEDIATION_EXHAUSTED_EVENT = "LLM_RESPONSE_REMEDIATION_EXHAUSTED"
 MAX_PREVIOUS_RESPONSE_CHARS = 8_192
 MAX_FAULT_REASONS = 20
 MAX_REASON_CHARS = 360
-MAX_FIRST_ERROR_CHARS = 240
 
-_LAST_DIAGNOSTIC_FIRST_ERROR: ContextVar[str | None] = ContextVar(
-    "appsec_remediation_last_first_error",
-    default=None,
+REASONS_LOG = "data/logs/response-remediation/reasons.jsonl"
+REASONS_SCHEMA = "appsec-review/response-remediation-reasons/1"
+
+_LAST_DIAGNOSTIC_REASONS: ContextVar[tuple[str, ...]] = ContextVar(
+    "appsec_remediation_last_reasons",
+    default=(),
 )
 _SHORT_ROLE_RE = re.compile(r"[A-Za-z0-9_.:/@+-]{1,80}\Z")
 _NON_IDENT_RE = re.compile(r"[^a-z0-9_]+")
@@ -142,11 +147,25 @@ def _short_role_identifier(role: str) -> str:
     return "model_worker"
 
 
-def _bounded_first_error(text: str | None) -> str:
-    if not text:
-        return ""
-    scrubbed = scrub_provider_text(str(text), max_chars=512)
-    return " ".join(scrubbed.split())[:MAX_FIRST_ERROR_CHARS]
+def _keep_reasons(run_root: Path, reasons: Sequence[str], row: Mapping[str, Any]) -> str | None:
+    """Write why an answer was rejected to the run's private file, and return the hash the event names.
+
+    The reasons quote the answer, so they must not be in the event stream.
+    """
+    from appsec_review.observability.events import redact_secret_text
+
+    kept = [redact_secret_text(scrub_provider_text(str(reason))).encode("utf-8", "replace").decode()
+            for reason in reasons[:MAX_FAULT_REASONS]]
+    if not kept:
+        return None
+    digest = hashlib.sha256(json.dumps(kept).encode()).hexdigest()
+    try:
+        _append_jsonl_locked(Path(run_root) / REASONS_LOG, {
+            "schema": REASONS_SCHEMA, "timestamp": datetime.now(timezone.utc).isoformat(), **row,
+            "reasons": kept, "reasons_sha256": digest})
+    except Exception:
+        return None
+    return digest
 
 
 def _extract_soft_refusal_text(
@@ -407,7 +426,7 @@ def extract_output_fault_diagnostics(
     else:
         fault_cause = _classify_fault_cause(exc, bounded_reasons)
     answer_rejected("refused" if fault_cause == "cyber_policy_refusal" else "invalid")
-    _LAST_DIAGNOSTIC_FIRST_ERROR.set(_bounded_first_error(bounded_reasons[0]))
+    _LAST_DIAGNOSTIC_REASONS.set(bounded_reasons)
     prev = _bound_previous_response(raw_output if raw_output is not None else parsed_proposal)
     return FaultDiagnostics(
         fault_cause=fault_cause,
@@ -491,7 +510,7 @@ def emit_remediation_started(
     fault_cause: str,
     error_count: int,
     schema: str,
-    first_error: str | None = None,
+    reasons: Sequence[str] | None = None,
     role: str = "",
     cell_id: str = "",
     provider: str = "",
@@ -500,32 +519,43 @@ def emit_remediation_started(
     context: Any = None,
     job_id: str | None = None,
 ) -> None:
-    cached_first = _LAST_DIAGNOSTIC_FIRST_ERROR.get()
-    if first_error is None:
-        _LAST_DIAGNOSTIC_FIRST_ERROR.set(None)
-    resolved_first_error = _bounded_first_error(first_error if first_error is not None else cached_first)
+    """Record that a rejected answer is asked for again.
+
+    Without `reasons`, those of the last `extract_output_fault_diagnostics` in this context are kept.
+    """
+    last_reasons = _LAST_DIAGNOSTIC_REASONS.get()
+    _LAST_DIAGNOSTIC_REASONS.set(())
     target_root, run_id, ctx_job, attempt_id = _resolve_log_target(run_root, context)
     if target_root is None:
         return
     try:
         from appsec_review.observability.events import PipelineLog
+        details = {
+            "remediation_attempt": int(attempt),
+            "max_remediation_attempts": int(max_attempts),
+            "fault_cause": str(fault_cause)[:128],
+            "error_count": int(error_count),
+            "schema": str(schema)[:128],
+            "role": _short_role_identifier(role)[:128],
+            "cell_id": str(cell_id)[:128],
+            "provider": str(provider)[:64],
+            "model": str(model)[:128],
+        }
+        details["reasons_sha256"] = _keep_reasons(target_root, last_reasons if reasons is None else reasons, {
+            "run_id": run_id,
+            "job_id": job_id or ctx_job,
+            "attempt_id": attempt_id,
+            **{name: getattr(context, name, None) for name in ("step_id", "task_id", "package_id", "lane")},
+            "response_schema": details["schema"],
+            **{name: details[name] for name in ("role", "cell_id", "provider", "model", "remediation_attempt",
+                                                "fault_cause")},
+        })
         PipelineLog(target_root).write(
             REMEDIATION_STARTED_EVENT,
             run_id=run_id,
             job_id=job_id or ctx_job,
             attempt_id=attempt_id,
-            details={
-                "remediation_attempt": int(attempt),
-                "max_remediation_attempts": int(max_attempts),
-                "fault_cause": str(fault_cause)[:128],
-                "error_count": int(error_count),
-                "first_error": resolved_first_error,
-                "schema": str(schema)[:128],
-                "role": _short_role_identifier(role)[:128],
-                "cell_id": str(cell_id)[:128],
-                "provider": str(provider)[:64],
-                "model": str(model)[:128],
-            },
+            details=details,
         )
     except Exception:
         pass

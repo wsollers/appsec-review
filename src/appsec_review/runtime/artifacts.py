@@ -18,7 +18,7 @@ import uuid
 
 from appsec_review import private_index
 from appsec_review.fault_context import activity
-from appsec_review.interchange import GAP_SCHEMA, GapCode, ProducerGap
+from appsec_review.interchange import GAP_SCHEMA, ArtifactReference, GapCode, ProducerGap, artifact_reference_from_mapping
 from appsec_review.storage.atomic import atomic_bytes, atomic_json
 from appsec_review.storage.whole_file import read_file_bytes, read_file_text
 
@@ -449,6 +449,17 @@ def _gap_text(value: Any) -> str:
     return text.strip()
 
 
+def _evidence_refs(values: Any) -> tuple[ArtifactReference, ...]:
+    """The valid references of a gap. An invalid one is left out: it must not cost the gap or the job."""
+    found = []
+    for value in values if isinstance(values, (list, tuple)) else ():
+        try:
+            found.append(value if isinstance(value, ArtifactReference) else artifact_reference_from_mapping(value))
+        except (TypeError, ValueError):
+            continue
+    return tuple(found)
+
+
 def coerce_producer_gap(
     gap: ProducerGap | Mapping[str, Any] | str,
     *,
@@ -497,6 +508,7 @@ def coerce_producer_gap(
             scope_id=str(resolved_scope) if resolved_scope is not None else None,
             reason=reason,
             retryable=resolved_retryable,
+            evidence_refs=_evidence_refs(gap.get("evidence_refs")),
         )
     raise TypeError(f"unsupported gap value: {type(gap).__name__}")
 
@@ -613,6 +625,7 @@ def iter_instance_gaps(attempt_or_current_dir: Path) -> Iterator[ProducerGap]:
                 scope_id=item.get("scope_id"),
                 reason=str(item["reason"]),
                 retryable=bool(item.get("retryable", False)),
+                evidence_refs=_evidence_refs(item.get("evidence_refs")),
                 schema=str(item.get("schema", GAP_SCHEMA)),
             )
 

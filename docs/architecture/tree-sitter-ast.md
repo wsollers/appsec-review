@@ -34,6 +34,9 @@ ceilings. A single file larger than the scope-byte ceiling is excluded with a
 a partition containing only oversized files publishes unavailable coverage without dispatching
 a parser. Source sizes used for chunking cannot be negative.
 
+The parser reads UTF-8. A target file that the catalog lists as UTF-16 is left out in the same way,
+with a `utf_16_source_not_parsed` gap that names it.
+
 When the parser container runs out of memory, the job cuts the scope into two parts of about equal
 source size and parses each, again and again if needed (`TREE_SITTER_SCOPE_SPLIT`). Only a file that
 does not fit on its own stays without a syntax tree; the gap names the file and the cause. A parsed

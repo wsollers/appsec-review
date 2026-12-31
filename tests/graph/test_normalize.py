@@ -166,6 +166,25 @@ def test_locations_derive_bytes_with_exclusive_ends_and_symbols_sit_on_the_defin
     assert {fact.payload["result"]["caller"]["symbol"] for fact in calls} == {by_name["main"].identity.value}
 
 
+def test_utf_16_source_gives_the_same_facts_with_its_own_byte_ranges(synthetic) -> None:
+    data = SOURCE_BYTES.decode().encode("utf-16")
+    source = SourceFile.from_bytes(data)
+    result = _normalize(scope={**SCOPE, "files": [{"path": TARGET_PATH, "sha256": source.sha256}]},
+                        sources={TARGET_PATH: source})
+
+    def described(document, raw, encoding):
+        located = [(fact.family.value, _at(fact), fact.location) for fact in document.facts]
+        located += [(item.name, (item.location.start_line, item.location.start_column), item.location)
+                    for item in document.symbols]
+        return sorted((name, at, raw[place.start_byte:place.end_byte].decode(encoding)) for name, at, place in located)
+
+    assert described(result, data, "utf-16-le") == described(synthetic, SOURCE_BYTES, "utf-8")
+    texts, expected = ([{role: item["text"] for role, item in _operands(fact).items()}
+                        for fact in sorted(_family(document, "guard_fact"), key=_at)
+                        if fact.payload["result"].get("comparison")] for document in (result, synthetic))
+    assert texts == expected and any(any(item.values()) for item in texts)
+
+
 def test_relations_link_symbols_calls_sinks_guards_ranges_summaries_and_flows(synthetic) -> None:
     kinds = {(relation.kind, LogicalIdentity.parse(relation.source_id).kind.value,
               LogicalIdentity.parse(relation.target_id).kind.value) for relation in synthetic.relations}

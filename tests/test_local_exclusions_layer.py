@@ -526,7 +526,7 @@ def test_a_host_accepts_a_named_empty_table_of_a_named_database(tmp_path: Path) 
     assert local_exclusions_keys(tomllib.loads(layer.read_text())) == (
         "jobs.job_program_reachability.settings.accepted_empty_tables",)
     for wrong in (f'accepted_empty_tables = "{entry}"', 'accepted_empty_tables = ["input_parameters"]', "enabled = false",
-                  f'accepted_empty_tables = ["{entry[:64]}:inputs"]', f'accepted_empty_tables = ["{entry}"]\nattempts = 3'):
+                  f'accepted_empty_tables = ["{entry[:64]}:inputs"]', f'accepted_empty_tables = ["{entry}"]\nwait_timeout_seconds = 3'):
         with pytest.raises(ValueError, match="accepted_empty_tables"):
             load(wrong)
 
@@ -541,6 +541,24 @@ def test_a_host_accepts_a_named_empty_table_of_a_named_database(tmp_path: Path) 
     assert operational_changes(older, json.loads(declared.resolved_json))
     with pytest.raises(ValueError, match="clean_full_builds must be a list of database identities"):
         load('clean_full_builds = ["server"]')
+
+
+def test_a_host_gives_the_program_queries_more_disk_and_time(tmp_path: Path) -> None:
+    layer = tmp_path / "local-exclusions.toml"
+
+    def load(value: str):
+        layer.write_text(f"[jobs.job_program_reachability.settings]\n{value}\n", encoding="utf-8")
+        return load_config(ROOT / "appsec-review.toml", exclusions=layer)
+
+    base = load_config(ROOT / "appsec-review.toml")
+    raised = load("database_growth_mb = 204800\nquery_timeout_seconds = 14400")
+    assert raised.job("job_program_reachability").settings == {
+        **base.job("job_program_reachability").settings, "database_growth_mb": 204800, "query_timeout_seconds": 14400}
+    # A run that already started may take it.
+    assert operational_changes(json.loads(base.resolved_json), json.loads(raised.resolved_json))
+    for wrong in ("0", "true", '"200 GB"'):
+        with pytest.raises(ValueError, match="database_growth_mb must be a positive integer"):
+            load(f"database_growth_mb = {wrong}")
 
 
 def test_local_exclusions_raise_job_limits_as_a_same_run_change(tmp_path: Path) -> None:

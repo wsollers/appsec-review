@@ -267,6 +267,27 @@ def test_source_file_rejects_changed_bytes_and_maps_utf16_columns() -> None:
         cross_check([], CrossCheckInputs(), target_snapshot=SNAPSHOT, scope={}, sources={})
 
 
+@pytest.mark.parametrize("encoding,mark", [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")],
+                         ids=["little", "big"])
+def test_source_file_maps_lines_and_columns_of_utf_16_source(encoding, mark) -> None:
+    # In one byte order the bytes of U+0A0D U+0D0A hold a newline across two characters; that ends no line.
+    lines = ["a\u00e9\U0001f600b", "\u0a0d\u0d0a\u0a00\u000b", "last"]
+    data = mark + "\n".join(lines).encode(encoding)
+    source = SourceFile.from_bytes(data)
+    assert (source.utf_16, source.line_count) == (encoding, 3)
+    assert [data[start:source.line_end(number)].decode(encoding) for number, start in enumerate(source.line_starts, 1)
+            ] == ["\ufeff" + lines[0], *lines[1:]]
+    # The mark is the first column of line 1; the emoji takes two columns and is never cut in half.
+    assert [source.offset(1, column) for column in range(1, 9)] == [0, 2, 4, 6, 10, 10, 12, None]
+    assert source.offset(3, 5) == len(data) and source.offset(3, 6) is None
+    assert source.encode("b") == "b".encode(encoding)
+
+
+def test_source_file_treats_malformed_utf_16_as_before() -> None:
+    source = SourceFile.from_bytes(b"\xff\xfea\nb")
+    assert (source.utf_16, source.line_starts, source.line_end(1)) == (None, (0, 4), 3)
+
+
 # --------------------------------------------------------------------------- tree-sitter (T-5016)
 
 

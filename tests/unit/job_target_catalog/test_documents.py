@@ -210,7 +210,7 @@ def test_document_index_binds_limits_releases_byte_spans_links_and_complete_cove
             "chunk_bytes": settings.max_chunk_bytes, "parse_depth": settings.max_parse_depth,
             "parse_nodes": settings.max_parse_nodes}},
         "parser_identity": f"{catalog.PARSER_IDENTITY}:fixture/1",
-        "normalizer_identity": "retrieval-normalizer/1", "mapping_identity": "source-line-exact/1",
+        "normalizer_identity": "retrieval-normalizer/1", "mapping_identity": "source-line-exact/2",
     }
     [builder] = builders
     assert result["item_count"] == 6 and result["link_count"] == 1 and result["gaps"] == []

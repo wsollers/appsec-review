@@ -251,7 +251,7 @@ def test_database_job_derives_runtime_on_the_receipt_image(monkeypatch, shipped,
     assert {k: v for k, v in request.items() if k != "build_image_metadata"} == {
         "build_image_tag": image["image_tag"], "build_image_id": image["image_id"],
         "runtime_user": image["user"], "scope_id": scope.scope_id,
-        "build_image_derived_from": image["base_image_id"] if customized else None}
+        "build_image_derived_from": image["base_image_id"] if customized else None, "windows": False}
     assert isinstance(request["build_image_metadata"], dict)
     identity = resolver(shipped, "derive", tmp_path).declared_identity(
         build_image_id=image["image_id"], runtime_user=image["user"])

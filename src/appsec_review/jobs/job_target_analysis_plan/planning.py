@@ -2269,7 +2269,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             max_attempts=eff_remediation,
             fault_cause=diag.fault_cause,
             error_count=len(bounded_reasons),
-            first_error=bounded_reasons[0] if bounded_reasons else "",
+            reasons=bounded_reasons,
             schema=current.schema,
             role=_planning_role_id(current.role),
             provider=current.provider,

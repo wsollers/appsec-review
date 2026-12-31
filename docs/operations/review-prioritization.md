@@ -196,9 +196,9 @@ Recompute old composite artifacts through the normal admitted rerun; do not rela
 
 ## Coverage limits
 
-- Scored languages: C, C++, Java, C#, Go, JavaScript, TypeScript/TSX, Rust, PHP, Ruby
+- Scored languages: C, C++, Java, C#, Go, JavaScript, TypeScript/TSX, Rust, PHP, Ruby, Python
   (`SCORED_LANGUAGES` in `job_review_prioritization/job.py`). Other inventory
-  languages, including Python, are `language_not_scored` gaps.
+  languages, for example Shell, are `language_not_scored` gaps.
 - A truncated or unparsed syntax tree removes the file from scoring (`ast_truncated`,
   `ast_unavailable`). Raise the Tree-sitter node bounds in `[jobs.job_tree_sitter_ast.settings]` and
   rerun from `job_tree_sitter_ast` to cover large files.

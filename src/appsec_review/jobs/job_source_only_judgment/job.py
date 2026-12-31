@@ -106,8 +106,6 @@ def _load(unit: UnitContext) -> dict[str, Any]:
     if not _settings(job).enabled:
         return {"enabled": False, "findings": 0, "terminal_status": ProducerStatus.NOT_APPLICABLE.value}
     findings, left_out = load_findings(job, gap)
-    if not findings and not left_out and not _published(job):
-        gap("the review published no claims, so there was no finding to judge")
     briefs, states = unit.unit_root / "briefs.json", unit.unit_root / "review-states.json"
     atomic_json(briefs, {"findings": [{"claim_id": item.claim_id, "brief": item.brief} for item in findings]})
     atomic_json(states, {"left_out": left_out, "states": {
@@ -120,13 +118,6 @@ def _load(unit: UnitContext) -> dict[str, Any]:
 def _status(gaps: bool) -> str:
     """The gaps themselves are recorded where they happen; repeated in a unit's result they would count twice."""
     return (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value
-
-
-def _published(job: JobContext) -> bool:
-    try:
-        return bool(job.inputs(CLAIM_LEDGER))
-    except FileNotFoundError:
-        return False
 
 
 class _Outage:
