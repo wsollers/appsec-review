@@ -112,11 +112,28 @@ Source: [job](../../src/appsec_review/jobs/job_input_route_index/job.py),
 
 ### `index`
 
-One store after the other, each in a process of its own with a memory limit. The index gets the hash of its store.
+1. Take the published store of each C++ database. Name a database without one as a gap.
+2. For one store after the other, start a process of its own with a memory limit and a time limit.
+3. Collect the places where input enters, and search the known calls from them for the shortest way to each function.
+4. Write the index with the hash of its store, and count entry places and functions with a route.
 
 ### `acceptance`
 
-Publishes the summary with one row for each build and records the gaps.
+1. Record a gap for each build without an index and for what the stores themselves lack.
+2. Publish the summary with one row for each build.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  databases["list of finished C++ databases"] --> job["job_input_route_index"]
+  store["program store of job_program_reachability"] --> job
+  job --> index["index for each build"] --> tool["query_input_routes"]
+  job --> summary["summary and gaps"] --> tool
+  store --> tool
+  tool --> reviewers["club, inference review and both verifiers"]
+  index --> order["order of the club's areas"]
+```
 
 ## Settings
 

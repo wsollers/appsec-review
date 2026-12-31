@@ -56908,7 +56908,7 @@
     "src/appsec_review/jobs/job_independent_review_club/area_preview.py": "f854cafd75983ae24dc6c20a6dbaf03008eef42ddb21efba8714f0fb108cb9a6",
     "src/appsec_review/jobs/job_independent_review_club/area_slices.py": "fa766980d15189daba5267d2eb03eb70bb644b3642905b6369517924bceda092",
     "src/appsec_review/jobs/job_independent_review_club/coordination.py": "a9f90086115e94b51b56d77b0aa9c91d8055e6bc1504f64808c88337fa2c7a12",
-    "src/appsec_review/jobs/job_independent_review_club/dissection_scope.py": "6602657dcde5fbea377e29c30831afb74e80bd103535c6864be9564c04602355",
+    "src/appsec_review/jobs/job_independent_review_club/dissection_scope.py": "653651cb8d146891143d935076879b88843f3676c5d4175cc49947882b1ef3fb",
     "src/appsec_review/jobs/job_independent_review_club/job.py": "a87c76a70b42da1defb67205e2c69b08e1e33559c771e3e2da5379b586a320f0",
     "src/appsec_review/jobs/job_independent_review_club/manager.py": "c60509d06432856ab72d6180e8b2dc89bdf35e45df48c34f7b0737d841382530",
     "src/appsec_review/jobs/job_independent_review_club/publication.py": "dd265293e85882018741bc99be941d2673c7cc8be9312a36c4b084379283b6e3",
