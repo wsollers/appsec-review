@@ -36,7 +36,8 @@ from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, 
 from appsec_review.review.provider_outage import ProviderOutageError
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
-from appsec_review.review.verifier_models import finding_words
+from appsec_review.review.verifier_facts import VerifierFacts
+from appsec_review.review.verifier_models import DISAGREES, finding_words
 from appsec_review.review.verifier_pair import VerifierPanel, verifier_summary
 from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config
 from tests.fixtures.inference_review.builder import build_accepted_index_set
@@ -508,8 +509,9 @@ OPUS, NEON = "claude-opus-5.6", "gemini-4-neon"
 NOT_SEEN = "The body of the wrapper that starts the job"
 
 
-def _two_verifiers(prepared, answers, *, streaming: bool, rounds: int | None = None, **request):
-    """Run the CI claim's team with two verifiers; ``answers`` maps a model to what its verifier does."""
+def _two_verifiers(prepared, answers, *, streaming: bool, rounds: int | None = None,
+                   verifiers=("verifier", "verifier_second"), **request):
+    """Run the CI claim's team with two verifiers, or those named; ``answers`` maps a model to what its verifier does."""
     settings = prepared.settings
     models = MappingProxyType({
         **settings.models, "default": replace(settings.models["default"], model=NEON),
@@ -534,7 +536,7 @@ def _two_verifiers(prepared, answers, *, streaming: bool, rounds: int | None = N
     recording = Recording(infer)
     ctx = prepared.context(
         recording, models=models,
-        verification=replace(settings.verification, independent_verifiers=("verifier", "verifier_second")),
+        verification=replace(settings.verification, independent_verifiers=verifiers),
         rounds=replace(settings.rounds, max_rounds=rounds or (1 if streaming else 2), stable_rounds_required=1), **request)
     result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
     [claim] = result.claims
@@ -542,7 +544,8 @@ def _two_verifiers(prepared, answers, *, streaming: bool, rounds: int | None = N
     panel = VerifierPanel.from_rows(ctx.settings.verifier_slots(), rows)
     decision = adjudicate(claim, result.relations, any(row["independent"] for row in rows),
                           claim.affected_entities,
-                          verifier_panel=panel, judge_verdicts=result.judge_verdicts, r3_tiebreak_enabled=True)
+                          verifier_panel=panel, judge_verdicts=result.judge_verdicts, r3_tiebreak_enabled=True,
+                          verifier_facts=VerifierFacts.from_rows(ctx.settings.verifier_slots(), rows))
     return recording, result, rows, decision
 
 
@@ -568,6 +571,20 @@ def test_two_verifiers_decide_a_claim_together(prepared, streaming, answers, sta
     if answers.get(OPUS) == "undecided":
         [said] = [item for item in decision.verifier_panel["verifiers"] if item["result"] == "undecided"]
         assert said["reason"].endswith(f"it said that this was missing: {NOT_SEEN}")
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "batch"])
+@pytest.mark.parametrize("answer", ["reject", "confirm"])
+def test_the_rejection_of_a_single_verifier_leaves_the_claim_open(prepared, streaming, answer) -> None:
+    _recording, _result, rows, decision = _two_verifiers(
+        prepared, {OPUS: answer}, streaming=streaming, verifiers=("verifier",))
+    assert decision.verifier_panel is None and all("verifier" not in row for row in rows)
+    assert {row["sole_verifier"]["disposition"] for row in rows} == {"contradicted" if answer == "reject" else "confirmed"}
+    if answer == "confirm":
+        assert decision.state.value == "confirmed" and decision.verifier_objection is None
+        return
+    assert decision.state.value == "insufficient_evidence" and decision.verifier_objection["cited"]
+    assert DISAGREES in {gap.reason for gap in decision.gaps}
 
 
 @pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "batch"])

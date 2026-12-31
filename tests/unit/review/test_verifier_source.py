@@ -460,7 +460,7 @@ def test_a_later_look_in_a_lane_holds_what_the_earlier_verifiers_named_as_missin
     monkeypatch.setattr(teams, "_verifier_profiles", lambda *_args, **_options: [SimpleNamespace(max_input_tokens=500_000)])
     at = {"path": "src/parser.cpp", "start_line": 200, "end_line": 200}
     ctx = SimpleNamespace(core=core, index_names=("source", "graph"), issue_gate=None, location=lambda _entity: at)
-    claim = SimpleNamespace(affected_entities=("sink",), preconditions=())
+    claim = SimpleNamespace(affected_entities=("sink",), preconditions=(), statement="copy")
     view = SimpleNamespace(document={"source": []}, with_extra=lambda ids: ("view", {name: f"K{at}" for at, name in enumerate(ids)}))
     work = SimpleNamespace(lane=Lane.HUNT)
     first = teams._verifier_source(ctx, work, claim, view)

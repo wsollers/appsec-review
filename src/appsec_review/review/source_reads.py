@@ -31,7 +31,8 @@ _FEW_FILES = 12                     # a name in more files is common: its uses a
 _CUT_LINES = 12                     # lines shown in part that a row lists with the place to read on
 _CUT_BYTES = 40                     # what one of them holds
 _AROUND_USE = 200                   # characters before and after a use in a line that is too long to show whole
-_KEPT_EXTENTS = 256
+_KEPT_EXTENTS = 8192             # three values for each function of a file
+_KEPT_SHOWN = 256
 _KEPT_WORDS = 4096
 
 Function = tuple[int, int, str | None]
@@ -46,6 +47,7 @@ class SourceReads(AcceptedFunctionSources):
         self._shown: OrderedDict[tuple[str, str], ShownLines] = OrderedDict()
         self._named_in: dict[str, tuple[str, ...]] = {}
         self._extents_lock = threading.Lock()
+        self.kept: dict[str, Any] = {}          # what others work out from the same source, for the whole job
 
     # -- requests ---------------------------------------------------------------------------------------
     def answer(self, parameters: Mapping[str, Any], *, indexes: Iterable[str], max_lines: int,
@@ -114,7 +116,15 @@ class SourceReads(AcceptedFunctionSources):
     def files_like(self, path: str) -> list[str]:
         """The files whose path ends like this one."""
         path = path.replace("\\", "/").removeprefix("./").casefold()
-        return sorted(known for known in self._paths if known.casefold().endswith("/" + path) or known.casefold() == path)
+        return sorted(known for known in self._by_file_name.get(path.rpartition("/")[2], ())
+                      if known.casefold().endswith("/" + path) or known.casefold() == path)
+
+    @cached_property
+    def _by_file_name(self) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for path in self._paths:
+            found.setdefault(path.casefold().rpartition("/")[2], []).append(path)
+        return found
 
     @cached_property
     def _paths(self) -> frozenset[str]:
@@ -141,7 +151,7 @@ class SourceReads(AcceptedFunctionSources):
         with self._extents_lock:
             kept = self._shown.pop(key, None) or ShownLines(file.path, file.lines)
             self._shown[key] = kept
-            while len(self._shown) > _KEPT_EXTENTS:
+            while len(self._shown) > _KEPT_SHOWN:
                 self._shown.popitem(last=False)
         return kept.lines(first, last)
 
@@ -305,7 +315,7 @@ class SourceReads(AcceptedFunctionSources):
                 for item in self.functions(file):
                     if item[2] is not None and short_name(item[2]) == word:
                         found[(path, item[0])] = (file, *item)
-        everything = [found[key] for key in sorted(found) if not _initializes(found[key][0].lines, found[key][1], word)]
+        everything = [found[key] for key in sorted(found) if not initializes(found[key][0].lines, found[key][1], word)]
         if name == word:
             return everything, True
         owner = short_name(name[:-len(word)].rstrip(":.")) if name.endswith(word) else ""
@@ -447,7 +457,7 @@ def _declaration_end(file: _File, line: int) -> int:
     return len(file.lines)
 
 
-def _initializes(lines: Sequence[str], line: int, word: str) -> bool:
+def initializes(lines: Sequence[str], line: int, word: str) -> bool:
     """Whether the line gives a member its first value in the list before a constructor's body, which looks like the
     start of a function of that name."""
     if not re.match(rf"\s*[:,]?\s*{re.escape(word)}\s*[({{]", lines[line - 1]):

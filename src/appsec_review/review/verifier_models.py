@@ -11,6 +11,8 @@ _FAMILY_PREFIXES = (("gemini", "google"), ("claude", "anthropic"), ("gpt", "open
 ONE_VERIFIER = "one verifier checked this claim"
 UNCHECKED = "confirmed_without_machine_check"      # the joint result, and the label of the finding package
 UNCHECKED_WORDS = "confirmed by all verifiers, machine check missing"
+DISAGREES = "not confirmed: the verifier disagrees"          # the end of a claim whose only verifier rejects it
+UNREAD_WORDS = "confirmed, but code where the value comes in was not read"
 RESULT_WORDS = {"confirm": "confirms", "reject": "rejects", "undecided": "cannot tell", "missing": "no answer"}
 
 

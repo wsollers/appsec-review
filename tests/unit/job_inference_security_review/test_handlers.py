@@ -1090,7 +1090,10 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
 
 
 @pytest.mark.usefixtures("lookups_in_process")
-def test_a_split_between_two_verifiers_is_published_apart_from_the_confirmed(_packages_template, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("second", ["second-model", None], ids=["two-verifiers", "one-verifier"])
+def test_a_claim_that_a_verifier_rejects_is_published_apart_from_the_confirmed(
+        _packages_template, tmp_path, monkeypatch, second) -> None:
+    slots = ("verifier", "verifier_second") if second else ("verifier",)
     monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
     config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
     config_path.write_text(config_path.read_text().replace("allow_missing_reachability = true", (
@@ -1100,7 +1103,7 @@ def test_a_split_between_two_verifiers_is_published_apart_from_the_confirmed(_pa
         settings, lanes=replace(settings.lanes, hunt_max_units=0),
         models=MappingProxyType({**settings.models, "verifier_second": replace(
             settings.models["verifier"], model="second-model")}),
-        verification=replace(settings.verification, independent_verifiers=("verifier", "verifier_second")))
+        verification=replace(settings.verification, independent_verifiers=slots))
     scripted = ScriptedInfer({"ids": _packages_template.ids})
     undecided = _fast_infer(scripted)
 
@@ -1122,9 +1125,9 @@ def test_a_split_between_two_verifiers_is_published_apart_from_the_confirmed(_pa
 
     handoff = _read(job_ctx.run_root, outputs["publication.publish_handoff"]["artifact"])
     results = json.loads((job_ctx.run_root / handoff["verifier_results"]["path"]).read_text(encoding="utf-8"))
-    assert [slot["model"] for slot in results["verifiers"]][1] == "second-model"
-    assert [row["outcome"] for row in results["claims"]] == ["verifiers_disagree"]
-    assert {entry["result"] for entry in results["claims"][0]["verifiers"]} == {"reject", "undecided"}
+    assert [slot["model"] for slot in results["verifiers"]][1:] == [second][:len(slots) - 1]
+    assert [row["outcome"] for row in results["claims"]] == ["verifiers_disagree" if second else "verifier_disagrees"]
+    assert {entry["result"] for entry in results["claims"][0]["verifiers"]} == {"reject", *(["undecided"] if second else [])}
     assert handoff["accounting"]["claims_by_state"]["confirmed"] == 0
     assert handoff["finding_packages"] == handoff["score_packages"] == handoff["remediation_intake"] == []
 

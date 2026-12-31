@@ -552,6 +552,39 @@ def test_a_lead_is_real_only_when_both_verifiers_say_so(
     assert info.rationale == ("model-0: reason 0; model-1: reason 1")
 
 
+@pytest.mark.parametrize(("limits", "status", "stance"), [
+    ({"disposition": "contradicted"}, STATUS_UNDETERMINED, "not confirmed: the verifier disagrees"),
+    ({"unread": ["src/load.cpp:7 in LoadImage"]}, STATUS_UNDETERMINED,
+     "confirmed, but code where the value comes in was not read"),
+    ({}, STATUS_REAL_ISSUE, "confirmed")])
+def test_a_lead_that_a_single_verifier_leaves_open_is_undetermined(
+    tmp_path: Path, limits: dict[str, Any], status: str, stance: str) -> None:
+    claim_id, entity, cell = "claim-" + "1" * 64, "asr:symbol:one", "cell-" + "c" * 64
+    relations = [{**_rel_json(claim_id, entity, predicate, "supports", number), "producing_cell_id": "cell-" + "d" * 64}
+                 for number, predicate in enumerate(("affected_construct", "attacker_input_control",
+                                                     "source_to_sink_reachability", "missing_or_ineffective_guard",
+                                                     "security_impact"), 1)]
+    answer = {"name": "independent_verifier", "provider": "p", "model": "model-0", "answered": True, "blind": True,
+              "position": 0, "rationale": "the loader rejects it", "reason": None,
+              "disposition": limits.get("disposition", "confirmed")}
+    row = {"verifier_cell_id": cell, "verifier_status": "succeeded", "sole_verifier": answer,
+           **({"checks_elsewhere": {"unread": limits["unread"], "places": [], "not_covered": []}} if "unread" in limits else {})}
+    receipt = tmp_path / "receipt.json"
+    _write_json(receipt, {"result": {"proposed_disposition": answer["disposition"], "rationale": answer["rationale"]}})
+    item = {"proposition": {"proposition_id": "prop-1"}, "granted_entities": [entity], "relations": relations,
+            "claim": {"affected_entities": [entity], "claim_id": claim_id, "duplicate_of": None, "lane": "hunt",
+                      "origin_cell_ids": [], "package_id": "independent_club:prop-1", "preconditions": [],
+                      "schema": "appsec-review/claim/1", "security_predicate": "command_injection",
+                      "state": "proposed", "statement": "s", "weakness_cwe": "CWE-78"},
+            "verifier_independent": True, "sole_verifier_rows": [row], "verifier_receipt_ref": {"path": receipt.name}}
+    info = _tracker_common._preverified_item_to_info(
+        tmp_path, item, seen_claim_ids=set(), all_board_entities={entity}, warrants_enabled=False,
+        stage_label="preverified")
+    assert (info.status, info.verifier_disposition) == (status, stance)
+    assert "the loader rejects it" in info.rationale
+    assert ("src/load.cpp:7 in LoadImage" in " ".join(info.gaps)) is ("unread" in limits)
+
+
 def test_critical_sast_strict_noise_exclusion_deduplication_and_status_transitions(tmp_path: Path) -> None:
     run_root = tmp_path / "runs" / "2026-12-17-sast"
     out_dir = tmp_path / "sast-out"

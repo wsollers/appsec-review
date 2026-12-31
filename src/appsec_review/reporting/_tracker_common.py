@@ -23,7 +23,8 @@ from appsec_review.review.ledger import claim_from_json, gap_from_json, relation
 from appsec_review.review.models import ClaimState
 from appsec_review.review.secret_redaction import redact_diff_for_people, redact_source_for_people
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
-from appsec_review.review.verifier_models import UNCHECKED, UNCHECKED_WORDS, VerifierSlot
+from appsec_review.review.verifier_facts import VerifierFacts, objection_of, objection_words, unread_of
+from appsec_review.review.verifier_models import DISAGREES, UNCHECKED, UNCHECKED_WORDS, UNREAD_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row, standing_answers
 from appsec_review.review.warrants import warrant_from_json
 
@@ -926,6 +927,8 @@ def _preverified_item_to_info(
             warrants=warrants if warrants_enabled else None,
             warrant_policy_enabled=warrants_enabled,
             verifier_panel=panel,
+            verifier_facts=VerifierFacts.from_rows(
+                () if panel is None else panel.slots, raw_item.get("verifiers") or raw_item.get("sole_verifier_rows") or ()),
         )
         seen_claim_ids.add(claim.claim_id)
     except Exception:
@@ -939,6 +942,11 @@ def _preverified_item_to_info(
     )
     v_disp, rationale = _extract_verifier_rationale(receipt_doc) if panel is None else _panel_words(
         panel, adj.verifier_panel)
+    if adj.verifier_objection is not None:
+        v_disp, rationale = DISAGREES, objection_words({"verifier_objection": adj.verifier_objection})
+    held_back = bool(unread_of({"checks_elsewhere": adj.checks_elsewhere}))
+    if held_back:
+        v_disp = UNREAD_WORDS
     v_status_raw = str(raw_item.get("verifier_status") or "succeeded")
 
     primary_loc: str | None = None
@@ -963,7 +971,7 @@ def _preverified_item_to_info(
 
     adj_state = adj.state.value
     v_disp_norm = (v_disp or "").strip().lower()
-    if v_status_raw != "succeeded":
+    if v_status_raw != "succeeded" or held_back:
         tri_status = STATUS_UNDETERMINED
     elif panel is not None:
         tri_status = _status_from_claim_state(adj_state)
@@ -971,9 +979,9 @@ def _preverified_item_to_info(
         ClaimState.CONTRADICTED,
         ClaimState.NOT_REACHABLE,
         ClaimState.NOT_EXPLOITABLE_IN_OBSERVED_CONFIGURATION,
-    } or v_disp_norm in {"contradicted", "refuted", "falsified"}:
+    }:
         tri_status = STATUS_NOT_AN_ISSUE
-    elif v_disp_norm == "insufficient_evidence":
+    elif v_disp_norm in {"insufficient_evidence", "contradicted", "refuted", "falsified"}:
         tri_status = STATUS_UNDETERMINED
     elif adj.state is ClaimState.CONFIRMED:
         tri_status = STATUS_REAL_ISSUE
@@ -1517,6 +1525,10 @@ def collect_downstream_decisions(
         poc_attempt=poc_att,
         final_attempt=fin_att,
     )
+    held_back: set[str] = set()         # claims that stay unconfirmed because of code that was not read
+
+    def _status_of(cid: str, state: str | None, *, bucket: str | None = None) -> str:
+        return STATUS_UNDETERMINED if cid in held_back else _status_from_claim_state(state, bucket=bucket)
 
     def _record_digest(path: Path | None) -> None:
         if path is not None and path.is_file():
@@ -1654,7 +1666,9 @@ def collect_downstream_decisions(
                 f_id = str(row["promoted_finding_package_id"]) if row.get("promoted_finding_package_id") else None
                 if cid and f_id:
                     snap.link_claim_finding(cid, f_id)
-                tri = _status_from_claim_state(state_val)
+                if unread_of(row):
+                    held_back.add(cid)
+                tri = _status_of(cid, state_val)
                 prev = snap.club_by_prop.get(pid)
                 rec_ref = row.get("verifier_receipt")
                 rec_doc = (
@@ -1665,6 +1679,10 @@ def collect_downstream_decisions(
                 panel = _verifier_panel_of_item(row)
                 v_disp, rationale = _extract_verifier_rationale(rec_doc) if panel is None else _panel_words(
                     panel, row.get("verifier_panel"))
+                if objection_of(row) is not None:
+                    v_disp, rationale = DISAGREES, objection_words(row)
+                elif cid in held_back:
+                    v_disp = UNREAD_WORDS
                 if rationale is None and prev is not None:
                     rationale = prev.rationale
                 if v_disp is None and prev is not None:
@@ -1789,8 +1807,14 @@ def collect_downstream_decisions(
                 crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
                 crec.state = st
                 crec.deciding_row = str(row.get("deciding_row") or crec.deciding_row or "") or None
-                crec.status = _status_from_claim_state(st)
+                if unread_of(row):
+                    held_back.add(cid)
+                crec.status = _status_of(cid, st)
                 crec.stage = "isr_adjudicated"
+                if objection_of(row) is not None:
+                    crec.verifier_stance, crec.rationale = DISAGREES, objection_words(row)
+                elif cid in held_back:
+                    crec.verifier_stance = UNREAD_WORDS
 
         bas_path = isr_att.out_dir / "review_decisions" / "blue-adjudication-summary.json"
         bas_doc = safe_read_json(bas_path)
@@ -1850,7 +1874,7 @@ def collect_downstream_decisions(
                                 snap.link_claim_finding(str(sc), crec.finding_package_id)
                 if fdoc.get("state"):
                     crec.state = str(fdoc["state"])
-                    crec.status = _status_from_claim_state(crec.state, bucket=str(fdoc.get("bucket") or ""))
+                    crec.status = _status_of(cid, crec.state, bucket=str(fdoc.get("bucket") or ""))
                     crec.stage = "scores_and_findings"
                 ind_blk = fdoc.get("independence")
                 if isinstance(ind_blk, Mapping) and "independent" in ind_blk and crec.verifier_independent is None:
@@ -1913,7 +1937,9 @@ def collect_downstream_decisions(
                         "lead_review_blocked",
                     }
                     if any(s in _POSITIVE_CLAIM_STATES for s in fstates):
-                        ost.status = STATUS_REAL_ISSUE
+                        ost.status = STATUS_REAL_ISSUE if any(
+                            cr.status == STATUS_REAL_ISSUE for cr in c_recs) or held_back.isdisjoint(
+                            ost.claim_ids) else STATUS_UNDETERMINED
                         ost.stage = "isr_adjudicated"
                         ost.adjudicated_state = next(s for s in fstates if s in _POSITIVE_CLAIM_STATES)
                     elif fstates and all(s in _NEGATIVE_CLAIM_STATES for s in fstates):
@@ -2088,7 +2114,7 @@ def collect_downstream_decisions(
                 if fid:
                     snap.link_claim_finding(cid, fid)
                 st = str(item.get("state") or ("confirmed" if bucket_label == "publishable" else ""))
-                tri = _status_from_claim_state(st, bucket=bucket_label if bucket_label == "publishable" else None)
+                tri = _status_of(cid, st, bucket=bucket_label if bucket_label == "publishable" else None)
                 crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
                 crec.status = tri
                 crec.stage = f"final_report:{bucket_label}"
@@ -2248,7 +2274,7 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
 
         if verifiers_required is None:
             c_status = STATUS_UNDETERMINED
-        elif v_norm in {"contradicted", "refuted", "falsified"} or (
+        elif (verifiers_required > 1 and v_norm in {"contradicted", "refuted", "falsified"}) or (
             verifiers_required == 1 and b_norm == "contradicts" and j_norm == "blue_correct"
         ):
             c_status = STATUS_NOT_AN_ISSUE

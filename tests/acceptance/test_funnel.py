@@ -12,6 +12,8 @@ from pathlib import Path
 import shutil
 import sqlite3
 
+import pytest
+
 from appsec_review.acceptance import funnel
 from appsec_review.acceptance.answer_key import Defect
 
@@ -245,7 +247,8 @@ def test_each_defect_stops_for_its_own_reason(tmp_path: Path) -> None:
         assert [stage.stage for stage in item.stages] == list(funnel.STAGES)
 
 
-def test_a_claim_the_verifiers_disagree_on_stops_there_and_not_at_the_judge(tmp_path: Path) -> None:
+@pytest.mark.parametrize("outcome", ["verifiers_disagree", "verifier_disagrees"])
+def test_a_claim_the_verifiers_disagree_on_stops_there_and_not_at_the_judge(tmp_path: Path, outcome: str) -> None:
     root, keys = synthetic(tmp_path)
     ledger = next(root.rglob("ledger.jsonl"))
     ledger.write_text(ledger.read_text(encoding="utf-8") + json.dumps({
@@ -254,9 +257,9 @@ def test_a_claim_the_verifiers_disagree_on_stops_there_and_not_at_the_judge(tmp_
     assert by_id(funnel.evaluate_funnel(root, keys))["insufficient"].stopped_because == "judge_sided_with_blue"
 
     (root / ATTEMPT / "verifier-results.json").write_text(json.dumps({
-        "claims": [{"claim_id": "claim-insuff", "outcome": "verifiers_disagree"}]}), encoding="utf-8")
+        "claims": [{"claim_id": "claim-insuff", "outcome": outcome}]}), encoding="utf-8")
     report = by_id(funnel.evaluate_funnel(root, keys))
-    assert report["insufficient"].stopped_because == "verifiers_disagree"
+    assert report["insufficient"].stopped_because == outcome
     assert report["judge_blue"].stopped_because == "judge_sided_with_blue"
 
 

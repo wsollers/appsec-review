@@ -745,6 +745,43 @@ def _confirm(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
     }}, input_tokens=100, output_tokens=50)
 
 
+def test_a_club_statement_that_the_only_verifier_rejects_stays_open_and_is_not_promoted(tmp_path: Path) -> None:
+    held, _ = _make_proposition("held", statement="The user name reaches the shell.")
+    rejected, _ = _make_proposition("rejected", statement="The row count passes the array.", cwe_id="CWE-787",
+                                   security_predicate=SecurityPredicate.MEMORY_CORRUPTION)
+    fx = _build_club_bridge_fixture(tmp_path, propositions=[held, rejected])
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        answer = _confirm(req, timeout_seconds=timeout_seconds)
+        if req.task_input["input"]["claim"]["proposition_id"] == rejected.proposition_id:
+            result = answer.proposal["result"]
+            result.update(disposition="contradicted", why="The loader rejects the count.")
+            result["per_predicate"]["security_impact"] = {      # no obligation of the claim, so it decides nothing by itself
+                "stance": "contradicts", "cites": [_labels_by_kind(req)["symbol"]], "why": "Such a count never arrives."}
+        return answer
+
+    res = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"])
+
+    assert res is not None
+    rows = {row["proposition_id"]: row for row in read_bound_json(fx["run_root"], res.report_ref)["propositions"]}
+    kept, row = rows[held.proposition_id], rows[rejected.proposition_id]
+    assert "verifier_objection" not in kept and kept["state"] in {"supported", "confirmed"}
+    assert row["state"] == "insufficient_evidence"
+    assert "The loader rejects the count." in row["verifier_objection"]["reason"]
+    assert [cited["predicate"] for cited in row["verifier_objection"]["cited"]] == ["security_impact"]
+
+    handoff = _write_bound_ref(
+        fx["run_root"], "jobs/job_inference_security_review/default/attempt_0001/out/scores_and_findings/inference-review-handoff.json",
+        {"schema": "appsec-review/inference-review-handoff/3", "run_id": fx["run_root"].name,
+         "independent_club_verification": {key: res.report_ref[key] for key in ("path", "sha256")}})
+    _publish_completed_instance(fx["run_root"], "job_inference_security_review", outputs={"publication.publish_handoff": {
+        "schema": "appsec-review/inference-security-review-result/1", "artifact": handoff,
+        "independent_club_verification": res.report_ref}})
+    assert {item["claim_id"] for item in load_promoted_club_findings(fx["run_root"]).findings.values()} == {kept["claim_id"]}
+
+
 @pytest.mark.parametrize("lane_says", ["something else", "the same", None])
 def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp_path: Path, lane_says: str | None) -> None:
     """Here the lane's claim was contradicted. That says something about a club statement only if it is the same one."""

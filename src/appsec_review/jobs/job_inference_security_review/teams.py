@@ -262,7 +262,9 @@ from appsec_review.review.teams import (
 )
 from appsec_review.review.asked_source import Lines, lines_shown, next_source, reads_of, texts_of, together
 from appsec_review.review.source_reads import source_reads
+from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import HANDED_SOURCE, VerifierContext, claim_context
+from appsec_review.review.verifier_facts import SOLE_VERIFIER, VerifierFacts, checks_row, sole_answer
 from appsec_review.review.verifier_models import (
     VerifierSlot, models_beside, panel_slots, stand_in_allowed, stand_ins_for,
 )
@@ -1265,6 +1267,7 @@ class _Cell:
     effective_fallback: ModelProfileSettings | None = None
     profile_override: ModelProfileSettings | None = None
     verifier_slot: str | None = None     # which of several configured verifiers this cell is; None with one
+    checks: ValueChecks | None = None    # verifier cells: the checks elsewhere that its request shows or names
     _cell_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1324,7 +1327,8 @@ class _VerifierSource:
         """The arguments of the verifier cells. Only their view can name what is added here."""
         handed = self.context.identities
         labelled, labels = view.with_extra(handed) if handed else (view, {})
-        return {"view": labelled, "task_input": {**task_input, **self.context.task_input(labels)}, "extra_entities": handed}
+        return {"view": labelled, "task_input": {**task_input, **self.context.task_input(labels)}, "extra_entities": handed,
+                "checks": self.context.checks}
 
 
 def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageView, *, reachability: Any = None,
@@ -1344,7 +1348,7 @@ def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageVie
                   for entity in claim.affected_entities
                   if (at := ctx.location(entity)) and at.get("path") and at.get("start_line")}
         return _VerifierSource(claim_context(
-            reader, ctx.core, places=sorted(places), texts=claim.preconditions,
+            reader, ctx.core, places=sorted(places), texts=claim.preconditions, aims=(claim.statement,),
             known_callers=ctx.issue_gate.known_callers if ctx.issue_gate is not None else None,
             known_callees=ctx.issue_gate.known_callees if ctx.issue_gate is not None else None,
             reachability=reachability, given=given, indexes=indexes, room=room))
@@ -1354,27 +1358,34 @@ def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageVie
     seen = tuple(together(shown, in_request, reads_of(cell.outcome)) for shown, cell in zip(earlier, asked, strict=True))
     near = {str(at["path"]) for entity in claim.affected_entities if (at := ctx.location(entity)) and at.get("path")}
     return _VerifierSource(context.with_source(next_source(
-        reader, [texts_of(cell.outcome) for cell in asked], seen, given=together(given, lines_shown(context.claimed)),
-        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.claimed_bytes))), seen)
+        reader, [texts_of(cell.outcome) for cell in asked], seen, given=together(given, lines_shown(context.kept)),
+        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.kept_bytes))), seen)
 
 
-def _panel_row(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:
-    """What an independence row also records when a claim has several verifiers; empty with one.
+def _verifier_facts(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:
+    """What an independence row also records for the joint decision and for ``VerifierFacts``.
 
-    ``gaps`` are those of the failed cell, or those of its independence check.
+    That is the verifier's answer: of one of several, or of the only one once it has given one. And the checks
+    elsewhere that limit the outcome. ``gaps`` are those of the failed cell, or those of its independence check.
     """
-    if verifier.verifier_slot is None:
-        return {}
     outcome, record = verifier.outcome, verifier.record
     result = (outcome.result if outcome is not None and record is not None
               and record.status is CellStatus.SUCCEEDED else None)
+    limits = checks_row(verifier.checks, reads_of(outcome)) if verifier.checks is not None and result is not None else {}
+    if verifier.verifier_slot is None and result is None:
+        return {}
     actor = _actor(verifier)
+    answer = cell_answer(
+        verifier.verifier_slot or Role.INDEPENDENT_VERIFIER.value, verifier.cell_id, result=result, gaps=gaps,
+        position=verifier.spec.round,
+        status=(record.status if record is not None else CellStatus.NOT_LAUNCHED).value,
+        provider=actor.provider, model=actor.model, missing=texts_of(outcome) if result is not None else ())
+    if verifier.verifier_slot is None:
+        return {**sole_answer(answer), **limits}
     return {
-        "verifier": record_answer(cell_answer(
-            verifier.verifier_slot, verifier.cell_id, result=result, gaps=gaps, position=verifier.spec.round,
-            status=(record.status if record is not None else CellStatus.NOT_LAUNCHED).value,
-            provider=actor.provider, model=actor.model, missing=texts_of(outcome) if result is not None else ())),
+        "verifier": record_answer(answer),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in map(_actor, reds)}),
+        **limits,
     }
 
 
@@ -1386,18 +1397,18 @@ def _with_verifier_gaps(known: Sequence[Mapping[str, Any]], verifier: _Cell, gap
     return [*known, *(row for row in rows if row["gap_id"] not in {item["gap_id"] for item in known})]
 
 
-def _streaming_panel(ctx: Any, cs: _StreamingClaimState) -> VerifierPanel | None:
-    """The claim's verifier answers so far, for a provisional decision; call it under the package lock."""
-    slots = _verifier_slots(ctx)
-    if not slots:
-        return None
+def _streaming_verifiers(ctx: Any, cs: _StreamingClaimState) -> dict[str, Any]:
+    """The arguments of ``adjudicate`` for the verifiers' answers so far; call it under the package lock."""
     rows = []
     for bounce, _blues, cell, _found, _independent in cs.verifier_runs:
-        row = _panel_row(cell, cs.canonical_red_cells_up_to(bounce), cell.outcome.gaps if cell.outcome else ())
+        row = _verifier_facts(cell, cs.canonical_red_cells_up_to(bounce), cell.outcome.gaps if cell.outcome else ())
         if cell.cell_id not in cs.blind_verifier_cell_ids:
-            row["verifier"]["blind"] = False
-        rows.append({"verifier_cell_id": cell.cell_id, **row})
-    return VerifierPanel.from_rows(slots, rows)
+            for key in {"verifier", SOLE_VERIFIER} & set(row):
+                row[key]["blind"] = False
+        rows.append({"verifier_cell_id": cell.cell_id, **row,
+                     "status": (cell.record.status if cell.record is not None else CellStatus.NOT_LAUNCHED).value})
+    slots = _verifier_slots(ctx)
+    return {"verifier_panel": VerifierPanel.from_rows(slots, rows), "verifier_facts": VerifierFacts.from_rows(slots, rows)}
 
 
 def resolve_verifier_profile_for_distinct(
@@ -1695,7 +1706,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
           strategy: str | None = None, view: PackageView | None = None,
           side_map: Mapping[str, str] | None = None, extra_entities: Sequence[str] = (),
           origin_red_actors: Sequence[ActorRecord] | None = None,
-          verifier_slot: str | None = None) -> _Cell:
+          verifier_slot: str | None = None, checks: ValueChecks | None = None) -> _Cell:
     invocation = None
     expand: Expander
     schema_errors = ctx.schemas.errors
@@ -1817,6 +1828,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         effective_fallback=effective_fallback,
         profile_override=profile,
         verifier_slot=verifier_slot,
+        checks=checks,
     )
     if role == Role.HYPOTHESIS_HUNTER:
         cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
@@ -3705,7 +3717,8 @@ def _claim_adjudications(
                               warrants=claim_warrants, warrant_policy_enabled=warrants_enabled,
                               verifier_cell_ids=verifier_cell_ids, judge_verdicts=claim_judge_verdicts,
                               r3_tiebreak_enabled=tiebreak_enabled,
-                              verifier_panel=VerifierPanel.from_rows(_verifier_slots(ctx), indep_rows))
+                              verifier_panel=VerifierPanel.from_rows(_verifier_slots(ctx), indep_rows),
+                              verifier_facts=VerifierFacts.from_rows(_verifier_slots(ctx), indep_rows))
         decisions.append((claim, relations, decision))
     return decisions
 
@@ -4677,7 +4690,7 @@ def _review_verifier(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[
         result.independence.setdefault(claim.claim_id, []).append({
             "verifier_cell_id": verifier.cell_id, "independent": False, "provider_distinct": False,
             "verifier_model_distinct": verifier_model_distinct, "review_id": None, "gap_ids": sorted(gap.gap_id for gap in terminal), "status": verifier.record.status.value,
-            **_panel_row(verifier, group["cells"], terminal)})
+            **_verifier_facts(verifier, group["cells"], terminal)})
         return
     seen = _seen(verifier)
     found, failed = _relations(ctx, verifier, claim.claim_id, verifier.outcome.result.get("proposed_relations", ()),
@@ -4703,7 +4716,7 @@ def _review_verifier(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[
         "verifier_model_distinct": verifier_model_distinct,
         "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim.claim_id}),
         "gap_ids": sorted(gap.gap_id for gap in gaps), "status": verifier.record.status.value,
-        **_panel_row(verifier, group["cells"], gaps)})
+        **_verifier_facts(verifier, group["cells"], gaps)})
     actor = _actor(verifier)
     check_path = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
     has_verified_request_check = (request_bytes is not None or replayed_check is not None) and check_path.is_file()
@@ -6306,7 +6319,7 @@ def _build_settled_claim_spool_payload(
                     "review_id": None,
                     "gap_ids": sorted(gap.gap_id for gap in terminal),
                     "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
-                    **_panel_row(verifier, reds_up_to_b, terminal),
+                    **_verifier_facts(verifier, reds_up_to_b, terminal),
                 })
                 continue
             earlier = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
@@ -6341,7 +6354,7 @@ def _build_settled_claim_spool_payload(
                 "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
                 "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
                 "status": verifier.record.status.value,
-                **_panel_row(verifier, reds_up_to_b, indep_gaps),
+                **_verifier_facts(verifier, reds_up_to_b, indep_gaps),
                 "audit": {
                     "schema": "appsec-review/verifier-structure-capture/1",
                     "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
@@ -6642,7 +6655,7 @@ def _claim_state_inputs(pkg_state: _StreamingPackageState, cs: _StreamingClaimSt
             and cell.cell_id in cs.blind_verifier_cell_ids},
         "judge_verdicts": list(cs.provisional_verdicts),
         "r3_tiebreak_enabled": _r3_tiebreak_enabled(ctx),
-        "verifier_panel": _streaming_panel(ctx, cs),
+        **_streaming_verifiers(ctx, cs),
     }
 
 
@@ -8284,7 +8297,7 @@ def _on_streaming_judge_settle_inner(
                 and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
-            verifier_panel = _streaming_panel(ctx, cs)
+            verifier_answers = _streaming_verifiers(ctx, cs)
             prior_digests = set(cs.prior_digests)
             claim_requests = list(cs.all_requests.values())
             current_entities = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
@@ -8326,7 +8339,7 @@ def _on_streaming_judge_settle_inner(
             verifier_cell_ids=verifier_cell_ids,
             judge_verdicts=claim_judge_verdicts,
             r3_tiebreak_enabled=tiebreak_enabled,
-            verifier_panel=verifier_panel,
+            **verifier_answers,
         )
 
         outside_anchor_gaps: list[Gap] = []
@@ -8717,7 +8730,7 @@ def _on_streaming_reanalysis_inner(
                 and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
-            verifier_panel = _streaming_panel(ctx, cs)
+            verifier_answers = _streaming_verifiers(ctx, cs)
 
         warrants_enabled = _warrants_enabled(ctx)
         tiebreak_enabled = _r3_tiebreak_enabled(ctx)
@@ -8738,7 +8751,7 @@ def _on_streaming_reanalysis_inner(
             verifier_cell_ids=verifier_cell_ids,
             judge_verdicts=claim_judge_verdicts,
             r3_tiebreak_enabled=tiebreak_enabled,
-            verifier_panel=verifier_panel,
+            **verifier_answers,
         )
         known_seeds: list[dict[str, Any]] = []
         if prev_decision.state in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
@@ -9120,7 +9133,7 @@ def _finalize_streaming_package(
                     "review_id": None,
                     "gap_ids": sorted(gap.gap_id for gap in terminal),
                     "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
-                    **_panel_row(verifier, reds_up_to_b, terminal),
+                    **_verifier_facts(verifier, reds_up_to_b, terminal),
                 })
                 continue
 
@@ -9156,7 +9169,7 @@ def _finalize_streaming_package(
                 "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
                 "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
                 "status": verifier.record.status.value,
-                **_panel_row(verifier, reds_up_to_b, indep_gaps),
+                **_verifier_facts(verifier, reds_up_to_b, indep_gaps),
                 "audit": {
                     "schema": "appsec-review/verifier-structure-capture/1",
                     "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
