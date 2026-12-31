@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -227,13 +228,25 @@ def test_streaming_jsonl_and_progressive_release_match_baseline_bytes(
     assert list(stream_root.rglob(".tmp-*")) == []
     assert art_stream == art_base
     assert (stream_root / rel_jsonl).read_bytes() == (base_root / rel_jsonl).read_bytes()
-    assert ident_stream == ident_base
+    # Streaming writes larger pages, so the files differ; written with one page size they must be the same bytes.
+    assert ident_stream.sha256 == file_sha256(stream_root / rel_sqlite)
+    assert replace(ident_stream, sha256=ident_base.sha256) == ident_base
     assert counts_stream == counts_base
 
     for cfg_file in ("cfg-nodes.jsonl", "cfg-edges.jsonl", "cfg-manifest.json"):
         assert (stream_root / rel_cfg / cfg_file).read_bytes() == (base_root / rel_cfg / cfg_file).read_bytes()
 
-    assert file_sha256(stream_root / rel_sqlite) == file_sha256(base_root / rel_sqlite)
+    def _repaged(db_path: Path, name: str) -> tuple[int, bytes]:
+        with closing(sqlite3.connect(db_path)) as conn:
+            [written] = conn.execute("PRAGMA page_size").fetchone()
+            conn.execute("PRAGMA page_size=16384")
+            conn.execute("VACUUM INTO ?", (str(tmp_path / name),))
+        return written, (tmp_path / name).read_bytes()
+
+    stream_page, stream_bytes = _repaged(stream_root / rel_sqlite, "stream.sqlite")
+    base_page, base_bytes = _repaged(base_root / rel_sqlite, "base.sqlite")
+    assert (stream_page, base_page) == (16384, 4096)
+    assert stream_bytes == base_bytes
 
     def _dump_sqlite(db_path: Path) -> dict[str, list[tuple[Any, ...]]]:
         with sqlite3.connect(db_path) as conn:
@@ -275,9 +288,9 @@ def test_streaming_jsonl_and_progressive_release_match_baseline_bytes(
             "consume_input": True,
         },
     }
-    assert normalize_in_process(**request) == (art_base, ident_base, counts_base)
+    assert normalize_in_process(**request) == (art_stream, ident_stream, counts_stream)
     assert (process_root / rel_jsonl).read_bytes() == (base_root / rel_jsonl).read_bytes()
-    assert file_sha256(process_root / rel_sqlite) == file_sha256(base_root / rel_sqlite)
+    assert file_sha256(process_root / rel_sqlite) == file_sha256(stream_root / rel_sqlite)
 
     with pytest.raises(ValueError, match="does not match prepared input"):
         normalize_in_process(**{**request, "neutralized": {"pkg/b_mod.py": ("ef" * 32, original_sha)}})

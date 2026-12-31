@@ -286,10 +286,11 @@ def test_real_function_priority_publication_boosts_only_the_matching_callable(tm
         ranked_files=ranked_files, ranked_functions=ranked_functions,
     )
     boosts = {item["item_id"]: item["composite_modifiers"]["change_context_boost"] for item in functions}
-    assert boosts == {"hot": .15, "same-name": 0, "enclosing": 0, "other-source": 0, "same-lines": 0}
+    # A function without a scanner finding, dangerous sink or entry boundary gets a quarter of the 0.15.
+    assert boosts == {"hot": .0375, "same-name": 0, "enclosing": 0, "other-source": 0, "same-lines": 0}
     assert files[0]["composite_modifiers"]["change_context_boost"] == 0
     assert functions[0]["item_id"] == "hot"
-    assert functions[0]["score"] == pytest.approx(.65 / 1.15)
+    assert functions[0]["score"] == pytest.approx((.5 + .0375) / 1.15)
 
 
 def test_whole_job_retry_isolates_history_shard_per_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

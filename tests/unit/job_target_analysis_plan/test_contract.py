@@ -121,9 +121,10 @@ def test_every_dataset_field_and_topology_registration_is_pinned() -> None:
     registry = builtin_registry()
     registry.require_matches(config.jobs.keys(), surface="test")
     deps = wave1_dependencies(set(config.jobs))
-    assert deps is not None and set(deps[JOB]) >= {
-        ENVIRONMENT, "job_ci_configuration_analysis", "job_source_history_analysis",
-    }
+    assert deps is not None and set(deps[JOB]) >= {ENVIRONMENT, "job_source_history_analysis"}
+    # The plan reads nothing from the CI analysis, so it doesn't wait for it.
+    assert "job_ci_configuration_analysis" in config.jobs
+    assert "job_ci_configuration_analysis" not in deps[JOB]
 
 
 def test_graph_edges_validators_and_identity_transform_are_explicit() -> None:
