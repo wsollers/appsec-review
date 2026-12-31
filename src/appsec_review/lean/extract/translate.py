@@ -155,7 +155,9 @@ class Project:
         return self._linking
 
     def add_unit(self, name: str, text: str) -> Unit:
-        module = Module(text)
+        return self.add_module(name, Module(text))
+
+    def add_module(self, name: str, module: Module) -> Unit:
         self.units[name] = Unit(name, module, Layout(module))
         self.statics = Statics(self.units)
         self._linking = None
