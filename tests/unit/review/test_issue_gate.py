@@ -59,7 +59,7 @@ class Judge:
         self.hold: threading.Event | None = None
         self.started = threading.Event()
 
-    def __call__(self, stores, items, output: Path) -> dict:
+    def __call__(self, stores, items, output: Path, *, free: bool = False) -> dict:
         self.asked.append([f"{item.get('path')}:{item.get('line')}" for item in items])
         self.items = [dict(item) for item in items]
         self.started.set()

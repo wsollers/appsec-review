@@ -568,18 +568,20 @@ def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, 
 
 
 def load_unit_context(assembly_dir: Path, reference: Mapping[str, Any]) -> dict[str, Any]:
-    """Read and verify the unit context document a body references (hash, size and schema)."""
+    """Read the unit context document a body references and hold it to the reference's hash and size.
+
+    Its content was validated against the schema when it was assembled. The same bytes can't fail that check later, and
+    on a large target the check takes minutes for every reader.
+    """
     if reference.get("schema") != UNIT_CONTEXT_SCHEMA:
         raise IntegrityError("unsupported package unit context schema")
     path = Path(assembly_dir) / str(reference["path"])
-    if not path.is_file() or file_sha256(path) != reference["sha256"]:
+    body = path.read_bytes() if path.is_file() else None
+    if body is None or hashlib.sha256(body).hexdigest() != reference["sha256"]:
         raise IntegrityError(f"package unit context does not match its reference: {reference.get('sha256')}")
-    body = path.read_bytes()
     if len(body) != reference["size_bytes"]:
         raise IntegrityError("package unit context size does not match its reference")
-    document = json.loads(body.decode("utf-8"))
-    validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
-    return document
+    return json.loads(body.decode("utf-8"))
 
 
 def resolve_package_document(package_path: Path, *,

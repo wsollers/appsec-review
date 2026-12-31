@@ -2562,18 +2562,26 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             seed for seed in raw_scope.seeds
             if not seed.sources or any(src.origin != "structural" for src in seed.sources)
         ]
-        # Reported flows first, in at most half the places; every other finding shares the rest.
+        # The ends of high and critical flows come before everything else. The way between them gets at
+        # most half of what is left; every other finding, with the ends of its flows, shares the rest.
         scope_flows = flows.get(scope_id, ())
+        severe_flows = [flow for flow in scope_flows if flow.severe]
+        merged = {seed.key: seed for seed in obs_seeds}
+        for seed in seeding.flow_end_seeds(flow for flow in scope_flows if not flow.severe):
+            merged[seed.key] = seeding.merge_sources(merged[seed.key], seed) if seed.key in merged else seed
+        obs_seeds = list(merged.values())
         flow_seeds = {seed.key: seed for seed in seeding.select_flow_seeds(
-            scope_flows, limit=seed_limit // 2, path_tier=codeql_seed_path_tier)}
+            severe_flows, limit=seed_limit, path_tier=codeql_seed_path_tier, share_rest=True)}
         for seed in obs_seeds:
             if seed.key in flow_seeds:
                 flow_seeds[seed.key] = seeding.merge_sources(seed, flow_seeds[seed.key])
-        kept_obs, _ = select_codeql_seeds((seed for seed in obs_seeds if seed.key not in flow_seeds),
-                                          seed_limit=seed_limit - len(flow_seeds))
+        kept_obs: tuple[seeding.Seed, ...] = ()
+        if len(flow_seeds) < seed_limit:
+            kept_obs, _ = select_codeql_seeds((seed for seed in obs_seeds if seed.key not in flow_seeds),
+                                              seed_limit=seed_limit - len(flow_seeds))
         chosen: dict[tuple[str, int, int], seeding.Seed] = {
             **flow_seeds, **{seed.key: seed for seed in kept_obs}}
-        candidates = {seed.key for seed in obs_seeds} | {step for flow in scope_flows for step in flow.steps}
+        candidates = {seed.key for seed in obs_seeds} | {step for flow in severe_flows for step in flow.steps}
         dropped = len(candidates) - len(chosen)
         folders = (seeding.folder_counts((key[0] for key in candidates), (key[0] for key in chosen))
                    if dropped else ())
@@ -2606,6 +2614,7 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             max(len(candidates), len(final_seeds)),
             dropped,
             folders,
+            seeding.count_flow_ends(scope_flows, chosen),
         )
     return replace(raw_plan, scopes=reranked_scopes)
 

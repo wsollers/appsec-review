@@ -18,7 +18,7 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
 )
 from appsec_review.observability.findings.independent_club import _enrich_propositions
 from appsec_review.review.claims import claim_identity
-from appsec_review.review.club_gate import ClaimPlaces, check_ratings, gate_propositions
+from appsec_review.review.club_gate import ClaimPlaces, check_ratings, decision, gate_propositions
 from appsec_review.review.independent_club import deduplicate_verifier_propositions
 from appsec_review.review.issue_stream import (
     IssueGateWriter, Rating, decide, filtered_issues, gate_decisions, gate_records, merge_records, set_aside_issues,
@@ -148,6 +148,27 @@ def test_a_proposition_that_no_input_reaches_gets_no_verifier_and_is_listed(club
     assert sorted(judge.where) == [(WORKER, 4), (WORKER, 5)]                         # what it is about, not the rest of its evidence
     assert (verified.counts["propositions_total"], verified.counts["not_vetted"]) == (1, 1)
     assert [row["outcome"] for row in report["not_vetted"]] == ["not_reachable"]
+
+
+@pytest.mark.parametrize("cite", ["exec_shell_sink", "int run("], ids=["rating", "evidence"])
+@pytest.mark.parametrize(("reached", "outcome"), [(WORKER, "passed"), ("elsewhere", "not_reachable")])
+def test_a_proposition_about_the_wrong_function_is_judged_where_its_rating_and_its_evidence_point(
+        club, tmp_path, settings, cite, reached, outcome) -> None:  # noqa: F811
+    files = {LONG: _long(), WORKER: WORKER_LINES}
+    judge = PathJudge({LONG: "not_reachable", WORKER: "not_reachable", reached: "reachable"})
+    sources = AcceptedFunctionSources(Core(files), job_id="job")
+    sources.parsed = lambda _path, *, name: None                                     # this core has no syntax index
+    record, = gate_propositions(
+        gate(tmp_path, judge, cited_code=sources.cited_code), [club["prop"]],
+        places=[ClaimPlaces((IssueLocation(LONG, 1, 1),), evidence=(IssueLocation(WORKER, 5, 5),))],
+        context=_context(tmp_path, settings, Model(cite=cite)), settings=settings,
+        open_sources=lambda: (sources, lambda: None), slots=1)
+    assert record.outcome == outcome
+    published = decision(record)
+    assert [(place["path"], place["line"], place["from"], place["state"]) for place in published["places"]] == [
+        (LONG, 1, ["finder"] if cite == "exec_shell_sink" else ["finder", "rating"], "not_reachable"),
+        (WORKER, 5, ["rating", "evidence"] if cite == "exec_shell_sink" else ["evidence"],
+         "reachable" if outcome == "passed" else "not_reachable")]
 
 
 def test_a_credential_that_lies_open_is_verified_even_if_nothing_calls_the_code(club, tmp_path, settings) -> None:  # noqa: F811

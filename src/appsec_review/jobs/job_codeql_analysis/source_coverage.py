@@ -22,6 +22,7 @@ import zipfile
 import zlib
 
 from appsec_review.container_runtime import codeql_extractor_logs as extractor_logs
+from appsec_review.jobs.build_discovery import C_FAMILY_HEADER_SUFFIXES
 
 from .planning import CodeQLScope, replay_commands
 
@@ -42,7 +43,6 @@ _UNREADABLE_ARCHIVE = (OSError, ValueError, OverflowError, NotImplementedError, 
                        EOFError, zipfile.BadZipFile)
 _BUILD_WORKSPACE = "/workspace/"
 _EXTRACTED_FILES_QUERY = "/diagnostics/successfully-extracted-files"
-_HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx"})
 # These options stop the compiler before it compiles, and CodeQL extracts nothing from such a command.
 _PREPROCESS_ONLY = frozenset({"-E", "-M", "-MM", "-###"})
 _RECORDED_PATHS, _NAMED_PATHS = 20, 5
@@ -70,7 +70,7 @@ def expected_files(scope: CodeQLScope, receipt: Mapping[str, Any] | None,
         complete = False
         candidates = [(
             SOURCE_FILES,
-            frozenset(p for p in files if PurePosixPath(p).suffix.lower() not in _HEADER_SUFFIXES),
+            frozenset(p for p in files if PurePosixPath(p).suffix.lower() not in C_FAMILY_HEADER_SUFFIXES),
         )]
     else:
         receipt = receipt or {}
@@ -310,7 +310,7 @@ def database_record(scope: CodeQLScope, expected: ExpectedFiles, archived: froze
     missing = sorted(expected.paths - canonical_archived)
     not_compiled = [] if scope.mode in {"none", "imported"} else sorted(
         path for path in files - expected.paths - canonical_archived
-        if PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES and first_party(path)
+        if PurePosixPath(path).suffix.lower() not in C_FAMILY_HEADER_SUFFIXES and first_party(path)
         and not _left_out_by_design(scope.language, path, files))
     return {**record,
             "status": COMPLETE if not missing else MISSING if len(missing) == len(expected.paths) else PARTIAL,

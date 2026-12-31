@@ -12,6 +12,8 @@ from appsec_review.applicability import (
     ProjectProcessingFacts, SourceArtifactIdentity, evaluate_applicability,
 )
 from appsec_review.config.windows_msvc import uses_windows_container
+from appsec_review.jobs.build_discovery import C_FAMILY_HEADER_SUFFIXES
+from appsec_review.jobs.cataloging import C_FAMILY_SOURCE_SUFFIXES, C_FAMILY_SUFFIXES
 from appsec_review.storage import canonical_json
 from appsec_review.swift_policy import SWIFT_ENABLED_GAP, SWIFT_KNOWN_GAP
 
@@ -23,7 +25,7 @@ SOURCE_ONLY_LIMITATION = (
 SCOPE_SCHEMA = "appsec-review/codeql-scope/1"
 
 _LANGUAGE_SUFFIXES: Mapping[str, frozenset[str]] = {
-    "cpp": frozenset({".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx"}),
+    "cpp": C_FAMILY_SUFFIXES,
     "go": frozenset({".go"}),
     "java": frozenset({".java", ".kt", ".kts"}),
     "csharp": frozenset({".cs"}),
@@ -109,8 +111,8 @@ def _source_labels(language: str, files: Sequence[Mapping[str, Any]]) -> set[str
             {"TypeScript"} if suffixes & {".ts", ".tsx", ".mts", ".cts"} else set())
     if language == "cpp":
         return ({"C"} if ".c" in suffixes else set()) | (
-            {"C++"} if suffixes & {".cc", ".cpp", ".cxx", ".c++"} else set()) | (
-            {"C/C++"} if suffixes & {".h", ".hh", ".hpp", ".hxx"} else set())
+            {"C++"} if suffixes & (C_FAMILY_SOURCE_SUFFIXES - {".c"}) else set()) | (
+            {"C/C++"} if suffixes & C_FAMILY_HEADER_SUFFIXES else set())
     return {{"csharp": "C#", "go": "Go", "python": "Python", "ruby": "Ruby", "rust": "Rust"}.get(
         language, language)}
 

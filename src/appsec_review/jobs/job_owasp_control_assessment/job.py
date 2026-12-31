@@ -688,6 +688,7 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
                                                       dispositions=typed.source_dispositions,
                                                       selection=core.selection),
                                 max_source_lines=typed.max_source_lines)
+    resolver.reads_late = typed.handler_questions
     resolver.definitions = (unit.outputs.get("batching.build_packages") or {}).get("definitions")
     return resolver
 
@@ -2843,7 +2844,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "source_not_read": {"files": len(unread), "blocks": sum(len(item["lines"]) for item in unread),
                                 "lines": sum(last - first + 1 for item in unread for first, last in item["lines"])},
             "message_handlers": {"declared": len(handlers), "with_a_question": len(handlers) - len(not_checked),
-                                 "not_checked": not_checked},
+                                 "not_checked": not_checked,
+                                 "messages_without_a_known_handler": loaded.get("messages_not_checked", 0)},
             "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
                 unit.output("verification.independent_review").get("batch_results", [])),
         }

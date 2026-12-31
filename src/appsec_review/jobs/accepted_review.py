@@ -487,20 +487,26 @@ def _verify_package_manifests(run_root: Path, outputs: Mapping[str, Any], review
                              ) -> list[dict[str, str]]:
     contents = {}
     bindings = []
+    verified: dict[tuple[str, str], tuple[Mapping[str, Any], list[dict[str, str]]]] = {}
     for lane in ("lead", "hunt"):
         set_ref = _ref(_unit_output(outputs, f"packages.assemble_{lane}_packages").get("artifact"), f"{lane} package set")
         document = read_bound_json(run_root, set_ref)
         reference = _ref(document.get("package_manifest"), f"{lane} package manifest")
-        manifest = verify_package_manifest(resolve_bound(run_root, reference), run_root=run_root)
+        # Both lanes normally name one manifest: its packages and contexts are read once.
+        key = (reference["path"], reference["sha256"])
+        if key not in verified:
+            manifest = verify_package_manifest(resolve_bound(run_root, reference), run_root=run_root)
+            contexts = [{"path": (PurePosixPath(reference["path"]).parent / context["path"]).as_posix(),
+                         "sha256": context["sha256"]} for context in manifest["unit_contexts"]]
+            for context_ref in contexts:
+                resolve_bound(run_root, context_ref)
+            verified[key] = manifest, contexts
+        manifest, contexts = verified[key]
         _require(manifest["content_sha256"] == document["package_manifest_content_sha256"],
                  f"{lane} package manifest does not match its lane document")
         contents[lane] = manifest["content_sha256"]
         bindings.extend((set_ref, reference))
-        for context in manifest["unit_contexts"]:
-            context_ref = {"path": (PurePosixPath(reference["path"]).parent / context["path"]).as_posix(),
-                           "sha256": context["sha256"]}
-            resolve_bound(run_root, context_ref)
-            bindings.append(context_ref)
+        bindings.extend(contexts)
         if manifest.get("behavior_model") is not None:
             model = manifest["behavior_model"]
             bindings.append(_ref(model["handoff"], "generated-model handoff"))

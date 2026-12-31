@@ -102,7 +102,8 @@ def test_three_projects_in_one_folder_are_settled_by_their_lists():
     data = QUERY.decode()
     files = {"src/client.vcxproj": msbuild("draw.cpp", "common.inl"), "src/server.vcxproj": msbuild("net.cpp", "common.inl"),
              "src/tests.vcxproj": msbuild("check.cpp"), "src/draw.cpp": data, "src/net.cpp": data,
-             "src/check.cpp": data, "src/common.inl": data, "src/loose.inl": data}
+             "src/check.cpp": data, "src/common.inl": data, "src/loose.inl": data,
+             "src/loose.inc": data}
     names = {name: f"src/{name}.vcxproj" for name in ("client", "server", "tests")}
     rows = [fact(path=path, component=None, language="cpp", data=QUERY)
             for path in files if not path.endswith("vcxproj")]
@@ -110,11 +111,12 @@ def test_three_projects_in_one_folder_are_settled_by_their_lists():
     assert owner(scope, "src/draw.cpp") == ("owned", ("client",))
     assert owner(scope, "src/net.cpp") == ("owned", ("server",))
     assert owner(scope, "src/common.inl") == ("shared", ("client", "server"))
-    assert owner(scope, "src/loose.inl") == ("ambiguous", ())
+    assert owner(scope, "src/loose.inl") == ("shared", ("client", "server", "tests"))
+    assert owner(scope, "src/loose.inc") == ("ambiguous", ())
     vocabulary, rules, _ = taxonomy()
     _, gaps = collect_graph_facts(indexes, scope, vocabulary, rules, 1000)
     ambiguous = [gap for gap in gaps if gap.startswith("graph-capability:component_ownership:")]
-    loose = next(row for row in rows if row.location["path"] == "src/loose.inl")
+    loose = next(row for row in rows if row.location["path"] == "src/loose.inc")
     assert len(ambiguous) == 1 and loose.identity in ambiguous[0] and ambiguous[0].endswith("ambiguous")
 
 

@@ -61,6 +61,8 @@ class QuestionSets:
     # Each declared handler: ``path``, ``lines``, ``function``, ``messages``, and ``reason`` if it can't be asked about.
     handlers: list[dict[str, Any]] = field(default_factory=list)
     unread: list[dict[str, Any]] = field(default_factory=list)
+    unsure: int = 0  # Places that speak of remote messages and don't say for certain what handles them.
+    undefined: int = 0  # Declared messages for which no handler was found.
 
 
 def question_sets(resolver: EvidenceResolver, sources: Iterable[Any], builds: BuildFiles | None,
@@ -167,8 +169,20 @@ class _Reader:
     def _read_messages(self) -> None:
         handlers = self.lists.handlers(self._head)
         for name, path, line in self.lists.undefined:
-            self.found.gaps.append(f"{NOT_CHECKED}: message {name}, declared at {path}:{line}: no function that handles it "
-                                   "was found in the reviewed source")
+            why = self.lists.instead.get(name, "no function that handles it was found in the reviewed source")
+            self.found.gaps.append(f"{NOT_CHECKED}: message {name}, declared at {path}:{line}: {why}")
+        unsure: dict[tuple[str, str], list[tuple[int, str]]] = {}
+        for why, path, line, name in self.lists.unsure:
+            unsure.setdefault((path, why), []).append((line, name))
+        for (path, why), places in sorted(unsure.items()):
+            named = ", ".join(f"{name} (line {line})" for line, name in places[:_MAX_NAMED])
+            more = f" and {len(places) - _MAX_NAMED} more" if len(places) > _MAX_NAMED else ""
+            self.found.gaps.append(f"{NOT_CHECKED}: handlers of possible remote messages in {path}: {named}{more}: {why}")
+        self.found.undefined = len(self.lists.undefined)
+        self.found.unsure = len(self.lists.unsure)
+        if self.lists.own_events:
+            self.found.limitations.append(f"{self.lists.own_events} places register a function for an event, and nothing "
+                                          "there says that it comes from a remote sender; they get no questions of their own")
         if self.lists.to_client:
             self.found.limitations.append(f"{self.lists.to_client} declared remote messages go to a client; their handlers "
                                           "run there and get no questions of their own")
@@ -209,7 +223,8 @@ class _Reader:
         """Why there is no question about a handler; None if the normal questions ask about it."""
         if self.asked.get((self.files[item.file].source.path, item.first, item.last)):
             return None
-        return "no question fits its code" if handler_code.acts(body) else "it changes and calls nothing but a log"
+        return "no question fits its code" if handler_code.acts(body) else (
+            "in the reviewed builds it changes and calls nothing but a log")
 
     def _asks(self, item: Handler, in_sequence: bool) -> tuple[dict[str, list[int]], str]:
         definition = item.definition

@@ -267,6 +267,25 @@ def test_the_report_says_plainly_when_no_owasp_control_was_assessed(
     assert said in str(short_box(report)[0].items)
 
 
+def test_the_report_counts_the_code_and_the_handlers_that_no_question_was_asked_about(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.sast("found")
+    root = review.publish()
+    controls(root, ("applicable", "satisfied", "complete"))
+    result = root / "jobs/job_owasp_control_assessment/default/attempt_0001/out/owasp_documents/owasp-workbench-result.json"
+    atomic_json(result, {"coverage": {"questions": 9, "source_not_read": {"files": 0, "blocks": 0, "lines": 0}}})
+    assert "Not checked" not in str(short_box(attached(root))[0].items)
+    atomic_json(result, {"telemetry": [{}], "coverage": {
+        "source_not_read": {"files": 2, "blocks": 3, "lines": 1200}, "questions_beyond_limit": {"V1.2.5": 4, "V2.2.1": 1},
+        "questions_in_batches_not_run": 6,
+        "message_handlers": {"declared": 9, "with_a_question": 7, "messages_without_a_known_handler": 5,
+                             "not_checked": [{"function": "A::Run"}, {"function": "B::Run"}]}}})
+    said = ("Not checked: 3 code blocks (1,200 lines) that could not be read; 2 handlers of remote messages without a "
+            "question; 5 messages whose handler is not known; 11 questions left out by the settings of the run.")
+    report = attached(root)
+    assert said in str(short_box(report)[0].items) and said in "\n".join(owasp_markdown(report, str))
+
+
 def test_a_review_without_the_filter_lists_only_what_its_final_severity_held_back(tmp_path: Path) -> None:
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
     review.sast("found")

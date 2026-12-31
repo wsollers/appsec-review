@@ -18,8 +18,10 @@ from appsec_review.config.inference_review import parse_inference_review_setting
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.teams import run_lane
+from appsec_review.machine_faults import MachineFault
 from appsec_review.retrieval import RetrievalGap
 from appsec_review.review import claim_gate
+from appsec_review.review.cited_code import Cited, CitedCode
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.issue_stream import IssueGateWriter, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
@@ -48,7 +50,7 @@ class PathJudge(Judge):
         self.places = states
         self.where: list[tuple[str, int]] = []
 
-    def __call__(self, stores, items, output: Path) -> dict:
+    def __call__(self, stores, items, output: Path, *, free: bool = False) -> dict:
         self.where += [(item.get("path"), item.get("line")) for item in items]
         return super().__call__(stores, [
             {**item, "path": f"{self.places.get(item.get('path'), 'elsewhere')}.c"} for item in items], output)
@@ -184,6 +186,31 @@ def test_a_claim_rated_below_the_setting_is_not_asked_about(review, monkeypatch)
     assert document["counts"]["claims"] == 1
     assert review.vetted() == {"hunt_pkg-isolated"}
     assert review.decisions(document)["hunt_pkg-sql"] == [("set_aside", "below_severity")]
+
+
+@pytest.mark.parametrize(("lines", "outcome"), [((f"{SQL}:1",), "passed"), ((), "not_reachable"), ((f"{ISOLATED}:1",), "not_reachable")])
+def test_a_claim_about_the_wrong_function_is_judged_where_its_rating_points(review, monkeypatch, lines, outcome) -> None:
+    def score(_context, _settings, *, issues, **_options):
+        return {issue.issue_id: PreVettingScore(issue.issue_id, SCORED, "high", "high", "m", "because", lines) for issue in issues}
+
+    monkeypatch.setattr(claim_gate, "score_issues", score)
+    judge = PathJudge({ISOLATED: "not_reachable", SQL: "reachable"})
+    review.run(gate(review.root / "attempt", judge,
+                    cited_code=lambda path, line, _last=None: Cited((CitedCode(line, (1, 999), path),))))
+    merge_records(review.root / "attempt", review.root / "out", vetting=VettingSettings())
+    record, = (each for each in read_records(review.root / "out" / "records.jsonl") if each.package_id == "hunt_pkg-isolated")
+    assert record.outcome == outcome
+    assert (SQL in {place["path"] for place in record.places}) is (outcome == "passed")
+
+
+def test_a_fault_of_the_machine_while_a_claims_place_is_looked_up_is_no_missing_place(review, monkeypatch) -> None:
+    def find(**_options):
+        raise ValueError("the search failed") from MemoryError("no room")
+
+    monkeypatch.setattr(review.context.core, "find", find)
+    for look_up in (review.context.location, review.context.entity_name):
+        with pytest.raises(MachineFault):
+            look_up("asr:symbol:never-asked-before")
 
 
 def test_a_claim_without_a_valid_score_waits(review, monkeypatch) -> None:

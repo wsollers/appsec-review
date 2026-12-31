@@ -410,6 +410,13 @@ def proposal_citations(result: Mapping[str, Any], proposal: Mapping[str, Any]) -
     return list(citations.values())
 
 
+def source_lines(result: Mapping[str, Any], proposal: Mapping[str, Any]) -> list[tuple[str, int, int]]:
+    """Path, first and last line of the evidence for ``proposal`` that names exact source lines."""
+    return [(cited.locator["path"], cited.locator["start_line"], cited.locator["end_line"])
+            for cited in proposal_citations(result, proposal)
+            if cited.via == "proposal" and cited.kind is RelationKind.SUPPORTS and cited.locator.get("kind") == "source_line"]
+
+
 def hypothesized_hops(result: Mapping[str, Any], proposal: Mapping[str, Any]) -> int:
     paths = {item["local_id"]: item for item in result.get("taint_paths", ())}
     return sum(1 for path_id in proposal["taint_path_ids"] for edge in paths[path_id]["edges"]
@@ -473,4 +480,4 @@ def summarize_lead(outcomes: Sequence[str]) -> str:
 __all__ = ["ADMISSION_RULES_VERSION", "Citation", "LEAD_ACCOUNTING_CEILING", "LEAD_OUTCOMES", "RED_ROLES",
            "RESULT_SCHEMA", "RedInvocation", "RedOutputLimits", "SCHEMA_NAME", "admission_errors", "chain_seeds",
            "cited_entities", "hypothesized_hops", "lead_outcomes", "named_gaps", "narratives", "proposal_citations",
-           "proposal_requests", "relation_kind", "summarize_lead"]
+           "proposal_requests", "relation_kind", "source_lines", "summarize_lead"]

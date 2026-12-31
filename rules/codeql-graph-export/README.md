@@ -207,7 +207,8 @@ Microsoft C runtime declares `memcpy`, `memmove` and `memset` (`vcruntime_string
 (`corecrt_io.h`, class `file_write`, because sockets are not C runtime file descriptors there). Revision 4 adds `corecrt_memory.h`
 (the bounded `memcpy` template), `process.h` (`execv`, `execvp`), `corecrt_io.h` for `open`, `unlink`
 and the `file` source `read`, and `winsock.h` and `winsock2.h` for `send`, `sendto` and the `remote`
-sources `recv` and `recvfrom`.
+sources `recv` and `recvfrom`. Revision 5 adds the `allocation_size` models
+`HeuristicAllocationFunction` and `NewArrayExpr`, and the `file` sources `ReadFile` and `ReadFileEx`.
 Because an API match suppresses every model match on the same call, these rows export with
 `model = "api"` from the pack, and a recording made before revision 2 still classifies them through
 the API tier. The catalog deliberately has no
@@ -223,6 +224,27 @@ whose winning rule comes first in the tier order is kept. `attacker_reachable_so
 dominating sanitizers and `Paths.ql` lists on paths. The API names in `GraphExport.qll`
 (`apiSinkArgument`, `apiSourceArgument`, `sanitizerApi`) must equal the catalog's API rules, and
 the tests enforce this.
+
+### C++ allocators and sources from data extensions
+
+An allocation size is a sink in three cases:
+
+- the size and count arguments of the allocation functions CodeQL models (`AllocationFunction`);
+- the size argument of a project's own allocator (`HeuristicAllocationFunction`). CodeQL recognizes one
+  by its name (it contains `alloc`), a pointer result and exactly one unsigned integer parameter, which
+  is the size. An allocator with a signed size, or with a second unsigned parameter, is not recognized
+  and gets no row at its call; the allocator it calls in turn may still get one;
+- the element count of `new T[count]` when it is not a constant (`NewArrayExpr`, `argument_index` `-1`).
+
+The description of `model` in `columns.json` predates the last two. That file's hash is pinned for every
+language, so it was left as it is.
+
+CodeQL defines some sources in data extensions, among them `ReadFile`, `MapViewOfFile` and the WinHTTP
+reads. Such a source is a node of the model, not of the program. `GraphExport::source` exports it at the
+place its data enters the program: the call's result or the argument the call writes, with the usual
+`api` and `index`. A file read inside a project's own wrapper is therefore a source at the `fread` or
+`ReadFile` call, of class `file`, and the flow continues to the wrapper's callers. A local source without
+an API rule, such as `MapViewOfFile`, is `local_user`; only remote models are `remote`.
 
 ## Changing the pack or catalog
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from appsec_review.jobs.cataloging import source_ecosystem
+from appsec_review.jobs.cataloging import SOURCE_ECOSYSTEMS, source_ecosystem
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +22,8 @@ def _under(root: str, path: str) -> bool:
     return root in {"", "."} or path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def resolve_ownership(path: str | None, components: Iterable[Mapping[str, Any]]) -> Ownership:
+def resolve_ownership(path: str | None, components: Iterable[Mapping[str, Any]],
+                      ecosystems: Mapping[str, str] = SOURCE_ECOSYSTEMS) -> Ownership:
     """Use the deepest root, then exact manifest and source ecosystem to break ties."""
     if not path:
         return Ownership("not_applicable", "no-path")
@@ -45,7 +46,7 @@ def resolve_ownership(path: str | None, components: Iterable[Mapping[str, Any]])
     manifests = tuple(sorted({str(item["component_id"]) for item in deepest if item.get("manifest") == path}))
     if len(manifests) == 1:
         return Ownership("owned", "manifest-file", manifests, candidates)
-    ecosystem = source_ecosystem(path)
+    ecosystem = source_ecosystem(path, ecosystems)
     matches = tuple(sorted({str(item["component_id"]) for item in deepest
                             if ecosystem is not None and item.get("ecosystem") == ecosystem}))
     if len(matches) == 1:

@@ -519,6 +519,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
+| T-5299 | [Let workspace copies wait for the host disk below WSL](#t-5299-let-workspace-copies-wait-for-the-host-disk-below-wsl) | pipeline | open |
 | T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | done (2026-12-26, fix/cpg-lookup-index) |
 | T-5301 | [Free the leases of a killed step process or stack](#t-5301-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
 | T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
@@ -6941,6 +6942,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Define remediation edit offsets in original file bytes through the proposal, patch, validation workspace, GitHub export and suite reader, and write patched files back in their own encoding. Use `retrieval/source_text.py` in the descriptor, CI, deployment and dependency-manifest readers where the format allows it.
 - **Done when:** a unit test applies a remediation patch to a Windows-1252 file without changing any other byte, and a Windows-1252 build descriptor is parsed or named as a gap.
 - **Refs:** `src/appsec_review/retrieval/source_text.py`, `src/appsec_review/jobs/job_remediation_planning/`, `src/appsec_review/jobs/job_remediation_validation/workspace.py`, `src/appsec_review/reporting/github_export.py`, `src/appsec_review/jobs/build_discovery.py`
+
+### T-5299 — Let workspace copies wait for the host disk below WSL
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** a workspace copy checks the free space of the file system that holds `runs/`. Under WSL that file system lives in a disk image on a Windows drive, and the drive can fill up first. The job container cannot see the drive. A finding of a large target holds two to four copies, for example 2 to 4 GiB.
+- **Scope:** Mount a folder of the drive read-only into the job container and add a value for the space to keep free there. When less would remain, a copy waits for other copies to be removed. It must never drop or fail a finding, and one finding may always go on. Space that the image already takes on the drive is reused, but how much of it a copy will reuse is not known in advance.
+- **Done when:** a unit test shows that copies wait while the drive is below the value, go on afterwards, and lose no finding. Without the mount nothing changes.
+- **Refs:** `src/appsec_review/jobs/job_poc_generation/buildctx.py`, `src/appsec_review/storage/disk_room.py`, `docs/operations/poc-generation.md`
 
 ### T-5300 — Answer CPG slice and call-path queries from the shard instead of memory
 

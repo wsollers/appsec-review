@@ -315,9 +315,10 @@ receipts carry no package or view metadata and are unchanged.
 **Schemas:** every view is validated against `docs/schemas/review-package-view.schema.json` when it
 is built. The manifest is validated against `docs/schemas/review-package-manifest.schema.json` before
 it is hashed, and again by `verify_package_manifest`. A unit context document is validated against
-`docs/schemas/review-package-unit-context.schema.json` when it is assembled and again whenever a
-consumer loads it. All three are loaded by `review/schemas.py`. A violation is an `IntegrityError`
-that blocks publication; it is never turned into a gap.
+`docs/schemas/review-package-unit-context.schema.json` when it is assembled. A consumer checks its hash
+and size against the reference, not the schema again: the same bytes can't fail later, and on a large
+target that check took minutes for every reader. All three are loaded by `review/schemas.py`. A
+violation is an `IntegrityError` that blocks publication; it is never turned into a gap.
 
 ### Tests with real producer output
 

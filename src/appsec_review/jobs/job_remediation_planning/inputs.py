@@ -24,7 +24,7 @@ from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review.issue_stream import GATE_NOT_IN_THIS_RUN, filtered_by_id
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_source_line
-from .patches import safe_file
+from .patches import PatchError, relative_path, safe_file
 
 _PLANNED_STATES = frozenset({"confirmed", "supported"})
 _COMPILED_SOURCE_SUFFIXES = frozenset({
@@ -416,6 +416,11 @@ class SourceReader:
             loc_sha = location.get("file_sha256")
             if loc_sha and digest != loc_sha:
                 raise IntegrityError(f"accepted index and build baseline disagree: {name}")
+            try:
+                relative_path(name)
+            except PatchError:
+                self.gaps.append(f"source_path_unsupported:{name}")
+                continue
             path = safe_file(ws_target.workspace, name)
             if path.stat().st_size > min(self.bounds.max_file_bytes, self.bounds.max_source_bytes):
                 self.gaps.append(f"source_byte_bound_reached:{name}")

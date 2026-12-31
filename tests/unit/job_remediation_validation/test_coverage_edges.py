@@ -266,7 +266,7 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
 
     # Tampered workspace bytes refused
     bad_unit = replace(unit, workspace_manifest={"sub/a.c": "0" * 64})
-    with pytest.raises(IntegrityError, match="accepted workspace bytes changed"):
+    with pytest.raises(IntegrityError, match="accepted build workspace file changed after acceptance"):
         materialize(bad_unit, run_root / "dest-bad", b, run_root=run_root)
 
     # Clean materialize + manifest + empty manifest
