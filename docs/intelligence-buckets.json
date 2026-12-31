@@ -222,6 +222,8 @@
     "library_reachability_summary": "dependencies_and_advisories",
     "library_traces": "dependencies_and_advisories",
     "library_vulnerabilities": "dependencies_and_advisories",
+    "linked_binary_index_summary": "symbols_and_calls",
+    "linked_binary_recordings": "symbols_and_calls",
     "llvm_ir": "symbols_and_calls",
     "memory_allocators": "dataflow",
     "memory_coverage": "dataflow",

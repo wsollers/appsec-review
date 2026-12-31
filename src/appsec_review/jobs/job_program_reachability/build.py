@@ -5,17 +5,20 @@ from __future__ import annotations
 import json
 import ntpath
 import shutil
+import sqlite3
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.debug_symbols.pdb_sources import source_names
+from appsec_review.machine_faults import MachineFault, shows_machine_fault
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.tables import build_export
 from appsec_review.storage import file_sha256
 
+FAULT = 4       # exit code: the machine is to blame, not the content
 OTHER_BUILD = "the database has no file of the compile list"
 _NOT_COMPILED = ("source_file_not_compiled", "neither the build's compile list nor the database has this file")
 
@@ -119,10 +122,11 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
     return {"complete": manifest["complete"], "missing": sorted(manifest["unusable"]),
             "accepted_empty": manifest["accepted_empty"], "rows": manifest["rows"],
             "whole_build": (check.basis if compile_list else "not shown") if check else None,
-            "warnings": [*manifest["warnings"], *loaded["warnings"], *gaps], "declared_problems": loaded["declared_problems"]}
+            "warnings": [*manifest["warnings"], *loaded["warnings"], *gaps],
+            "store_warnings": loaded["warnings"], "declared_problems": loaded["declared_problems"]}
 
 
-def main() -> int:
+def main(work: Callable[[dict[str, Any]], dict[str, Any]] = build, result_name: str = "result.json") -> int:
     path = Path(sys.argv[1])
     request = json.loads(path.read_text(encoding="utf-8"))
     try:
@@ -133,14 +137,14 @@ def main() -> int:
         limit = request["memory_mb"] * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     try:
-        result = build(request)
+        result = work(request)
     except MemoryError:
         print(f"error: it needs more than its {request['memory_mb']} MB (build_memory_mb)", file=sys.stderr)
         return 1
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, sqlite3.Error, MachineFault) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
-    path.with_name("result.json").write_text(json.dumps(result), encoding="utf-8")
+        return FAULT if shows_machine_fault(exc) else 1
+    path.with_name(result_name).write_text(json.dumps(result), encoding="utf-8")
     return 0
 
 

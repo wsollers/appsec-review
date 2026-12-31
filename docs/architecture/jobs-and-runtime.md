@@ -175,15 +175,15 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers **69** jobs, matching the 69 `[jobs.<job_id>]` tables in
+`runtime/registry.py` registers **70** jobs, matching the 70 `[jobs.<job_id>]` tables in
 `appsec-review.toml` and `ARTIFACTS_BY_JOB` in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
-job is named from that table's `name`. Sixty-seven are `REVIEW_GRAPH` jobs, while
+job is named from that table's `name`. Sixty-eight are `REVIEW_GRAPH` jobs, while
 `job_build_iteration` (`INTERNAL_TRANSACTION`) and `job_third_party_data_sync`
-(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns 17
+(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns 18
 review-graph jobs off: `job_cbmc_analysis`, `job_esbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_analysis`,
-`job_library_reachability`, `job_results_repository_push`, `job_memory_introspection` and the ten jobs that decide
-findings with Lean models.
+`job_library_reachability`, `job_linked_binary_index`, `job_results_repository_push`, `job_memory_introspection`
+and the ten jobs that decide findings with Lean models.
 
 | Job | Purpose | Operations |
 | --- | --- | --- |
@@ -228,6 +228,7 @@ findings with Lean models.
 | `job_threat_model_generation` | Default-enabled deterministic generated DFD and candidate threat model from accepted evidence; artifact-only routing context | [threat-model-generation](../operations/threat-model-generation.md) |
 | `job_threat_model_report` | Standalone visual report over generated threat-model artifacts | [job_threat_model_report](../operations/job_threat_model_report.md) |
 | `job_library_reachability` | Opt-in analysis of known CVEs in bundled native libraries: version, linkage per binary, callers of the vulnerable function | [job_library_reachability](../operations/job_library_reachability.md) |
+| `job_linked_binary_index` | Opt-in reading of the binaries that a Windows build script linked, for calls through pointers | [job_linked_binary_index](../operations/job_linked_binary_index.md) |
 | `job_program_reachability` | Program store of each C++ CodeQL database, for the reachability check before vetting | [job_program_reachability](../operations/job_program_reachability.md) |
 | `job_review_data_indexing` | `Artifact` inventory (`appsec-review/dataset-inventory/1`) and publication audit (`appsec-review/dataset-audit/1`) | [review-data-indexing](../operations/review-data-indexing.md) |
 | `job_review_package_assembly` | Deterministic pre-adjudication lead and hunt packages without `max_units` / package-drop caps | [review-package-contract](review-package-contract.md) |

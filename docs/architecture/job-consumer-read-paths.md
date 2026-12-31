@@ -8,7 +8,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Job consumer read-path inventory
 
-This is a navigation inventory of principal read families across all 69 registered jobs, not a
+This is a navigation inventory of principal read families across all 70 registered jobs, not a
 second runtime registry. First-class Python `Artifact` declarations in
 [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py) and
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`PRODUCES` /
@@ -64,7 +64,8 @@ own the complete serialized declarations (`appsec-review/job-contract/2`).
 | `job_threat_model_generation` | Declared catalog, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CODE_GRAPH_FACTS`, `TREE_SITTER_AST`, `DEPENDENCY_CONTEXT`, `TAG_ASSIGNMENTS`, `ARTIFACT_SECURITY_OBSERVATIONS`, `OWASP_WORKBENCH`, `OWASP_CONTROL_GAPS`, `CI_FINDINGS`, `STATIC_TOOL_OBSERVATIONS`, `CODEQL_OBSERVATIONS`, `CLANG_STATIC_OBSERVATIONS`, and `PRIORITY_ITEMS` shards via `RetrievalCore`; `LANGUAGE_BUILD_RECEIPTS`, `CODEQL_PLAN_AND_SUMMARY`, and the file list in `CODEQL_DATABASE` source archives; no checkout. |
 | `job_threat_model_report` | `GENERATED_DFD`, `GENERATED_THREAT_MODEL`, `GENERATED_MODEL_EVIDENCE`, `GENERATED_MODEL_VIEWS`, and `THREAT_MODEL_DOCUMENTS` from `jobs/job_threat_model_generation/*/current/out/`. |
 | `job_library_reachability` | `LANGUAGE_BUILD_RECEIPTS`, `PROJECT_BUILD_DISPATCH`, `CODEQL_DATABASE` (`dir_inputs`, captured source only), `SOURCE_FILES`, `CODE_GRAPH_FACTS`, `TAG_ASSIGNMENTS`, `NATIVE_SPDX`, `ARTIFACT_SECURITY_OBSERVATIONS`, the binaries of the build workspaces the receipts name, and the synced feeds; missing inputs are named gaps. |
-| `job_program_reachability` | `CODEQL_DATABASE` (`dir_inputs`, read only), `CODEQL_PLAN_AND_SUMMARY`, `CODEQL_GRAPH_EXPORT`, `LANGUAGE_BUILD_RECEIPTS` (container image and compile lists), `SOURCE_FILES`, and optional binary evidence from `<metadata directory>/program-evidence/`. |
+| `job_linked_binary_index` | `LANGUAGE_BUILD_RECEIPTS`, and the binaries and PDBs of the build workspaces that the Windows receipts name. |
+| `job_program_reachability` | `CODEQL_DATABASE` (`dir_inputs`, read only), `CODEQL_PLAN_AND_SUMMARY`, `CODEQL_GRAPH_EXPORT`, `LANGUAGE_BUILD_RECEIPTS` (container image and compile lists), `SOURCE_FILES`, `LINKED_BINARY_INDEX_SUMMARY` and `LINKED_BINARY_RECORDINGS` (optional), and optional binary evidence from `<metadata directory>/program-evidence/`. |
 | `job_review_data_indexing` | Upstream `Artifact` outputs across all review-graph producers (`ARTIFACTS_BY_JOB`), feed pins, `OWASP_WORKBENCH`, generated threat context, and `SANITIZER_BUILD_SUMMARY`; publishes `DATASET_INVENTORY` (`appsec-review/dataset-inventory/1`), `DATASET_AUDIT_REPORT` (`appsec-review/dataset-audit/1`), and `REVIEW_INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`). |
 | `job_review_package_assembly` | `REVIEW_INDEX_MANIFEST`, `VALIDATION_SNAPSHOT`, `ACCEPTED_INPUT_SUMMARY`, `PRECOMPUTED_PRODUCTS`, `CROSS_DOMAIN_LINKS`, plus original source and observation `Artifact` shards without `max_units` / package-drop caps. |
 | `job_document_issue_analysis` | `ASSEMBLED_REVIEW_PACKAGES`, `TARGET_DOCUMENTS`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `TREE_SITTER_AST`, and `CODE_GRAPH_FACTS`. |
@@ -123,7 +124,7 @@ real `JobRunner`, `JobContext`, and `builtin_registry().validate_contracts()`:
 
 - Import/build-time registry validation (`runtime/registry.py`) proves every `Artifact` in every
   job's `CONSUMES` is an exact member of `producer.produces`, every artifact name is unique within
-  its producer, and the resulting 69-job dependency graph is acyclic.
+  its producer, and the resulting 70-job dependency graph is acyclic.
 - `JobContext` unit tests verify that undeclared `Artifact` reads fail immediately with `ValueError`,
   in-progress or failed `attempt_<NNNN>` directories without a `current` symlink are invisible to
   downstream `inputs()` / `sqlite_inputs()` / `dir_inputs()`, and `seal_tree` marks published files

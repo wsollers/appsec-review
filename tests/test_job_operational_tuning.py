@@ -866,6 +866,13 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = "a" * 64
         elif setting.value_type == "group_effort":
             node[leaf] = "off" if current != "off" else "full"
+        elif setting.value_type == "linked_binary":
+            node[leaf] = {
+                "docker_context": "other-context", "docker_host": "npipe:////./pipe/other",
+                "docker_network": "other-network", "docker_image": "other:1",
+                "docker_image_id": "sha256:" + "a" * 64, "isolation": "hyperv",
+                "tool_sha256": "a" * 64, "binaries": ["*other.dll"],
+            }.get(leaf) or current + 1
         elif setting.value_type == "first_check_admitted":
             node[leaf] = "all" if current != "all" else "none"
         elif setting.value_type.endswith("integer"):

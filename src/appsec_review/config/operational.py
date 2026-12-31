@@ -583,6 +583,22 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_program_reachability', ('settings', 'query_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'query_total_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'wait_timeout_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'docker_context'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'docker_host'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'docker_network'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'docker_image'), category='coverage', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'docker_image_id'), category='coverage', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'isolation'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'tool_sha256'), category='coverage', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'threads'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'memory_mb'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'memory_wait_seconds'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'free_disk_mb'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'timeout_seconds'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'total_timeout_seconds'), category='execution', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'max_binaries'), category='coverage', value_type='linked_binary'),
+    OperationalSetting('job_linked_binary_index', ('settings', 'binaries'), category='coverage', value_type='linked_binary'),
     OperationalSetting('job_library_reachability', ('settings', 'max_paths'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'memory_mib'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'processes'), category='execution', value_type='positive_integer'),
@@ -1297,6 +1313,33 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             },
         },
         # A run frozen before this job existed: the same as the job switched off.
+        ("jobs", "job_linked_binary_index"): {
+            "name": "linked_binary_index",
+            "workers": 1,
+            "settings": {
+                "enabled": False,
+                "docker_context": "",
+                "docker_host": "",
+                "docker_network": "",
+                "docker_image": "",
+                "docker_image_id": "",
+                "isolation": "process",
+                "tool_sha256": "",
+                "threads": 6,
+                "memory_mb": 8192,
+                "memory_wait_seconds": 3600,
+                "free_disk_mb": 61_440,
+                "timeout_seconds": 14_400,
+                "total_timeout_seconds": 43_200,
+                "max_binaries": 0,
+                "binaries": [],
+            },
+            "steps": {
+                "index": {"workers": 1, "tasks": {"binaries": {}}},
+                "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
+            },
+        },
+        # A run frozen before this job existed: the same as the job switched off.
         ("jobs", "job_library_reachability"): {
             "name": "library_reachability",
             "workers": 1,
@@ -1549,6 +1592,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*[mg]", value) is not None
     if setting.value_type == "boolean":
         return type(value) is bool
+    if setting.value_type == "linked_binary":
+        from .linked_binary_index import problem
+        return not problem(setting.path[-1], value)
     if setting.value_type == "codeql_query_level":
         from appsec_review.codeql.query_policy import LEVELS
         return isinstance(value, str) and value.upper() in LEVELS

@@ -8,7 +8,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # All-job operational tuning
 
-All 69 registered jobs are listed below. Sixty-six have at least one setting of their own that may
+All 70 registered jobs are listed below. Sixty-seven have at least one setting of their own that may
 change between two attempts of a run; `job_build_iteration`, `job_image_pin_verification` and
 `job_target_acquisition` have none. The count covers only settings that carry the job's own id. Shared
 settings (for example `[timeouts]`, `[capacity]`, `[turn_limits]`, `[orchestration]`, `[target_acquisition]`
@@ -73,6 +73,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_lean_round_record` | 1 | [job_lean_round_record](job_lean_round_record.md#settings) |
 | `job_lean_statement_check` | 15 | [job_lean_statement_check](job_lean_statement_check.md#settings) |
 | `job_library_reachability` | 3 | [job_library_reachability](job_library_reachability.md#settings) |
+| `job_linked_binary_index` | 16 | [job_linked_binary_index](job_linked_binary_index.md#settings) |
 | `job_memory_introspection` | 8 | [job_memory_introspection](job_memory_introspection.md#load-on-the-machine) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |

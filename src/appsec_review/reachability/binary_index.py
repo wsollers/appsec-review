@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
 from functools import lru_cache
 from itertools import accumulate
 import json
@@ -122,12 +122,52 @@ class _Found(NamedTuple):
     unsure: tuple[tuple[int, ...], ...]
 
 
-class _Around(NamedTuple):
-    """The functions of a file by their first line. ``highest``: the last line of those up to here."""
+class _Around:
+    """Some functions of a file by their first line, to find those around a line without a look at each of them."""
 
-    starts: list[int]
-    highest: list[int]
-    functions: list[_Function]
+    __slots__ = ("functions", "highest", "starts")
+
+    def __init__(self, functions: list[_Function]) -> None:
+        self.functions = sorted(functions, key=lambda function: function.start)
+        self.starts = [function.start for function in self.functions]
+        self.highest = list(accumulate((function.end for function in self.functions), max))     # the last line of those up to here
+
+    def __call__(self, line: int) -> list[_Function]:
+        found, at = [], bisect_right(self.starts, line) - 1
+        while at >= 0 and self.highest[at] >= line:
+            if self.functions[at].end >= line:
+                found.append(self.functions[at])
+            at -= 1
+        return found
+
+
+class _Namesakes:
+    """The functions at one place whose names have the same last part. The instances of a template can be thousands of them."""
+
+    __slots__ = ("by_full", "by_name", "by_scope", "linkage", "there")
+
+    def __init__(self, there: list[_Function]) -> None:
+        self.there = bool(there)
+        self.linkage = any(function.linkage for function in there)
+        self.by_name: dict[str, list[_Function]] = defaultdict(list)
+        self.by_scope: dict[str, list[_Function]] = defaultdict(list)
+        self.by_full: dict[str, list[_Function]] = defaultdict(list)
+        whole = all(function.full for function in there)        # else the full names can't tell them apart
+        for function in there:
+            self.by_name[function.name].append(function)
+            self.by_scope[_scope(function.name)].append(function)
+            if whole:
+                self.by_full[function.full].append(function)
+
+    def similar(self, name: str) -> list[_Function]:
+        """Those with the same scope, or where one of both lacks the outer names. A template's arguments must be the same."""
+        own = _scope(name)
+        found = list(self.by_scope.get(own, ()))
+        if "<" not in own:
+            for scope, functions in self.by_scope.items():
+                if scope != own and "<" not in scope and (not scope or not own or _same_end(own, scope)):
+                    found += functions
+        return found
 
 
 class _Row(NamedTuple):
@@ -217,6 +257,8 @@ class _Converter:
         self.unnamed = lru_cache(1000)(self._unnamed)
         self.resolve = lru_cache(None)(self._resolve)
         self.may_be = lru_cache(10_000)(self._may_be)
+        self.namesakes = lru_cache(10_000)(self._namesakes)
+        self.around = lru_cache(100_000)(self._functions_around)
         self._load(details)
         self._match_symbols()
         self._kinds = bytearray(max(self.functions, default=0) + 1)     # by store function, _KINDS of its callers without a name
@@ -233,7 +275,7 @@ class _Converter:
 
     def _load(self, details: dict[str, tuple[str, int, str]]) -> None:
         self.functions: dict[int, _Function] = {}
-        self._named: dict[tuple[int, str], list[_Function]] = defaultdict(list)
+        named: dict[tuple[int, str], list[_Function]] = defaultdict(list)
         self._lambdas: dict[int, list[_Function]] = defaultdict(list)
         self._linkage: dict[str, list[int]] = defaultdict(list)
         by_file: dict[int, list[_Function]] = defaultdict(list)
@@ -248,7 +290,7 @@ class _Converter:
             if last == LAMBDA:
                 self._lambdas[file].append(function)
             else:
-                self._named[file, last].append(function)
+                named[file, last].append(function)
             if function.linkage:
                 self._linkage[function.linkage].append(number)
             by_file[file].append(function)
@@ -256,11 +298,8 @@ class _Converter:
             if not function.generated:
                 spans[file].add((start, end, last))
         self._by_name = {name: frozenset(found) for name, found in by_name.items()}
-        self._around: dict[int, _Around] = {}
-        for file, functions in by_file.items():
-            functions.sort(key=lambda function: function.start)
-            self._around[file] = _Around([function.start for function in functions],
-                                         list(accumulate((function.end for function in functions), max)), functions)
+        self._around = {file: _Around(functions) for file, functions in by_file.items()}
+        self._named = {place: _Around(functions) for place, functions in named.items()}
         self._spans = {file: sorted(found) for file, found in spans.items()}
         self._open: set[_At] = set(self.program.store.execute("SELECT DISTINCT function,file,line FROM unresolved"))
         self._open_calls: set[_At] = set(self.program.store.execute(
@@ -320,17 +359,20 @@ class _Converter:
             return None, "file_not_in_store"
         if _last(name) == LAMBDA:
             return None, "lambda"
-        there = [function for function in self._named.get((file, _last(name)), ()) if function.start <= symbol.line <= function.end]
-        if symbol.linkage and any(function.linkage for function in there):
+        namesakes = self.namesakes(file, _last(name), symbol.line)
+        if symbol.linkage and namesakes.linkage:
             return None, "names_disagree"
         # The instances of a template have one place and one name. Only the full name tells them apart.
-        full = [function for function in there if function.full == name] if all(function.full for function in there) else []
-        full = full or [function for function in there if function.name == name]
-        found = full or [function for function in there if _similar(name, function.name)]
+        full = namesakes.by_full.get(name) or namesakes.by_name.get(name, [])
+        found = full or namesakes.similar(name)
         if len(found) == 1:
             surely = bool(full) or any(_same_end(name, other) for other in (found[0].name, found[0].full) if other)
             return _Match((found[0].id,), bool(full), surely=surely), "matched" if full else "matched_by_part_of_the_name"
-        return None, "ambiguous" if found else "other_name_there" if there else "no_function_there"
+        return None, "ambiguous" if found else "other_name_there" if namesakes.there else "no_function_there"
+
+    def _namesakes(self, file: int, last: str, line: int) -> _Namesakes:
+        named = self._named.get((file, last))
+        return _Namesakes(named(line) if named else [])
 
     def _drop_disputed(self, reasons: list[str]) -> None:
         """Two functions of the binary aren't one function of the store, such as instances of a template."""
@@ -392,12 +434,12 @@ class _Converter:
         possible: set[int] = set()
         groups: dict[int, set[str]] = defaultdict(set)
         notes: set[str] = set()
-        unsure: dict[tuple[int, ...], None] = {}
+        unsure: dict[int, tuple[int, ...]] = {}     # by id(), because the hash of a long tuple takes long each time
         missing = False
         for address in sorted(addresses):
             functions, shared, whole, others = self.at(address)
             missing |= not whole
-            unsure.update(dict.fromkeys(others))
+            unsure.update((id(functions), functions) for functions in others)
             if shared and functions:
                 notes.add(SHARED)
             for name, match in functions:
@@ -416,9 +458,9 @@ class _Converter:
                 possible.update(self.groups[group].functions)
                 notes.add(LAMBDAS)
                 self._unsettled.add(group)
-        every = self._list(frozenset(certain | possible))
-        return _Found(tuple(sorted(certain)), tuple(sorted(possible - certain)), every, missing, "".join(sorted(notes)),
-                      tuple(functions for functions in unsure if not certain.union(possible).issuperset(functions)))
+        both = frozenset(certain | possible)
+        return _Found(tuple(sorted(certain)), tuple(sorted(possible - certain)), self._list(both), missing, "".join(sorted(notes)),
+                      tuple(functions for functions in unsure.values() if len(functions) > len(both) or not both.issuperset(functions)))
 
     def _list(self, functions: frozenset[int]) -> tuple[int, ...]:
         if (found := self._lists.get(functions)) is None:
@@ -449,7 +491,7 @@ class _Converter:
             same = self._linkage.get(name, ())
             if len(same) != 1:      # else it's surely that one
                 found += [frozenset(same)] if same else self._with_name(_short_names(name))
-        return tuple(dict.fromkeys(self._list(functions) for functions in found if functions))
+        return tuple({id(functions): functions for functions in map(self._list, filter(None, found))}.values())
 
     def _with_name(self, names: Iterable[str]) -> list[frozenset[int]]:
         """The functions of the store with one of these short names, anywhere: a list for each name, always the same object."""
@@ -553,26 +595,24 @@ class _Converter:
         if match := self.matches[number]:
             return (frozenset(match.functions),)
         symbol = self.index.symbols[number]
-        found = set(self._linkage.get(symbol.linkage, ())) if symbol.linkage else set()
+        found: Set[int] = set(self._linkage.get(symbol.linkage, ())) if symbol.linkage else set()
         last = _last(_normal(symbol.name))
         names = {_short(last)} if symbol.name and not symbol.name.startswith(("?", "_Z")) else _short_names(symbol.name or symbol.linkage)
         if symbol.path and symbol.line and (file := self.file(symbol.path)) is not None:
-            around = self._functions_around(file, symbol.line)
-            if there := [function.id for function in around if _short(_last(function.name)) in names]:
-                return (frozenset(found.union(there)),)
-            found.update(function.id for function in around)
+            every, by_name = self.around(file, symbol.line)
+            if there := [by_name[name] for name in names if name in by_name]:
+                return (there[0] if len(there) == 1 and there[0] >= found else frozenset(found.union(*there)),)
+            found = every if every >= found else found | every
         same = self._with_name(names)
         return (frozenset(found), *same) if found and not any(found <= functions for functions in same) else tuple(same)
 
-    def _functions_around(self, file: int, line: int) -> list[_Function]:
-        if (there := self._around.get(file)) is None:
-            return []
-        found, at = [], bisect_right(there.starts, line) - 1
-        while at >= 0 and there.highest[at] >= line:
-            if there.functions[at].end >= line:
-                found.append(there.functions[at])
-            at -= 1
-        return found
+    def _functions_around(self, file: int, line: int) -> tuple[frozenset[int], dict[str, frozenset[int]]]:
+        """The functions around a line, and the same by their short names."""
+        there = self._around.get(file)
+        by_name: dict[str, set[int]] = defaultdict(set)
+        for function in there(line) if there else ():
+            by_name[_short(_last(function.name))].add(function.id)
+        return frozenset().union(*by_name.values()), {name: frozenset(found) for name, found in by_name.items()}
 
     def _callers(self, site: Site) -> tuple[list[_Caller], str]:
         """Which function calls, and at which line. The code of joined functions can have a line for each of them."""
@@ -1030,12 +1070,6 @@ def _last(name: str) -> str:
 
 def _scope(name: str) -> str:
     return _split(name)[0]
-
-
-def _similar(one: str, other: str) -> bool:
-    """For names with the same last part: the scope is the same, or one of them lacks the outer names."""
-    short, long = sorted((_scope(one), _scope(other)), key=len)
-    return short == long or "<" not in long and (not short or long.endswith("::" + short))
 
 
 def _same_end(one: str, other: str) -> bool:

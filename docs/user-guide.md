@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **69 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **70 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (67 jobs; 50 enabled by default, 17 opt-in):** Projected directly from
+- **`review_graph` (68 jobs; 50 enabled by default, 18 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -116,6 +116,8 @@ classes:
   C++ code. It makes no model calls, but compiles again what the compiled analysis did not keep.
   [`job_program_reachability`](operations/job_program_reachability.md) prepares, for each C++ database, what the check needs
   that decides which issues untrusted input can reach. The review stops before the paid part if that fails.
+  [`job_linked_binary_index`](operations/job_linked_binary_index.md) reads the linked binaries of a Windows build for it, and is off
+  until the host has the image for it.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,

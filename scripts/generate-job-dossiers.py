@@ -108,6 +108,7 @@ PIPELINE_STAGES: list[tuple[str, str, list[str]]] = [
             "job_review_prioritization",
             "job_threat_model_generation",
             "job_threat_model_report",
+            "job_linked_binary_index",
             "job_program_reachability",
             "job_library_reachability",
             "job_review_data_indexing",

@@ -1,0 +1,38 @@
+# escape=`
+# peelf-index on Windows Server Core, with the Python that runs job_linked_binary_index's own scripts. Those come in with
+# each binary, so a change to them needs no new image. build-image.ps1 stages both ZIP files.
+ARG BASE_IMAGE=mcr.microsoft.com/windows/servercore:ltsc2022
+FROM ${BASE_IMAGE}
+
+ARG PYTHON_EMBED_SHA256=4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
+# No default: the ZIP is given to the build script together with its hash.
+ARG PEELF_INDEX_ZIP_SHA256
+USER ContainerAdministrator
+SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command"]
+
+COPY python-embed-amd64.zip C:/tmp/python-embed-amd64.zip
+COPY peelf-index.zip C:/tmp/peelf-index.zip
+
+RUN $ErrorActionPreference = 'Stop'; `
+    if ($env:PEELF_INDEX_ZIP_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'PEELF_INDEX_ZIP_SHA256 is not a SHA-256' }; `
+    $actual = (Get-FileHash -LiteralPath 'C:\tmp\python-embed-amd64.zip' -Algorithm SHA256).Hash; `
+    if ($actual -ne $env:PYTHON_EMBED_SHA256) { throw \"Python SHA-256 mismatch: $actual\" }; `
+    $actual = (Get-FileHash -LiteralPath 'C:\tmp\peelf-index.zip' -Algorithm SHA256).Hash; `
+    if ($actual -ne $env:PEELF_INDEX_ZIP_SHA256) { throw \"peelf-index SHA-256 mismatch: $actual\" }; `
+    Expand-Archive -LiteralPath 'C:\tmp\python-embed-amd64.zip' -DestinationPath 'C:\python'; `
+    Remove-Item -LiteralPath 'C:\python\python312._pth' -Force; `
+    Expand-Archive -LiteralPath 'C:\tmp\peelf-index.zip' -DestinationPath 'C:\tmp\peelf-index'; `
+    New-Item -ItemType Directory -Force -Path 'C:\peelf-index', 'C:\scratch', 'C:\work' | Out-Null; `
+    Copy-Item -LiteralPath 'C:\tmp\peelf-index\bin\peelf-index.exe' -Destination 'C:\peelf-index\peelf-index.exe'; `
+    Copy-Item -LiteralPath 'C:\tmp\peelf-index\LICENSE' -Destination 'C:\peelf-index'; `
+    Copy-Item -LiteralPath 'C:\tmp\peelf-index\licenses' -Destination 'C:\peelf-index' -Recurse; `
+    Remove-Item -LiteralPath 'C:\tmp' -Recurse -Force; `
+    & 'C:\python\python.exe' -c 'import gzip, json, sqlite3'; `
+    if ($LASTEXITCODE -ne 0) { throw \"Python does not start: exit $LASTEXITCODE\" }; `
+    & 'C:\peelf-index\peelf-index.exe' --version; `
+    if ($LASTEXITCODE -ne 0) { throw \"peelf-index does not start: exit $LASTEXITCODE\" }
+
+ENV PYTHONDONTWRITEBYTECODE="1"
+LABEL org.appsec-review.role="linked-binary-index"
+WORKDIR C:\scratch
+ENTRYPOINT []

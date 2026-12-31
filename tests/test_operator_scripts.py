@@ -1424,7 +1424,7 @@ KEPT_JOB = "job_source_history_analysis"
 OUTSIDE_PLAN = ("job_cbmc_analysis", "job_cpg_analysis", "job_esbmc_analysis", "job_lean_claim_intake",
                 "job_lean_correspondence", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof",
                 "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record",
-                "job_lean_statement_check", "job_library_reachability", "job_memory_introspection",
+                 "job_lean_statement_check", "job_library_reachability", "job_linked_binary_index", "job_memory_introspection",
                 "job_results_repository_push", "job_svf_alias_analysis")
 ADDED_JOB = "job_program_reachability"
 

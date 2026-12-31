@@ -340,6 +340,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/peelf-index/README.md",
+      "reason": "Windows image with the tool of job_linked_binary_index and how to build it.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/phpcs/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"
@@ -2830,6 +2838,14 @@
       "kind": "operations",
       "path": "docs/operations/job_library_reachability.md",
       "reason": "Canonical operational job contract for job_library_reachability.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_linked_binary_index.md",
+      "reason": "Canonical operational job contract for job_linked_binary_index.",
       "subsystem": "scanners and evidence collection"
     },
     {

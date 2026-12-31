@@ -15,6 +15,7 @@ from appsec_review.reachability.published import FOLDER, cpp_databases, database
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
 from .container import codeql_settings
+from .linked_binaries import linked_binaries
 
 JOB = "job_program_reachability"
 
@@ -37,11 +38,12 @@ def import_stores(source: Path, *, run_root: Path, metadata_root: Path, reposito
     settings = ((configuration.get("jobs") or {}).get(JOB) or {}).get("settings", {})
     accepted = settings.get("accepted_empty_tables", ())
     codeql, _raw = codeql_settings(run_root)
+    evidence = binary_evidence(metadata_root, identity)
     expected = producer(
         pack_sha256=read_pack(repository_root / PACK_FOLDER).sha256, release=f"{codeql.version} {codeql.commit}",
         source_fingerprint=_source_fingerprint(run_root),
         declared=parse_declared_entry_points(declared).entries if declared else (),
-        evidence=binary_evidence(metadata_root, identity),
+        evidence=evidence, linked=linked_binaries(run_root, databases[identity], evidence).identity(),
         accepted_empty=[entry.partition(":")[2] for entry in accepted if entry.partition(":")[0] == identity],
         clean_full_build=identity in settings.get("clean_full_builds", ()))
     if source.resolve() == (metadata_root / FOLDER / identity).resolve():

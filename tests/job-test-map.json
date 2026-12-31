@@ -738,6 +738,17 @@
       "acceptance": [],
       "live": []
     },
+    "job_linked_binary_index": {
+      "unit": [
+        "tests/reachability/test_recorded_index.py",
+        "tests/unit/job_linked_binary_index/test_index_runner.py",
+        "tests/unit/job_linked_binary_index/test_job.py",
+        "tests/unit/job_linked_binary_index/test_settings.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_memory_introspection": {
       "unit": [
         "tests/unit/job_memory_introspection/test_handlers.py",
@@ -883,6 +894,7 @@
         "tests/unit/job_program_reachability/test_gate.py",
         "tests/unit/job_program_reachability/test_importing.py",
         "tests/unit/job_program_reachability/test_job.py",
+        "tests/unit/job_program_reachability/test_linked_binaries.py",
         "tests/unit/job_program_reachability/test_queries.py"
       ],
       "integration": [],
@@ -1456,6 +1468,7 @@
         "job_inference_security_review",
         "job_language_build",
         "job_library_reachability",
+        "job_linked_binary_index",
         "job_memory_introspection",
         "job_model_connectivity",
         "job_openvex_export",
@@ -1531,6 +1544,7 @@
         "job_inference_security_review",
         "job_language_build",
         "job_library_reachability",
+        "job_linked_binary_index",
         "job_memory_introspection",
         "job_model_connectivity",
         "job_openvex_export",
