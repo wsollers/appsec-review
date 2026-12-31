@@ -9,11 +9,18 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor
-from appsec_review.jobs.verifier_results_view import published
+from appsec_review.jobs.verifier_results_view import (
+    UNCHECKED_LIST,
+    UNCHECKED_NOTE,
+    UNCHECKED_TITLE,
+    published,
+    unchecked_rows,
+)
 from appsec_review.observability.findings import contracts, history, stability
 from appsec_review.observability.findings.contracts import is_published
 from appsec_review.observability.findings.target_identity import (
@@ -26,9 +33,11 @@ from appsec_review.reporting.model import (
     BarChart,
     Box,
     Document,
+    Field,
     Fields,
     Heading,
     Note,
+    Para,
     Stat,
     Stats,
 )
@@ -38,11 +47,13 @@ from appsec_review.reporting.smoke_effectiveness import (
 )
 from appsec_review.reporting.text import clean
 from appsec_review.reporting.tokens import BoxKind, Limits
+from appsec_review.reporting.unchecked_claims import claim_facts
 from appsec_review.review.independent_club import (
     COHORT_ACCOUNTING_SCHEMA as INDEPENDENT_CLUB_ACCOUNTING_SCHEMA,
     HANDOFF_SCHEMA as INDEPENDENT_CLUB_HANDOFF_SCHEMA,
     JOB_ID as INDEPENDENT_CLUB_JOB,
 )
+from appsec_review.review.risk_exceptions import TrackerExceptions
 from appsec_review.review.verifier_models import UNCHECKED
 from appsec_review.storage import atomic_bytes, canonical_json
 
@@ -141,12 +152,22 @@ def _independent_verifiers(run_root: Path, configured: Sequence[str]) -> dict[st
     if len(configured) < 2:
         return None
     document = published(run_root)
-    decisions: Counter[str] | None = None
-    if document is not None:
-        decisions = Counter()
-        for part in document["counts"].values():
-            decisions.update(part)
-    return {"models": list(configured), "decisions": None if decisions is None else dict(sorted(decisions.items()))}
+    if document is None:
+        return {"models": list(configured), "decisions": None}
+    decisions: Counter[str] = Counter()
+    for part in document["counts"].values():
+        decisions.update(part)
+    unchecked: dict[str, Any] = {}
+    if UNCHECKED_LIST in document:
+        exceptions = TrackerExceptions.for_run(run_root)
+        if exceptions is None or exceptions.findings_decided:
+            hidden = frozenset() if exceptions is None else exceptions.hidden
+            rows = unchecked_rows(document, left_out=hidden)
+            unchecked = {UNCHECKED_LIST: rows}
+            decisions[UNCHECKED] -= len(document[UNCHECKED_LIST]) - len(rows)
+        else:
+            unchecked = {UNCHECKED_LIST: None}      # the final report has not yet decided which findings are accepted risks
+    return {"models": list(configured), "decisions": dict(sorted((+decisions).items())), **unchecked}
 
 
 def _extract_independent_club_accounting(run_root: Path) -> dict[str, Any] | None:
@@ -1933,6 +1954,28 @@ def _verifier_rows(runs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
     return rows
 
 
+def _unchecked_claims(runs: Sequence[Mapping[str, Any]]) -> list[tuple[str, list[dict[str, Any]] | str]]:
+    """For each run with such claims, the claims that every verifier confirmed and no machine check could judge, or why
+    they cannot be listed."""
+    found: list[tuple[str, list[dict[str, Any]] | str]] = []
+    for run in runs:
+        verifiers = (run.get("telemetry") or {}).get("independent_verifiers") or {}
+        count = (verifiers.get("decisions") or {}).get(UNCHECKED, 0)
+        if verifiers.get(UNCHECKED_LIST):
+            found.append((str(run["run_id"]), verifiers[UNCHECKED_LIST]))
+        elif count and UNCHECKED_LIST not in verifiers:
+            found.append((str(run["run_id"]), f"{count} claim(s); this run did not record the list. See the verification "
+                                              "backlog in its final report."))
+        elif count and verifiers[UNCHECKED_LIST] is None:
+            found.append((str(run["run_id"]), f"{count} claim(s); not listed, because the final report has not yet decided "
+                                              "which findings are accepted risks."))
+    return found
+
+
+def _markdown_text(value: Any) -> str:
+    return re.sub(r"([\\`*{}\[\]<>#|~])", r"\\\1", clean(value))
+
+
 def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
     """Render an executive & operator Markdown Model-vs-Model Comparison Report."""
     if payload.get("schema") != SCHEMA:
@@ -2086,8 +2129,18 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
     if rows := _verifier_rows(runs):
         lines += ["", "**Independent verifiers.** Every claim is checked by all of them, and only a claim all of them "
                       "confirmed is an issue. Runs not listed had one verifier.", "",
-                  f"| {' | '.join(_VERIFIER_HEADINGS)} |", "| --- | --- | ---: | ---: | ---: | ---: |",
+                  f"| {' | '.join(_VERIFIER_HEADINGS)} |", "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
                   *(f"| {' | '.join(row)} |" for row in rows)]
+    if unchecked := _unchecked_claims(runs):
+        lines += ["", f"### {UNCHECKED_TITLE}", "", UNCHECKED_NOTE, ""]
+        for run_id, claims in unchecked:
+            if isinstance(claims, str):
+                lines.append(f"- `{run_id}`: {claims}")
+                continue
+            lines.append(f"- `{run_id}`: {len(claims)} claim(s)")
+            for index, claim in enumerate(claims, 1):
+                lines.append(f"  {index}. {_markdown_text(claim['title'] or claim['claim_id'])}")
+                lines += [f"     - {label}: {_markdown_text(text)}" for label, text in claim_facts(claim)]
 
     lines.extend(
         [
@@ -2424,7 +2477,16 @@ def build_model_comparison_document(
 
     if rows := _verifier_rows(runs):
         blocks.append(Box(BoxKind.VERIFICATION, "Independent verifiers per run", items=(
-            table(_VERIFIER_HEADINGS, rows, LIMITS, widths=(0.20, 0.32, 0.12, 0.12, 0.10, 0.14)),)))
+            table(_VERIFIER_HEADINGS, rows, LIMITS, widths=(0.20, 0.25, 0.11, 0.13, 0.09, 0.09, 0.13)),)))
+    if unchecked := _unchecked_claims(runs):
+        blocks += [Heading(2, UNCHECKED_TITLE, "confirmed-unchecked"), Box(BoxKind.RESULT, "Claims to look at first", items=(
+            Para(UNCHECKED_NOTE),
+            *(Para(f"{run_id}: {claims if isinstance(claims, str) else f'{len(claims)} claim(s)'}")
+              for run_id, claims in unchecked)))]
+        for run_id, claims in unchecked:
+            blocks += [Box(BoxKind.CLAIM, clean(claim["title"] or claim["claim_id"]), items=(
+                Fields(tuple(Field(label, clean(text)) for label, text in (("Run", run_id), *claim_facts(claim)))),))
+                for claim in (() if isinstance(claims, str) else claims)]
 
     blocks.extend(
         [

@@ -248,6 +248,21 @@ def _read(run_root: Path, reference: Mapping[str, Any], *, rows: Sequence[str] =
     return read_document(path, rows) if rows else json.loads(path.read_text(encoding="utf-8"))
 
 
+def _ship_block_reader(run_root: Path, folder: Path, findings: Sequence[Mapping[str, Any]],
+                       club_report: Mapping[str, Any] | None) -> Callable[[str], dict[str, Any] | None]:
+    """Give a claim's ship decision, with its severity, from its finding package of the lanes or the club."""
+    packages = {**{row["claim_id"]: {"path": folder / row["file"], "sha256": row["sha256"]} for row in findings},
+                **{row["claim_id"]: row["finding_package"] for row in (club_report or {}).get("promoted_findings", ())}}
+    return lambda claim_id: _read(run_root, packages[claim_id])["ship_block"] if claim_id in packages else None
+
+
+def _rating_before_reader(records: Path | None) -> Callable[[str], dict[str, str] | None]:
+    """Give the rating that a claim had before vetting, from the issue gate's records."""
+    ratings = {} if records is None else {record.issue_id: {"range": record.rating.text, "basis": record.rating.basis}
+                                          for record in read_records(records) if record.rating.rated}
+    return ratings.get
+
+
 def _write(unit: UnitContext, name: str, document: Any, *, artifact: Artifact | None = None) -> dict[str, Any]:
     path = (unit.job.output_dir(artifact) if artifact is not None else unit.unit_root) / name
     if isinstance(document, Mapping):
@@ -2021,12 +2036,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         club_report = None if irc_verification is None else _read(unit.job.run_root, irc_verification.report_ref)
         club_rows = () if club_report is None else club_report["propositions"]
         if verifier_results_view.needed(settings.verifier_slots(), adjudications, club_rows):
+            ship_block_of = _ship_block_reader(
+                unit.job.run_root, unit.job.output_dir(SCORES_AND_FINDINGS) / "findings", findings, club_report)
             results_ref = _write(unit, verifier_results_view.FILE_NAME, verifier_results_view.build(
                 run_id=unit.job.run_id, ledger_head_sha256=projection.head, slots=settings.verifier_slots(),
                 adjudications=adjudications,
                 titles={claim_id: view.claim.statement for claim_id, view in projection.claims.items()},
                 club=club_rows,
-                chains=verified_chain_manifest["items"]), artifact=SCORES_AND_FINDINGS)
+                chains=verified_chain_manifest["items"], ship_block_of=ship_block_of,
+                rating_before_of=_rating_before_reader(
+                    unit.job.output_dir(ISSUE_GATE) / RECORDS_FILE if issue_gate is not None else None)),
+                artifact=SCORES_AND_FINDINGS)
             handoff["verifier_results"] = {"path": results_ref["path"], "sha256": results_ref["sha256"]}
             schemas.validate("handoff", handoff)
         artifact = _write(unit, "inference-review-handoff.json", handoff, artifact=SCORES_AND_FINDINGS)
