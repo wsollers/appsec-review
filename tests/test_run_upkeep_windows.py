@@ -32,6 +32,7 @@ $Answers = @{}
 $Running = @{ docker = $true; stack = $true }        # what "idle" finds in WSL
 $LostTo = 0                                          # shutdowns after which another program starts WSL again
 $Archived = @{ archived = @(); failed = @(); used_bytes = 1GB; compaction_due = $true; outstanding = 0 }
+$Tests = @{ test_folders = @(); failed = @() }
 
 function Get-Answer([string]$Call) {
     $Calls.Add($Call)
@@ -45,6 +46,7 @@ function Invoke-Upkeep([string[]]$Arguments) {
     $code = Get-Answer ($Arguments -join ' ')
     if ($code -eq 3) { $script:Refusal = @("refused: $($Arguments[0])") }
     $result = switch ($Arguments[0]) { 'archive' { $Archived } 'images' { @{ images = @() } } 'start' { @{ up = $true } }
+        'tests' { $Tests + @{ used_bytes = $Archived.used_bytes; compaction_due = $Archived.compaction_due } }
         default { @{ used_bytes = 1GB; compaction_due = $false; running = $Running } } }
     [pscustomobject]@{ Code = $code; Last = "last line of $($Arguments[0])"
         Result = $(if ($code -ne 3) { $result | ConvertTo-Json -Depth 5 | ConvertFrom-Json }) }
@@ -71,6 +73,7 @@ STARTING = [READ, "systemctl start docker", "keepalive", "start"]
 DONE = "bash -c rm -f ~/.config/appsec-review/upkeep/compaction-due"
 REPOSITORY = "--repository william-sollers_xbox/appsec-review-run-data"
 ARCHIVE = f"archive --apply {REPOSITORY} --quiet-minutes 15"
+TESTS = "tests --apply --quiet-minutes 15"
 QUIET = "idle --minutes 15"
 
 
@@ -106,19 +109,21 @@ def receipts(root: Path) -> list[dict[str, Any]]:
 
 
 def test_a_full_pass_compacts_and_starts_everything_again(powershell: Callable[..., Any], tmp_path: Path) -> None:
-    done = powershell("$Archived.archived = @(@{ run = 'appsec-review/2026-01-02-0001' }); $Out = Invoke-Main")
+    done = powershell("$Archived.archived = @(@{ run = 'appsec-review/2026-01-02-0001' })\n"
+                      "$Tests.test_folders = @(@{ folder = '/home/x/a/test/tmp/b' }); $Out = Invoke-Main")
     assert done["out"] == 0
-    assert done["calls"] == [ARCHIVE, QUIET, "images --apply", *STOPPING, *STARTING, DONE]
+    assert done["calls"] == [ARCHIVE, TESTS, QUIET, "images --apply", *STOPPING, *STARTING, DONE]
     (receipt,) = receipts(tmp_path)
     assert (receipt["outcome"], receipt["review_could_start"], receipt["problems"]) == ("done", True, [])
     assert (receipt["disk_before_bytes"], receipt["disk_freed_bytes"]) == (6 * GIB, 2 * GIB)
     assert receipt["archived"] == [{"run": "appsec-review/2026-01-02-0001"}]
+    assert receipt["test_folders"] == [{"folder": "/home/x/a/test/tmp/b"}]
     assert not (tmp_path / "state/restarting").exists()
 
 
 @pytest.mark.parametrize("switches", ["-Compact", "-Compact -Apply"])
 def test_the_disk_alone_can_be_compacted(powershell: Callable[..., Any], tmp_path: Path, switches: str) -> None:
-    """It asks only about work in WSL, and neither the archive nor the image step is reached."""
+    """It asks only about work in WSL, and no step that deletes something is reached."""
     done = powershell("$Out = Invoke-Main", switches)
     assert done["out"] == 0
     assert done["calls"] == ["idle", QUIET, *STOPPING, *STARTING, DONE]
@@ -207,17 +212,18 @@ def test_after_a_failure_everything_is_started_again(powershell: Callable[..., A
 
     # The hourly pass doesn't switch WSL off for this again; a pass by hand does.
     again = powershell("$Out = Invoke-Main", "-Apply -Unattended")
-    assert again["out"] == 1 and again["calls"] == [ARCHIVE] and "by hand" in again["shown"]
+    assert again["out"] == 1 and again["calls"] == [ARCHIVE, TESTS] and "by hand" in again["shown"]
     by_hand = powershell("$Out = Invoke-Main")
     assert by_hand["out"] == 0 and "compact" in by_hand["calls"]
 
 
 @pytest.mark.parametrize(("refusing", "calls"), [
     (ARCHIVE, [ARCHIVE]),
-    (QUIET, [ARCHIVE, QUIET]),
-    ("images --apply", [ARCHIVE, QUIET, "images --apply"]),
-    ("stop", [ARCHIVE, QUIET, "images --apply", "stop"]),
-], ids=["archive", "idle", "images", "stop"])
+    (TESTS, [ARCHIVE, TESTS]),
+    (QUIET, [ARCHIVE, TESTS, QUIET]),
+    ("images --apply", [ARCHIVE, TESTS, QUIET, "images --apply"]),
+    ("stop", [ARCHIVE, TESTS, QUIET, "images --apply", "stop"]),
+], ids=["archive", "tests", "idle", "images", "stop"])
 def test_a_refusal_stops_nothing(powershell: Callable[..., Any], tmp_path: Path, refusing: str, calls: list[str]) -> None:
     done = powershell(f"$Answers['{refusing}'] = 3; $Out = Invoke-Main", "-Apply -Unattended")
     assert done["out"] == 3 and done["calls"] == calls
@@ -235,7 +241,7 @@ def test_a_refusal_stops_nothing(powershell: Callable[..., Any], tmp_path: Path,
 def test_work_that_starts_during_the_pass_is_not_ended(powershell: Callable[..., Any], tmp_path: Path, change: str,
                                                         reason: str) -> None:
     done = powershell(f"{change}; $Out = Invoke-Main")
-    assert done["out"] == 3 and done["calls"] == [ARCHIVE, QUIET, "images --apply", *STOPPING[:4], *STARTING]
+    assert done["out"] == 3 and done["calls"] == [ARCHIVE, TESTS, QUIET, "images --apply", *STOPPING[:4], *STARTING]
     (receipt,) = receipts(tmp_path)
     assert (receipt["outcome"], receipt["refused_because"], receipt["review_could_start"]) == ("refused", [reason], True)
     # Nothing failed, so the next scheduled pass tries again.
@@ -254,12 +260,21 @@ def test_another_running_distribution_prevents_the_shutdown(powershell: Callable
     done = powershell(f"""{list_distros[0]}
 function Invoke-Wsl([string[]]$Arguments) {{ {answer}; cmd /c exit {code} }}
 $Out = Invoke-Main""")
-    assert done["out"] == 3 and done["calls"] == [ARCHIVE, QUIET] and reason in done["shown"]
+    assert done["out"] == 3 and done["calls"] == [ARCHIVE, TESTS, QUIET] and reason in done["shown"]
 
 
 def test_only_an_explicit_switch_shortens_the_quiet_time(powershell: Callable[..., Any]) -> None:
     done = powershell("$Out = Invoke-Main", "-Apply -QuietMinutes 0 -Except 2026-01-02-0003")
-    assert done["calls"][:2] == [f"archive --apply {REPOSITORY} --quiet-minutes 0 --except 2026-01-02-0003", "idle"]
+    assert done["calls"][:3] == [f"archive --apply {REPOSITORY} --quiet-minutes 0 --except 2026-01-02-0003",
+                                 "tests --apply --quiet-minutes 0", "idle"]
+
+
+def test_a_test_folder_that_stays_by_mistake_is_a_problem(powershell: Callable[..., Any], tmp_path: Path) -> None:
+    done = powershell("$Archived.compaction_due = $false; $Tests.failed = @(@{ folder = '/a/test/tmp/b'; error = 'no' })\n"
+                      f"$Answers['{TESTS}'] = 1; $Out = Invoke-Main")
+    assert done["out"] == 1 and done["calls"] == [ARCHIVE, TESTS]
+    check = json.loads((tmp_path / "state/last-check.json").read_text(encoding="utf-8"))
+    assert check["problems"] == ["/a/test/tmp/b: no"]
 
 
 CHECK = "start --check"
@@ -275,7 +290,7 @@ def cut_off(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(("switches", "calls"), [
-    ("", [f"archive {REPOSITORY}", "images"]),
+    ("", [f"archive {REPOSITORY}", "tests", "images"]),
     ("-Restore 2026-01-02-0001", [f"restore 2026-01-02-0001 {REPOSITORY}"]),
     ("-Schedule", []),
 ], ids=["list", "restore", "schedule"])
@@ -314,7 +329,7 @@ function Invoke-Upkeep([string[]]$Arguments) {{
     $given
 }}
 $Out = Invoke-Main""")
-    assert done["out"] == (1 if problem else 0) and done["calls"] == [CHECK, *STARTING, *([ARCHIVE] if up else [])]
+    assert done["out"] == (1 if problem else 0) and done["calls"] == [CHECK, *STARTING, *([ARCHIVE, TESTS] if up else [])]
     assert cut_off.exists() is not up
     (receipt,) = receipts(tmp_path)
     assert receipt["problems"] == ([problem] if problem else []) and receipt["review_could_start"] is (problem is None)
@@ -332,7 +347,7 @@ $Out = foreach ($used in 1GB, (-$free)) { $Archived.used_bytes = $used; "$((Get-
 def test_without_apply_nothing_is_changed(powershell: Callable[..., Any], tmp_path: Path) -> None:
     done = powershell("$Out = Invoke-Main", "-Also 2026-01-02-0002")
     assert done["out"] == 0 and re.search(r"6[.,]0 GiB, of which 5[.,]0 GiB empty", done["shown"])
-    assert done["calls"] == [f"archive {REPOSITORY} --also 2026-01-02-0002", "images --also 2026-01-02-0002"]
+    assert done["calls"] == [f"archive {REPOSITORY} --also 2026-01-02-0002", "tests", "images --also 2026-01-02-0002"]
     assert [path.name for path in (tmp_path / "state").iterdir()] == ["lock"]
 
 

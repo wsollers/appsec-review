@@ -65,8 +65,9 @@ explicitly select **`prod`**, which uses production models and larger budgets; u
 smaller pipeline trial. No production profile is selected automatically.
 
 On a Windows host, clear the disk after a review, and before one when space is short:
-`.\scripts\run-upkeep.ps1` lists the finished runs it would archive and delete, and `-Apply` does it. After
-`-Schedule` it runs by itself. See [run archive and disk upkeep](run-archive-and-disk-upkeep.md).
+`.\scripts\run-upkeep.ps1` lists the finished runs it would archive and delete, and the old test output it would
+delete. `-Apply` does it. After `-Schedule` it runs by itself. See
+[run archive and disk upkeep](run-archive-and-disk-upkeep.md).
 
 For a prepared WSL deployment, run from its owning checkout in PowerShell:
 

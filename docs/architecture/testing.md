@@ -79,7 +79,9 @@ of its behavior, not exemptions from the forward contract.
 
 - **Temporary state.** `--basetemp` and the pytest cache must stay under `test/tmp/`
   (`pyproject.toml` sets `--basetemp=test/tmp`); the harness rejects overrides outside it. Give each
-  concurrent or focused session its own `--basetemp=test/tmp/<session-name>`.
+  concurrent or focused session its own `--basetemp=test/tmp/<session-name>`. On a host with
+  [disk upkeep](../operations/run-archive-and-disk-upkeep.md#which-test-folders-are-deleted) that folder is deleted
+  after 24 hours without a change; a file named `KEEP` in it saves it.
 - **Application-private umask.** `pytest_configure` sets `os.umask(0o022)` so `tmp_path` run roots
   are never created group- or world-writable on hosts whose shell umask is `0002` (run-path custody
   and `runtime.artifacts.seal_tree` require owner-controlled directories before sealing published

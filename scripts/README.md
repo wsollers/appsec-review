@@ -185,7 +185,7 @@ have `Get-Help` text with every parameter.
 
 | Windows host only | What it does |
 | --- | --- |
-| `run-upkeep.ps1` | Archives finished runs in the private archive repository, deletes the originals, removes temporary Docker images and compacts the WSL disk. Shows only the list unless `-Apply` is given; `-Schedule` makes it an hourly task, `-Restore` brings a run back. `run-upkeep.py` is its part inside WSL. Details: [run archive and disk upkeep](../docs/operations/run-archive-and-disk-upkeep.md). |
+| `run-upkeep.ps1` | Archives finished runs in the private archive repository, deletes the originals and old test output, removes temporary Docker images and compacts the WSL disk. Shows only the list unless `-Apply` is given; `-Schedule` makes it an hourly task, `-Restore` brings a run back. `run-upkeep.py` is its part inside WSL. Details: [run archive and disk upkeep](../docs/operations/run-archive-and-disk-upkeep.md). |
 | `windows-review-intake.ps1` | Prepares the host before a review. `-WslDistro` is required. Without switches it wakes WSL, starts the keepalive and finds the WSL gateway address. |
 | `setup-windows-docker-context.ps1` | Sets up a Docker engine for Windows containers that the WSL stack can reach over mutual TLS. Needs an elevated shell and `-WslDistro`. |
 | `windows-build-wrapper.ps1` | Runs a build under CodeQL in an isolated Windows container and writes `result.json` and logs. |

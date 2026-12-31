@@ -3,6 +3,7 @@
 
     run-upkeep.py archive                 show what would be archived and deleted (changes nothing)
     run-upkeep.py archive --apply         archive, compare the uploaded copy, delete the originals
+    run-upkeep.py tests [--apply]         old output of tests in test/tmp
     run-upkeep.py images [--apply]        temporary Docker images nothing refers to
     run-upkeep.py idle                    exit 3 with the reasons while the machine is in use
     run-upkeep.py stop | start            stop the Dagster stack, or start it if it is not up and check the host
@@ -51,6 +52,7 @@ CHUNK = 1 << 20
 RETRY_SECONDS = (5, 30, 120)
 IDLE_CHECK_SECONDS = 10
 QUIET_MINUTES = 15                          # nothing is deleted before the machine was unused for this long
+TEST_HOURS = 24                             # test output goes when nothing in it changed for this long
 MARKER_SCHEMA = "appsec-review/run-archive/1"
 MARKER, KEEP = "ARCHIVED.json", "KEEP"
 SUMS, MANIFEST = "SHA256SUMS.txt", "manifest.json"
@@ -62,7 +64,7 @@ REPORT_JOB = "job_final_report_publication"
 FEED_JOB = "job_third_party_data_sync"
 STATE = Path("~/.config/appsec-review/upkeep").expanduser()
 PRODUCTS = "products"                       # in STATE: what may be uploaded, one name per line
-REFERENCE_FOLDERS = "reference-folders"     # in STATE: other folders that use runs, one path per line
+REFERENCE_FOLDERS = "reference-folders"     # in STATE: other folders that use runs or test output, one path per line
 DOCKER_SOCKET = "/var/run/docker.sock"
 
 # What stays on this machine after a run was archived: its reports, verdicts and job records. Later
@@ -477,8 +479,8 @@ def missing_reference_folders() -> str | None:
     path = STATE / REFERENCE_FOLDERS
     if path.is_file():
         return None
-    return (f"{path} does not exist. It lists the folders outside the appsec-review checkouts whose files use runs "
-            "or images, one path per line, so that those stay. Create it, empty if there is no such folder.")
+    return (f"{path} does not exist. It lists the folders outside the appsec-review checkouts whose files use runs, "
+            "images or test output, one path per line, so that those stay. Create it, empty if there is no such folder.")
 
 
 def not_allowed(run: Run, review: bool, allowed: Iterable[str]) -> str | None:
@@ -748,10 +750,13 @@ def busy_reasons() -> list[str]:
     return reasons
 
 
-def require_idle() -> None:
-    reasons = busy_reasons()
+def refuse_for(reasons: list[str]) -> None:
     if reasons:
         raise Refused("in use:\n" + "\n".join(f"  - {reason}" for reason in reasons))
+
+
+def require_idle() -> None:
+    refuse_for(busy_reasons())
 
 
 def stay_idle(minutes: float) -> None:
@@ -1502,6 +1507,178 @@ def archive_run(choice: Choice, github: GitHub, work: Path, secrets: list[bytes]
             "not_archived": others}
 
 
+# -- test output ------------------------------------------------------------------------------------
+TEST_PATH = re.compile(r"test[/\\]+tmp[/\\]+([\w.-]+)")
+TEST_WORKER = re.compile(r"popen-gw\d+")
+WORKER_FILE = re.compile(rf"{TEST_WORKER.pattern}\.(host-pins\.toml|timings\.sqlite(-shm|-wal)?)")
+# What fixtures of this repository share between the tests of a session. A name that is missing here only keeps the folder.
+SHARED_BY_TESTS = re.compile(r"(team-handler|isr-unit-(index|packages|early)|dedup-pkg-assembly)-template(\.lock)?"
+                             r"|_index_tpl(_v?\d+)?(\.lock|\.pkl)?|shared_remediation_chain(\.lock)?|_locks|\.copilot-slots")
+
+
+@dataclass
+class Leftover:
+    path: Path              # <checkout>/test/tmp/<name>
+    size: int = 0
+    changed: float = 0.0
+    stays: str = ""         # why it is not deleted
+
+    @property
+    def label(self) -> str:
+        return f"{self.path.parents[2].name}/test/tmp/{self.path.name}"
+
+    def record(self) -> dict[str, Any]:
+        changed = datetime.fromtimestamp(self.changed, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if self.changed else ""
+        return {"folder": str(self.path), "bytes": self.size, "changed": changed, "stays": self.stays}
+
+
+def test_folders(projects: Path) -> list[Path]:
+    """The folders in test/tmp of every checkout, also of clones elsewhere in the home folder."""
+    clones = {place.parents[1] for pattern in ("*/test/tmp", "*/*/test/tmp") for place in Path.home().glob(pattern)}
+    found = []
+    for checkout in sorted({folder.resolve() for folder in {*all_checkouts(projects), *clones}}):
+        root = checkout / "test/tmp"
+        if (checkout / "src/appsec_review").is_dir() and root.is_dir() and root.resolve() == root:
+            found += [item for item in sorted(root.iterdir())
+                      if item.is_dir() and not item.is_symlink() and not item.name.startswith(".")]
+    return found
+
+
+def named_test_folders(projects: Path) -> dict[str, str]:
+    """The names of test folders that a script, note or run on this machine uses, each with the reason.
+
+    A name counts in every checkout, because most scripts say only test/tmp/<name>.
+    """
+    named: dict[str, str] = {}
+    configurations = [run.path / "data/configuration" for run in runs_of(all_checkouts(projects)) if not load(run.path / MARKER)]
+    for place in [*reference_folders(), *configurations]:
+        for path in [place, *everything_below(place)]:
+            if path.is_symlink():
+                texts: Iterable[str] = [os.readlink(path), os.path.realpath(path)]
+            else:
+                texts = file_text(path) if path.is_file() else [str(path)]
+            for name in (name for text in texts for name in TEST_PATH.findall(text)):
+                named.setdefault(name.rstrip("."), f"{path} names it")
+    return named
+
+
+def look_through(folder: Path) -> tuple[int, list[str]]:
+    """How many tests left something directly in this folder, and the names of everything that no test session made.
+
+    Pytest gives each test a folder with a number and links the newest one of a name as <name>current.
+    """
+    items = {item.name: item for item in os.scandir(folder)}
+    links = {name for name, item in items.items() if item.is_symlink()}
+    tests, others = 0, []
+    for name, item in sorted(items.items()):
+        if name in links:
+            known = name.endswith("current")
+        elif not item.is_dir():
+            known = bool(WORKER_FILE.fullmatch(name) or SHARED_BY_TESTS.fullmatch(name))
+        elif TEST_WORKER.fullmatch(name):
+            more, inside = look_through(folder / name)
+            tests += more
+            others += [f"{name}/{other}" for other in inside]
+            known = True
+        else:
+            numbered = any(name[end:].isdigit() and (name.startswith("test_") or f"{name[:end]}current" in links)
+                           for end in range(1, len(name)))
+            tests += numbered
+            known = numbered or bool(SHARED_BY_TESTS.fullmatch(name))
+        others += [] if known else [name]
+    return tests, others
+
+
+def used_paths(proc: Path = Path("/proc")) -> dict[str, str]:
+    """What the processes here work in, have open or name in their command, and where disks are mounted."""
+    used: dict[str, str] = {}
+    for folder in (item for item in proc.iterdir() if item.name.isdigit()):
+        reason = f"process {folder.name} uses it"
+        try:
+            links = [folder / "cwd", folder / "root", folder / "exe", *(folder / "fd").iterdir()]
+            mapped = [line.split(maxsplit=5) for line in (folder / "maps").read_text(errors="replace").splitlines()]
+            command = (folder / "cmdline").read_text(errors="replace")
+        except OSError:
+            continue                            # it ended, or belongs to the system: see require_idle
+        used.update({fields[5]: reason for fields in mapped if len(fields) == 6})
+        used.update({f"test/tmp/{name}": reason for name in TEST_PATH.findall(command)})
+        for link in links:
+            try:
+                used[os.readlink(link)] = reason
+            except OSError:
+                continue
+    for line in (proc / "self/mounts").read_text(errors="replace").splitlines():
+        used[line.split()[1].replace("\\040", " ")] = "a disk is mounted in it"
+    return used
+
+
+def size_and_change(folder: Path, limit: float) -> tuple[int, float]:
+    """The space a folder would free and when something in it last changed; ends early at a change after ``limit``.
+
+    The change time counts, because a test can set the modification time to anything.
+    """
+    size, changed, places = 0, 0.0, [str(folder)]
+    links: dict[int, list[int]] = {}            # files with several names free nothing before the last one is gone
+    while places and changed <= limit:
+        place = places.pop()
+        info = os.lstat(place)
+        if info.st_uid != os.geteuid():
+            raise UpkeepError(f"{place} belongs to another user")
+        size, changed = size + info.st_blocks * 512, max(changed, info.st_ctime)
+        with os.scandir(place) as items:
+            for item in items:
+                if item.is_dir(follow_symlinks=False):
+                    places.append(item.path)
+                    continue
+                info = item.stat(follow_symlinks=False)
+                changed = max(changed, info.st_ctime)
+                if info.st_nlink == 1:
+                    size += info.st_blocks * 512
+                else:
+                    links.setdefault(info.st_ino, [info.st_blocks * 512, info.st_nlink])[1] -= 1
+    return size + sum(blocks for blocks, elsewhere in links.values() if not elsewhere), changed
+
+
+def reason_to_stay(folder: Path, named: dict[str, str]) -> str:
+    """Why a folder stays, as far as its name and its direct content say."""
+    tests, others = look_through(folder)
+    if others:
+        more = f" and {len(others) - 3} more" if len(others) > 3 else ""
+        return f"holds more than test output: {', '.join(others[:3])}{more}"
+    if not tests or not re.fullmatch(r"[\w.-]+", folder.name):
+        return "not recognized as test output"
+    if folder.name in named:
+        return named[folder.name]
+    ignored = subprocess.run(["git", "-C", str(folder.parents[2]), "check-ignore", "-q", f"test/tmp/{folder.name}"],
+                             text=True, capture_output=True, check=False)
+    return "" if ignored.returncode == 0 else f"Git does not ignore it{f': {last_line(ignored.stderr)}' if ignored.stderr else ''}"
+
+
+def judge(folder: Path, named: dict[str, str], everything: bool) -> Leftover:
+    """Whether a folder may go. Its size is measured also when it stays, but only if ``everything`` is wanted."""
+    found, oldest = Leftover(folder), time.time() - TEST_HOURS * 3600
+    try:
+        found.stays = reason_to_stay(folder, named)
+        if everything or not found.stays:
+            found.size, found.changed = size_and_change(folder, float("inf") if everything else oldest)
+    except (OSError, UpkeepError) as error:
+        found.stays = found.stays or f"can't be checked: {error}"
+    if not found.stays and found.changed > oldest:
+        found.stays = f"changed in the last {TEST_HOURS} hours"
+    if not found.stays:
+        used = used_paths()
+        inside = (reason for path, reason in used.items() if path == str(folder) or path.startswith(f"{folder}/"))
+        found.stays = used.get(f"test/tmp/{folder.name}") or next(inside, "")
+    return found
+
+
+def delete_test_folder(folder: Path) -> None:
+    for place, _, _ in os.walk(folder):         # it doesn't follow links
+        if not os.access(place, os.W_OK):
+            os.chmod(place, stat.S_IMODE(os.stat(place).st_mode) | stat.S_IWUSR)
+    shutil.rmtree(folder)
+
+
 # -- commands ---------------------------------------------------------------------------------------
 def disk() -> dict[str, Any]:
     usage = shutil.disk_usage("/")
@@ -1536,6 +1713,7 @@ def command_archive(args: argparse.Namespace) -> int:
     archived: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     with one_at_a_time():
+        require_idle()          # before the search, which reads so much that it would slow down a running review
         todo, kept = choose(projects, args.also, args.spared)
         for choice in kept:
             if {choice.run.run_id, choice.run.label} & set(args.also):
@@ -1562,6 +1740,59 @@ def command_archive(args: argparse.Namespace) -> int:
         say("No finished run is waiting to be archived.")
     write_result(args, {"outstanding": len(failed), "archived": archived, "failed": failed})
     return FAILED if failed else OK
+
+
+def list_test_folders(projects: Path) -> tuple[list[Leftover], list[Leftover]]:
+    named = named_test_folders(projects)
+    found = sorted((judge(folder, named, True) for folder in test_folders(projects)), key=lambda item: -item.size)
+    todo, kept = [item for item in found if not item.stays], [item for item in found if item.stays]
+    if missing := missing_reference_folders():
+        say(f"WARNING: no test folder is deleted yet, because {missing}")
+    for title, items in (("Test folders that would be deleted", todo), ("Test folders that stay", kept)):
+        say(f"{title}: {len(items)}, {gib(sum(item.size for item in items))}")
+        for item in items:
+            changed = f"  last change {datetime.fromtimestamp(item.changed):%Y-%m-%d}" if item.changed else ""
+            say(f"  {item.label:<58} {gib(item.size):>11}{changed}  {item.stays}".rstrip())
+    return todo, kept
+
+
+def command_tests(args: argparse.Namespace) -> int:
+    projects = Path(args.projects).expanduser()
+    if not args.apply:
+        todo, kept = list_test_folders(projects)
+        lists = {"test_folders": todo, "kept": kept}
+        write_result(args, {**{name: [item.record() for item in items] for name, items in lists.items()}, "failed": []})
+        return OK
+    if missing := missing_reference_folders():
+        raise Refused(missing)
+    result: dict[str, list[dict[str, Any]]] = {"test_folders": [], "failed": []}
+    with one_at_a_time():
+        require_idle()          # before the search, as in command_archive
+        named = named_test_folders(projects)
+        todo = [item.path for item in (judge(folder, named, False) for folder in test_folders(projects)) if not item.stays]
+        if todo:
+            stay_idle(args.quiet_minutes)
+            named = named_test_folders(projects)
+        for folder in todo:
+            item = judge(folder, named, False)
+            try:
+                refuse_for(holds() + working_processes())
+                if item.stays:
+                    say(f"  {item.label} stays: {item.stays}")
+                    continue
+                delete_test_folder(folder)
+            except Refused:
+                write_result(args, result)
+                raise
+            except OSError as error:
+                say(f"  {item.label} FAILED: {error}")
+                result["failed"].append({"folder": str(folder), "error": str(error)})
+                continue
+            say(f"  {item.label} deleted, {gib(item.size)}")
+            result["test_folders"].append(item.record())
+    say(f"Test folders deleted: {len(result['test_folders'])}, {gib(sum(item['bytes'] for item in result['test_folders']))}")
+    write_result(args, result)
+    return FAILED if result["failed"] else OK
 
 
 REPLACED_IMAGE = re.compile(r"(.+)-replaced-[0-9a-f]{12}")
@@ -1867,6 +2098,7 @@ def parser() -> argparse.ArgumentParser:
     commands = top.add_subparsers(dest="command", required=True)
     actions: dict[str, tuple[Callable[[argparse.Namespace], int], str]] = {
         "archive": (command_archive, "archive finished runs and delete the originals"),
+        "tests": (command_tests, "delete old output of tests in test/tmp"),
         "images": (command_images, "remove temporary Docker images nothing refers to"),
         "idle": (command_idle, "check that nothing is running and nobody placed a hold"),
         "stop": (command_stop, "stop the Dagster stack"),
@@ -1878,8 +2110,9 @@ def parser() -> argparse.ArgumentParser:
         command.set_defaults(action=action)
         command.add_argument("--projects", default="~/projects", help="folder that holds the appsec-review checkouts")
         command.add_argument("--result", help=argparse.SUPPRESS)
-        if name in {"archive", "images"}:
+        if name in {"archive", "tests", "images"}:
             command.add_argument("--apply", action="store_true", help="really do it; without this only the list is shown")
+        if name in {"archive", "images"}:
             command.add_argument("--also", action="append", default=[], metavar="RUN",
                                  help="archive this unfinished run too (run ID or CHECKOUT/RUN)")
             command.add_argument("--except", action="append", default=[], metavar="RUN", dest="spared",
@@ -1887,9 +2120,9 @@ def parser() -> argparse.ArgumentParser:
         if name in {"archive", "restore"}:
             command.add_argument("--repository", default=DEFAULT_REPOSITORY, help="archive repository")
             command.add_argument("--work-dir", help="folder for the zip in transit (default: the roomiest Windows drive)")
-        if name == "archive":
+        if name in {"archive", "tests"}:
             command.add_argument("--quiet-minutes", type=float, default=QUIET_MINUTES,
-                                 help="delete a run only after nothing was running for this long (default: %(default)s)")
+                                 help="delete something only after nothing was running for this long (default: %(default)s)")
         if name == "idle":
             command.add_argument("--minutes", type=float, default=0, help="keep looking for this long")
         if name == "start":

@@ -9,11 +9,11 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 # Run archive and disk upkeep
 
 `scripts\run-upkeep.ps1` keeps a Windows review host ready for the next review. It stores finished runs in
-a private GitHub repository, deletes the originals, removes temporary Docker images and gives the freed
-space back to Windows.
+a private GitHub repository, deletes the originals, deletes old test output, removes temporary Docker images and
+gives the freed space back to Windows.
 
 ```powershell
-.\scripts\run-upkeep.ps1            # shows the runs, images and sizes; changes nothing
+.\scripts\run-upkeep.ps1            # shows the runs, test folders, images and sizes; changes nothing
 .\scripts\run-upkeep.ps1 -Apply     # does it
 .\scripts\run-upkeep.ps1 -Compact   # only compacts the WSL disk; deletes nothing
 ```
@@ -26,18 +26,19 @@ space back to Windows.
 1. Pack each finished run into zip files and upload them.
 2. Download the uploaded files again and compare every file in them with the original.
 3. Delete the original. Its reports and job records stay.
-4. Remove temporary Docker images that [nothing refers to](#which-images-are-removed).
-5. Stop the Dagster stack, Docker and WSL.
-6. Compact the WSL disk file.
-7. Start WSL, Docker and the stack again, and check that a review could start.
-8. Write a receipt: what was archived, deleted and freed.
+4. Delete [old test output](#which-test-folders-are-deleted) in the checkouts. It isn't archived.
+5. Remove temporary Docker images that [nothing refers to](#which-images-are-removed).
+6. Stop the Dagster stack, Docker and WSL.
+7. Compact the WSL disk file.
+8. Start WSL, Docker and the stack again, and check that a review could start.
+9. Write a receipt: what was archived, deleted and freed.
 
-Steps 4 to 7 run only when they are needed: when a pass has deleted a review or an image since the last
-compaction, or when the disk file holds more empty space than its drive has left. A run that only fetched
-feed data doesn't cause a compaction by itself.
+Steps 5 to 8 run only when they are needed: when a pass has deleted a review or an image since the last
+compaction, or when the disk file holds more empty space than its drive has left. Feed data and test output don't
+cause a compaction by themselves. Otherwise WSL would go off again and again for small amounts.
 
-`-Compact` does only steps 5 to 8, whether they are needed or not. It archives nothing, deletes no run and no
-image, and needs none of the settings below. It refuses while WSL is in use, like a full pass.
+`-Compact` does only steps 6 to 9, whether they are needed or not. It archives nothing, deletes no run, test folder
+or image, and needs none of the settings below. It refuses while WSL is in use, like a full pass.
 
 A full pass leaves the machine ready for a review, so it also starts Docker and a stack that were off before.
 `-Compact` starts only what ran before. If the stack was off, the receipt says `not checked` for
@@ -66,16 +67,17 @@ Packing runs at about 45 MB/s, plus the upload and the download.
 
    **Run data contains copies of source code.** List a product only when its owner has said that this data may be
    stored in the archive. Reviews of all other products stay here.
-3. List the folders outside the checkouts whose scripts or notes use runs or images, one per line, in
-   `reference-folders`. Every run or image named in them, and every run that a link in them leads to, stays. The
-   file must exist, so that nobody forgets this step. If there are no such folders, leave it empty:
+3. List the folders outside the checkouts whose scripts or notes use runs, test folders or images, one per line, in
+   `reference-folders`. Every run, test folder or image named in them, and every run or test folder that a link in
+   them leads to, stays. The file must exist, so that nobody forgets this step. If there are no such folders, leave
+   it empty:
 
    ```bash
    touch ~/.config/appsec-review/upkeep/reference-folders
    ```
 
-4. Look at the list from `.\scripts\run-upkeep.ps1`. Put a file named `KEEP` with a reason into each run that must
-   stay for another reason:
+4. Look at the list from `.\scripts\run-upkeep.ps1`. Put a file named `KEEP` with a reason into each run or test
+   folder that must stay for another reason:
 
    ```bash
    echo "Comparison run for the next model trial" > ~/projects/appsec-review/runs/<run-id>/KEEP
@@ -136,9 +138,9 @@ has changed since, the next pass stores it again as a second release with the na
 The pass stops when it can't look everywhere, for example because a `runs` folder is a link or can't be read.
 
 The script looks in `runs/` of every `appsec-review*` folder under `~/projects`. It never touches
-`runs/metadata`, feed data, targets, worktrees, Git data or Docker volumes. Settings and host pins that still
-name a run or an image also count when they lie in a Git worktree elsewhere or in another clone under
-`~/projects`.
+`runs/metadata`, feed data, targets, Git data or Docker volumes, and in worktrees and other clones it deletes only
+test output. Settings and host pins that still name a run or an image also count when they lie in a Git worktree
+elsewhere or in another clone under `~/projects`.
 
 These parts stay on the machine, because later comparisons and the finding history read them:
 
@@ -149,6 +151,29 @@ These parts stay on the machine, because later comparisons and the finding histo
 
 An archived run can't be resumed. Commands that evaluate a run refuse it too and name this page, because what is
 left would look like a review that found nothing.
+
+## Which test folders are deleted
+
+Each run of `pytest` writes its files to `test/tmp/<name>`. Such a folder is deleted, without a copy, when all of
+this is true:
+
+- directly in it lie only the numbered folders that pytest creates for each test, the links to them, the folders of
+  parallel workers, and what the fixtures of this repository share. One other file or folder there, for example a
+  note or a `KEEP` file, saves the whole folder
+- nothing in it changed for 24 hours. The longest test session measured here took 47 minutes, so no session is still
+  running then. The day also leaves time to look at a failed test
+- Git ignores it, and no file in it is tracked
+- neither it nor `test/tmp` is a link
+- no process works in it, has a file in it open or names it in its command, and no disk is mounted in it
+- nothing in the `reference-folders` and no frozen configuration of an unarchived run names it or links to it. The
+  name counts in every checkout and must be written out: `test/tmp/$name` in a script protects nothing
+
+If one of these points can't be checked, the folder stays, and the list says why.
+
+The script looks in all checkouts and worktrees, and in clones up to two folders deep in the home folder. The small
+files next to the folders stay, because they hold the results and times of the tests. Folders with other content
+stay until somebody deletes them by hand; the list shows their sizes. To clean up a single checkout right after a
+test, use `scripts/clean-temp.sh`.
 
 ## Which images are removed
 
@@ -195,8 +220,11 @@ A pass refuses, says why and changes nothing while
 - a Dagster run is active
 - another WSL distribution runs (this blocks only the compaction)
 - somebody placed a hold
-- the file `reference-folders` doesn't exist; this also applies to `run-upkeep.py images --apply`
+- the file `reference-folders` doesn't exist; this also applies to `run-upkeep.py tests --apply` and
+  `run-upkeep.py images --apply`
 - one of these points can't be checked
+
+It checks this before it searches the runs and test folders, so an hourly pass doesn't slow down a running review.
 
 It also waits for 15 quiet minutes before each deletion and before the disk pass, and checks once more right before
 it shuts down WSL. When you start it by hand and know that nobody works in WSL, `-QuietMinutes 0` skips the wait,
@@ -265,11 +293,12 @@ For a single part, download its zip file from the release and open it.
 | `-Projects` | `~/projects` | folder with the checkouts |
 | `-Repository` | `appsec-review-run-data` of the archive account | archive repository |
 | `products` in `~/.config/appsec-review/upkeep` (WSL) | none | products whose run data may be uploaded |
-| `reference-folders` in the same folder | must exist, may be empty | other folders that use runs or images |
-| `-QuietMinutes` | 15 | quiet time before a pass deletes a run or stops WSL |
+| `reference-folders` in the same folder | must exist, may be empty | other folders that use runs, test folders or images |
+| `-QuietMinutes` | 15 | quiet time before a pass deletes something or stops WSL |
 | `$ConnectPauses` in `run-upkeep.ps1` | 5, 15, 30, 60 | seconds between attempts to reach WSL |
 | `$DiskWaitSeconds` in `run-upkeep.ps1` | 120 | how long WSL may take to release its disk file |
 | `$ShutdownTries` in `run-upkeep.ps1` | 5 | how often WSL is shut down when another program starts it again |
+| `TEST_HOURS` in `run-upkeep.py` | 24 | hours without a change after which test output is deleted |
 | `PART_BYTES` in `run-upkeep.py` | 2,000,000,000 | size at which a new zip file starts |
 | `RETRY_SECONDS` in `run-upkeep.py` | 5, 30, 120 | seconds between attempts to reach GitHub |
 | `--work-dir` of `run-upkeep.py` | the Windows drive with the most free space | folder for the zip file in transit |
@@ -288,6 +317,7 @@ run alone and repeated:
 
 ```bash
 python3 scripts/run-upkeep.py archive            # list; add --apply to archive and delete
+python3 scripts/run-upkeep.py tests              # list; add --apply to delete
 python3 scripts/run-upkeep.py images             # list; add --apply to remove
 python3 scripts/run-upkeep.py idle --minutes 15  # exit code 3 with the reasons while in use
 python3 scripts/run-upkeep.py stop
