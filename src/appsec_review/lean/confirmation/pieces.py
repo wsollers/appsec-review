@@ -59,6 +59,7 @@ class Store:
         self.p, self.modules = program, modules
         self.build = LeanBuild(runner, folder)  # Keeps the compiled modules, and skips those that are up to date.
         self.build_folder = folder
+        self._table: dict[str, dict[str, str]] | None = None
         # Rules for proofs about any model. They are the same for every finding and every program.
         self.build.add(rule_modules())
         self.rejects = folder / "rejected.json"
@@ -172,6 +173,12 @@ class Store:
                     raise
                 self.load(unit)
 
+    def lines_of(self, module: str) -> dict[int, str]:
+        """Where a model can fail: the number of the place, and file:line."""
+        if self._table is None:
+            self._table = json.loads((self.build_folder / "lines.json").read_text(encoding="utf-8"))
+        return {int(n): at for n, at in self._table.get(module, {}).items()}
+
     def leave_out(self, why: dict[str, str]) -> None:
         local = {self.versions[n][0].key: n for n in why if self.versions[n][0].internal}
         if local:
@@ -239,6 +246,7 @@ class Store:
                 known = json.loads(table.read_text(encoding="utf-8")) if table.exists() else {}
                 table.write_text(json.dumps(known | lines, indent=1, sort_keys=True), encoding="utf-8")
                 self.owner = owner
+                self._table = None
                 return pieces, {n: state[n] for n in texts}
             for n, e in errors.items():
                 f = owner[n]

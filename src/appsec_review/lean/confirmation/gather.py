@@ -214,9 +214,9 @@ class Slice:
 
 
 class Gatherer:
-    def __init__(self, program: Program, budget: int) -> None:
+    def __init__(self, program: Program, budget: int = 60, modules: dict[str, Module] | None = None) -> None:
         self.p, self.budget = program, budget
-        self.modules: dict[str, Module] = {}
+        self.modules: dict[str, Module] = {} if modules is None else modules
         self.views: dict[Key, View] = {}
         self.out = Slice()
         self.todo: deque = deque()

@@ -12,9 +12,9 @@ something; Lean can't tell whether that hides something, so the reviewer has to 
 
 from __future__ import annotations
 
-import json
 import re
 
+from .gather import callee_name
 from .pieces import PreparationError
 
 BOUNDS_WRITE = ["oobWrite", "indexOob", "subobjectOob"]
@@ -31,6 +31,8 @@ KINDS = {
 }
 
 
+#: A called function with at most this many places that can fail is part of the operation that calls it.
+SMALL_HELPER = 12
 # These models look at the source before the destination. A length that is too large for both is reported as a read.
 COPIES = r"Libc\.(?:memcpy|memmove|strcpy|strncat|sn?printf) .*\(site (\d+)\)"
 
@@ -44,61 +46,6 @@ The program does the same calculation before, at {}. A run with this flaw can al
 
 SAME_ELEMENT = """ The finding is about a write, but the program reads the same
 element before, at {}. A run with this flaw already fails there, as `oobRead`, so that counts too."""
-
-
-def reported_lines(program, finding, risky: list[dict]) -> list[str]:
-    """The lines whose operation the finding is about, as file:line."""
-    def named(at: str) -> bool:
-        file, line = at.rsplit(":", 1)
-        return any(file == f and a <= int(line) <= b for f, a, b in finding.places)
-
-    def is_head(at: str) -> bool:
-        """The places only name this line because it is next to the opening line of its function."""
-        file, line = _split(at)
-        around = [(a, b) for f, a, b in finding.places if f == file and a <= line <= b]
-        heads = {f.line for fs in program.index.bodies.values() for f in fs if f.file == file and f.line <= line <= f.end}
-        return bool(around) and all(b - a <= 6 and any(a <= h <= b for h in heads) for a, b in around)
-
-    words = set(re.findall(r"\w+", finding.statement))
-    names = {w for w in words if "_" in w or re.search(r"[a-z][A-Z]", w)}
-
-    def mentioned(at: str) -> set[str]:
-        text = program.source_line(*_split(at))
-        called = set(re.findall(r"(\w+)\s*\(", text)) - {"if", "for", "while", "switch", "return", "sizeof"}
-        return names & set(re.findall(r"\w+", text)) | words & called
-
-    rows = [r for r in risky if named(r["at"])]
-    for function in {r["function"] for r in rows}:
-        # A line next to the opening line of its function counts only if the claim mentions something in it. Otherwise
-        # take the lines of that function that it does mention.
-        mine = [r for r in rows if r["function"] == function]
-        better = [r for r in risky if r["function"] == function and mentioned(r["at"])]
-        if better and all(is_head(r["at"]) and not mentioned(r["at"]) for r in mine):
-            rows = [r for r in rows if r["function"] != function] + better
-    if not rows:
-        # The places are only the heads of functions: take the lines that use the names in the claim.
-        shared = {r["at"]: len(names & set(re.findall(r"\w+", program.source_line(*_split(r["at"]))))) for r in risky}
-        most = max(shared.values(), default=0)
-        rows = [r for r in risky if 0 < min(2, most) <= shared[r["at"]]]
-    by_call = [r for r in rows if words & set(re.findall(r"(\w+)\s*\(", program.source_line(*_split(r["at"]))))]
-    by_kind = [r for r in rows if r["what"] != "operand"]
-    return sorted({r["at"] for r in by_call or by_kind or rows})
-
-
-def operations(risky: list[dict], lines: list[str]) -> dict[str, list[dict]]:
-    """The risky values at the reported lines. An index that is only passed on there is followed to where it is used."""
-    out: dict[str, list[dict]] = {}
-    todo = [(at, r) for at in lines for r in risky if r["at"] == at]
-    while todo:
-        at, r = todo.pop()
-        kind, _, callee = r["what"].partition(" in ")
-        inside = [x for x in risky if callee and x["function"] == callee and x["what"].partition(" in ")[0] == kind]
-        if r in out.setdefault(at, []):
-            continue
-        out[at].append(r)
-        todo += [(x["at"], x) for x in inside]
-        r["followed"] = bool(inside)
-    return out
 
 
 def _split(at: str) -> tuple[str, int]:
@@ -126,54 +73,175 @@ def signature(text: str) -> tuple[list[tuple[str, str]], str]:
     raise ValueError("no run function")
 
 
-def write_claim(store, program, finding, risky: list[dict], pieces: list) -> dict:
-    """Writes and compiles ``Claim.F<id>``. Returns what it is about, or why there is none."""
-    kinds = KINDS.get(finding.cwe)
-    if not kinds:
-        return {"none_because": f"no kind of failure in the models belongs to CWE-{finding.cwe}"}
-    main = finding.operation or reported_lines(program, finding, risky)
-    lines = [*finding.read_before, *finding.also_before, *main] if finding.operation else main
-    if finding.read_before:
-        kinds = [*kinds, *({"oobRead"} - set(kinds))]
-    if not lines:
-        return {"none_because": "no reported line has an operation that can fail"}
-    texts = {m: t for m, t in store.build.texts.items() if m.startswith("Model.")}
-    imports = {m: set(re.findall(r"^import (Model\.\S+)", t, re.M)) for m, t in texts.items()}
-    table = json.loads((store.build_folder / "lines.json").read_text(encoding="utf-8"))
+def can_fail(store, gatherer, module: str) -> dict[str, list[str]]:
+    """The lines at which the model of a function can fail, and what they call among the modeled functions."""
+    out = {at: [] for at in store.lines_of(module).values()}
+    for (caller, callee), lines in call_lines(store, gatherer, {module}).items():
+        for at in lines:
+            out.setdefault(at, []).append(store.owner[callee].name)
+    return out
 
-    def below(m: str) -> set[str]:
+
+def call_lines(store, gatherer, modules) -> dict[tuple[str, str], set[str]]:
+    """Where one modeled function calls another by name: (caller, callee) -> file:line."""
+    module = {f.key: m for m, f in store.owner.items()}
+    out: dict[tuple[str, str], set[str]] = {}
+    for m in modules & store.owner.keys():
+        f = store.owner[m]
+        v = gatherer.view(f)
+        for _, i in v.instructions():
+            if i.op in ("call", "invoke") and (name := callee_name(i)) and (g := store.p.fn(f.unit, name)):
+                if g.key in module:
+                    out.setdefault((m, module[g.key]), set()).add(f"{f.file}:{v.line(i)}")
+    return out
+
+
+class _Places:
+    """The places in the models that belong to the reported lines."""
+
+    def __init__(self, store, gatherer, finding, risky: list[dict]) -> None:
+        self.store, self.lines = store, [*finding.read_before, *finding.also_before, *finding.operation]
+        self.main = set(finding.operation)
+        self.texts = {m: t for m, t in store.build.texts.items() if m.startswith("Model.")}
+        self.imports = {m: set(re.findall(r"^import (Model\.\S+)", t, re.M)) for m, t in self.texts.items()}
+        self.calls = call_lines(store, gatherer, self.texts.keys())
+        self.hit: dict[str, set[int]] = {}
+        self.seen_at: dict[str, set[str]] = {}
+        #: A call at a reported line, and the functions below it whose failures count because of that call.
+        self.entered: dict[tuple[str, str], set[str]] = {}
+        for m in self.texts:
+            self._own(m, risky)
+        for (caller, callee), lines in self.calls.items():
+            for at in lines & set(self.lines):
+                self._helper(caller, callee, at)
+
+    def below(self, m: str) -> set[str]:
         seen, todo = set(), [m]
         while todo:
             if (x := todo.pop()) not in seen:
                 seen.add(x)
-                todo += imports.get(x, ())
+                todo += self.imports.get(x, ())
         return seen
 
-    at_line = {at: [] for at in lines} | operations(risky, lines)
-    hit: dict[str, list[int]] = {}
-    seen_at: dict[str, set[str]] = {}
-    for m in texts:
-        checks = {int(n) for n in re.findall(r"checkIndex .*\(site (\d+)\)", texts[m])}
-        for at, rows in at_line.items():
-            here = {int(n) for n, x in table.get(m, {}).items() if x == at}
-            used = [r for r in rows if not r.get("followed")]
-            if here and rows and all(r["what"].split(" in ")[0] == "index" for r in rows) and len(here & checks) >= len(used):
+    def _own(self, m: str, risky: list[dict]) -> None:
+        checks = {int(n) for n in re.findall(r"checkIndex .*\(site (\d+)\)", self.texts[m])}
+        table = self.store.lines_of(m)
+        for at in self.lines:
+            here = {n for n, x in table.items() if x == at}
+            rows = [r for r in risky if r["at"] == at]
+            if here and rows and all(r["what"] == "index" for r in rows) and len(here & checks) >= len(rows):
                 # The array has a known length: a wrong index already fails at this check, before anything is read or
                 # written.
                 here &= checks
             if here:
-                hit.setdefault(m, []).extend(here)
-                seen_at.setdefault(m, set()).add(at)
-    hit = {m: sorted(n) for m, n in hit.items()}
+                self.hit.setdefault(m, set()).update(here)
+                self.seen_at.setdefault(m, set()).add(at)
+
+    def _helper(self, caller: str, callee: str, at: str) -> None:
+        """The reported line calls a modeled function. If it is a small helper, such as a copy, it fails in there."""
+        inside = self.below(callee)
+        named = {m for m in inside if m in self.hit}
+        sites = {m: set(self.store.lines_of(m)) for m in inside}
+        if not named and not 0 < sum(map(len, sites.values())) <= SMALL_HELPER:
+            return
+        if not named:
+            for m, here in sites.items():
+                if here:
+                    self.hit.setdefault(m, set()).update(here)
+        self.entered[caller, at] = self.entered.get((caller, at), set()) | inside
+        self.seen_at.setdefault(caller, set()).add(at)
+
+    def stray(self, start: str) -> set[tuple[str, str]]:
+        """The reported calls whose helper can also be reached in another way, in a run from ``start``."""
+        models = self.below(start)
+        return {(caller, at) for (caller, at), inside in self.entered.items() if caller in models
+                for m in models - inside for x in self.imports[m] & inside
+                if not self.calls.get((m, x)) or self.calls[m, x] - set(self.lines)}
+
+    def drop(self, calls: set[tuple[str, str]]) -> None:
+        """Don't count failures in these helpers."""
+        gone = set().union(*(self.entered.pop(c) for c in calls))
+        kept = set().union(*self.entered.values())
+        for m in gone - kept:
+            self.hit.pop(m, None)
+            self.seen_at.pop(m, None)
+        for caller, at in calls:
+            if at not in {x for n, x in self.store.lines_of(caller).items() if n in self.hit.get(caller, ())}:
+                self.seen_at.get(caller, set()).discard(at)
+
+
+def write_claim(store, gatherer, finding, risky: list[dict], pieces: list) -> dict:
+    """Writes and compiles ``Claim.F<id>``. Returns what it is about, or why there is none.
+
+    ``finding.operation`` holds the reported lines.
+    """
+    kinds = KINDS.get(finding.cwe)
+    if not kinds:
+        return {"none_because": f"no kind of failure in the models belongs to CWE-{finding.cwe}"}
+    if finding.read_before:
+        kinds = [*kinds, *({"oobRead"} - set(kinds))]
+    program, places = store.p, _Places(store, gatherer, finding, risky)
+    texts, below = places.texts, places.below
     reach = {x.module: below(x.module) for x in pieces if x.module}
-    # Other functions can reach the earlier places without the reported operation. They are not about this finding.
-    reported = {*main, *operations(risky, main)}
-    aim = {m for m in hit if seen_at[m] & reported}
+    while True:
+        start, tops = _start(store, finding, places, reach)
+        if start is None:
+            return {"none_because": f"no model can fail at {', '.join(places.lines)}"}
+        stray = places.stray(start)
+        if not stray:
+            break
+        # Start further in, where the helper is only called from the reported lines.
+        need = _aim(places)
+        closer = [m for m in reach_of(reach, below, start) if m in store.owner and need <= below(m) and not places.stray(m)]
+        if closer:
+            start = max(sorted(closer), key=lambda m: len(below(m)))
+            tops = [start]
+            break
+        places.drop(stray)
+    hit, seen_at = places.hit, places.seen_at
+    here = below(start) & hit.keys()
+    sites = [(m, n) for m in sorted(here) for n in sorted(hit[m])]
+    if "oobWrite" in kinds and any(int(n) in hit[m] for m in here for n in re.findall(COPIES, texts[m])):
+        kinds = [*kinds, *({"oobRead"} - set(kinds))]
+    covered = sorted(set().union(*(seen_at.get(m, set()) for m in below(start))))
+    missed = [at for at in places.lines if at not in covered]
+    helpers = sorted({store.owner[m].name for inside in places.entered.values() for m in inside & here if m in store.owner})
+    name = "Claim.F" + re.sub(r"\W", "_", finding.id)
+
+    def text(m: str) -> str:
+        return claim_text(m, store.owner[m], sites, kinds, covered, helpers, texts[m], program, finding)
+
+    new = {name: text(start)}
+    # The same question from the innermost function that leads to all of these places. It is for "true" only.
+    inner = min((m for m in sorted(below(start)) if m in store.owner and here <= below(m) and not places.stray(m)
+                 and _aim(places) & here <= below(m)), key=lambda m: len(below(m)), default=start)
+    if inner != start:
+        new[name + "_inner"] = text(inner)
+    store.build.add(new)
+    if wrong := store.build.compile(list(new)):
+        raise PreparationError(f"Lean rejects the prepared statement: {wrong}")
+    return {**({"inner": name + "_inner", "inner_starts_at": store.owner[inner].name} if inner != start else {}),
+            "module": name, "starts_at": store.owner[start].name, "model": start, "lines": covered, "missed": missed,
+            "kinds": kinds, "helpers": helpers, "sites": [f"{m}#{n}" for m, n in sites],
+            "other_starts": [store.owner[m].name for m in tops if m != start]}
+
+
+def reach_of(reach: dict[str, set[str]], below, m: str) -> set[str]:
+    return reach.get(m) or below(m)
+
+
+def _aim(places: _Places) -> set[str]:
+    """The models with a reported operation. Other functions can reach the earlier places without it."""
+    return {m for m, at in places.seen_at.items() if at & places.main}
+
+
+def _start(store, finding, places: _Places, reach: dict[str, set[str]]) -> tuple[str | None, list[str]]:
+    """The outermost function that leads to the reported lines, and all functions that do."""
+    aim, below = _aim(places), places.below
     tops = [m for m, all_ in reach.items() if all_ & aim
             and not any(m != o and m in other and other & aim for o, other in reach.items())]
     if not tops:
-        return {"none_because": f"no model has an operation at {', '.join(lines)}"}
-    fn = {x.module: x.fn for x in pieces if x.module}
+        return None, []
 
     def rank(m: str) -> int:
         """How early the finding names a place that this start leads to. Reviewers name the main place first."""
@@ -185,42 +253,34 @@ def write_claim(store, program, finding, risky: list[dict], pieces: list) -> dic
     if len(tops) > 1:
         # Start where they all come through.
         need = set().union(*(reach[m] & aim for m in tops))
-        shared = {m: r for m in store.owner if m in texts and need <= (r := below(m)) and all(m in reach[t] for t in tops)}
+        shared = {m: r for m in store.owner if m in places.texts and need <= (r := below(m))
+                  and all(m in reach[t] for t in tops)}
         if shared:
             start = max(sorted(shared), key=lambda m: len(shared[m]))
-            tops, reach[start], fn[start] = [start], shared[start], store.owner[start]
-    here = reach[start] & hit.keys()
-    sites = [(m, n) for m in sorted(here) for n in hit[m]]
-    if "oobWrite" in kinds and any(int(n) in hit[m] for m in here for n in re.findall(COPIES, texts[m])):
-        kinds = [*kinds, *({"oobRead"} - set(kinds))]
-    covered = set().union(*(seen_at[m] for m in reach[start] & hit.keys()))
-    missed = [at for at, rows in at_line.items() if at not in covered and not (rows and all(r.get("followed") for r in rows))]
-    name = "Claim.F" + re.sub(r"\W", "_", finding.id)
-    new = {name: claim_text(start, fn[start], sites, kinds, sorted(covered), texts[start], program, finding)}
-    # The same question from the innermost function that leads to all of these places. It is for "true" only.
-    inner = min((m for m in sorted(reach[start]) if m in store.owner and here <= below(m)), key=lambda m: len(below(m)), default=start)
-    if inner != start:
-        new[name + "_inner"] = claim_text(inner, store.owner[inner], sites, kinds, sorted(covered), texts[inner], program, finding)
-    store.build.add(new)
-    if wrong := store.build.compile(list(new)):
-        raise PreparationError(f"Lean rejects the prepared statement: {wrong}")
-    return {**({"inner": name + "_inner", "inner_starts_at": store.owner[inner].name} if inner != start else {}),
-            "module": name, "starts_at": fn[start].name, "model": start, "lines": sorted(covered), "missed": missed, "kinds": kinds,
-            "sites": [f"{m}#{n}" for m, n in sites], "other_starts": [fn[m].name for m in tops if m != start]}
+            tops = [start]
+    return start, tops
+
+
+def plain(text: str) -> str:
+    """Text from the target, for use in a Lean comment."""
+    return text.replace("-/", "- /").replace("/-", "/ -")
 
 
 def why_reads(kinds, finding) -> str:
     if "oobRead" not in kinds or finding.cwe not in WRITES:
         return ""
-    return SAME_ELEMENT.format(", ".join(finding.read_before)) if finding.read_before else READ_FIRST
+    return SAME_ELEMENT.format(plain(", ".join(finding.read_before))) if finding.read_before else READ_FIRST
 
 
-def claim_text(start, fn, sites, kinds, lines, model, program, finding) -> str:
+def claim_text(start, fn, sites, kinds, lines, helpers, model, program, finding) -> str:
     params, result = signature(model)
     inputs = [(n, t) for n, t in params if (n, t) != ("fuel", "Nat")]
     call = " ".join("fuel" if (n, t) == ("fuel", "Nat") else f"i.{n}" for n, t in params)
-    source = "\n".join(f"    {at}: {program.source_line(*_split(at)).strip()}" for at in lines)
+    source = plain("\n".join(f"    {at}: {program.source_line(*_split(at)).strip()}" for at in lines))
+    if helpers:
+        source += plain(f"\n\nA failure inside {', '.join(helpers)} counts too. Only the reported lines lead there in this run.")
     head = " ".join(program.source_line(fn.file, n).strip() for n in range(fn.line, fn.line + 3)).split("{")[0].strip()
+    where = plain(f"{fn.file}:{fn.line}: {head}")
     state = f"{start}.state" if "\ndef state " in model else "[]"
     names = [n for n, _ in inputs if n != "ext"]
     args, given = " ".join(names), " ".join(f"i.{n}" for n in names)
@@ -229,12 +289,12 @@ def claim_text(start, fn, sites, kinds, lines, model, program, finding) -> str:
     call = call.replace("i.ext", "i.ext.outside")
     return f'''import {start}
 import Rules.Start
-/-! Written by code from finding {finding.id}, CWE-{finding.cwe}. Do not edit.
+/-! Written by code from finding {plain(finding.id)}, CWE-{finding.cwe}. Do not edit.
 
 The reported operation:
 {source}
-{SAME_VALUES.format(", ".join(finding.also_before)) if finding.also_before else ""}
-The run starts at {fn.file}:{fn.line}: {head}
+{SAME_VALUES.format(plain(", ".join(finding.also_before))) if finding.also_before else ""}
+The run starts at {where}
 -/
 
 namespace Claim
