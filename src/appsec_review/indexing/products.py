@@ -1530,7 +1530,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
     )
     from appsec_review.owasp_workbench.evidence import redact
     from appsec_review.owasp_workbench.observations import (
-        ASSESSOR_ONLY, REVIEWER_ONLY, dispute_label, dispute_of, disputed_answer, missing_reviewer_only,
+        ASSESSOR_ONLY, BESIDES, REVIEWER_ONLY, dispute_label, dispute_of, disputed_answer, missing_reviewer_only,
     )
 
     _DIAGNOSTIC_TOKEN_SPAN = re.compile(
@@ -1671,7 +1671,9 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "message": "; ".join(dispute_label(item.get("dispute")) + item["mechanism"] for item in anchored)[:1024],
         **({"dispute": dict(disputes[0])} if disputes else {}),
         "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
-        "rule_cwe": list(CONTROL_CWE_IDS.get(str(record.get("control_identity", "")).split(":")[-1], ())),
+        # A flaw that was mentioned besides the question is not of the control's kind.
+        "rule_cwe": [] if any(item.get("reason") == BESIDES for item in disputes) else list(
+            CONTROL_CWE_IDS.get(str(record.get("control_identity", "")).split(":")[-1], ())),
         "evidence_truncated": 0, "unresolved_evidence": unresolved,
         "assessment_bounds": dict(publication.get("assessment_bounds") or {}),
         "accepted_upstream_manifest": dict(publication.get("accepted_upstream_manifest") or {}),

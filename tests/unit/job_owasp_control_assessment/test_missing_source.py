@@ -4,12 +4,13 @@ from __future__ import annotations
 from dataclasses import replace
 import errno
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.machine_faults import MachineFault
-from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection
+from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection, whole_source
 from appsec_review.owasp_workbench.assessment import ModelOutputError
 from appsec_review.owasp_workbench.evidence import EvidenceLookupError
 from appsec_review.owasp_workbench.macros import Macros
@@ -131,6 +132,7 @@ def test_both_readings_get_their_turn_when_the_settings_leave_none(case, tmp_pat
 
 
 def test_what_is_in_no_readable_source_is_named_in_the_answer(case, tmp_path):
+    case[0].resolver.whole_source = whole_source.WholeSource(case[0].resolver.scope.source_files, open_source=case[0].resolver.source_text)
     _, result, _ = assess(case, tmp_path, "The bodies of clean_name() and lost_check() are not in the evidence")
     said, = {text for item in result["results"][0]["obligations"] for text in item["limitations"]
              if text.startswith(missing_source.NOT_FOUND)}
@@ -142,6 +144,17 @@ CLASSES = {
     "app/b.cpp": "void Own::run() {\n    Validate();\n}\nbool Third::Validate() {\n    return a;\n}\n"
                  "bool Own::Validate() {\n    return b;\n}\n",
 }
+
+
+def whole(source, files=tuple(CLASSES)):
+    return whole_source.WholeSource([SimpleNamespace(path=path, identity=path, language="C++") for path in files],
+                                    open_source=source)
+
+
+def told(proposal, packages, source, files=tuple(CLASSES), **limits):
+    row, = missing_source.with_not_found(proposal, packages, (), source and whole(source, files),
+                                         **{"max_items": 9, "max_chars": 900, **limits})["results"]
+    return row["obligations"][0]["limitations"]
 
 
 def undecided(rationale, reached=(), **answer):
@@ -191,19 +204,40 @@ def test_every_readable_file_is_searched_and_the_own_one_comes_first():
     given = missing_source.missing_source(proposal, packages, (), (), [*listed, "app/b.cpp"], open_source=read, most=2,
                                           max_lines=100)
     assert (given[0]["source_identity"], given[0]["locator"]["lines"]) == OWN and len(set(opened)) == 61
-    told = missing_source.with_not_found(proposal, packages, [*listed, "app/b.cpp"], (), None, open_source=read,
-                                         max_items=9, max_chars=900)
-    assert told["results"][0]["obligations"][0]["limitations"] == [missing_source.NOT_FOUND + "Gone::check"]
+    assert told(proposal, packages, source) == [missing_source.NOT_FOUND + "Gone::check"]
+
+
+def test_only_a_search_of_the_whole_source_says_that_something_is_nowhere():
+    proposal, packages, source = undecided("The body of Gone::check() is missing.")
+
+    def partly(identity):
+        if identity == "app/a.cpp":
+            raise ValueError("not readable")
+        return source(identity)
+
+    assert told(proposal, packages, None) == told(proposal, packages, partly) == []
+
+
+def test_a_name_in_a_form_that_is_not_understood_is_said_to_be_open():
+    proposal, packages, source = undecided("The body of Gone::check() is missing.")
+
+    class Using(source):
+        def __init__(self, path):
+            super().__init__(path)
+            self.lines = [*self.lines, "using Gone::check;"]
+
+    assert told(proposal, packages, Using) == [missing_source.NOT_UNDERSTOOD + "Gone::check"]
+    assert told(proposal, packages, source) == [missing_source.NOT_FOUND + "Gone::check"]
 
 
 def test_a_failing_disk_is_not_a_function_that_is_nowhere():
     proposal, packages, _ = undecided("The body of Gone::check() is missing.")
 
     def broken(identity):
-        raise OSError("the disk doesn't answer")
+        raise OSError(errno.EIO, "the disk doesn't answer")
 
     with pytest.raises(OSError, match="doesn't answer"):
-        missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9, max_chars=900)
+        told(proposal, packages, broken)
 
 
 def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere():
@@ -213,14 +247,10 @@ def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere
     def broken(identity):
         raise failed
 
-    def told():
-        return missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9,
-                                             max_chars=900)["results"][0]["obligations"][0]["limitations"]
-
-    assert told() == [missing_source.NOT_FOUND + "Gone::check"]
+    assert told(proposal, packages, broken) == []
     failed.__cause__ = sqlite3.OperationalError("disk I/O error")
     with pytest.raises(MachineFault, match="disk I/O error"):
-        told()
+        told(proposal, packages, broken)
 
 
 @pytest.mark.parametrize("fault", [OSError(errno.EMFILE, "too many open files"), OSError(errno.EIO, "disk")], ids=str)
@@ -275,9 +305,50 @@ def test_an_established_callee_of_another_component_is_given_as_plain_code():
 def test_a_namesake_of_another_class_is_not_what_was_missing():
     proposal, packages, source = undecided("The bodies of Gone::Validate and Third::Validate are missing. " + " ".join(
         f"Lost::part{number} is missing." for number in range(9)))
-    item, = missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=source, max_items=5,
-                                          max_chars=400)["results"][0]["obligations"]
-    assert item["limitations"] == [missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2"]
+    assert told(proposal, packages, source, max_items=5, max_chars=400) == [
+        missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2 and 6 more"]
+
+
+def given(monkeypatch, said, files, transcript=()):
+    for path, text in files.items():
+        monkeypatch.setitem(CLASSES, path, text)
+    proposal, packages, source = undecided(said)
+    return missing_source.missing_definitions(proposal, packages, {}, open_source=source, listed=(), transcript=transcript,
+                                              whole=whole(source, tuple(CLASSES)))
+
+
+LONG = "int FreeRows(int a) {\n" + "".join(f"    a += {'1' * 150}{number};\n" for number in range(110)) + "    return a;\n}\n"
+
+
+def test_a_second_definition_without_room_leaves_the_first_only_possible(monkeypatch):
+    short, long = given(monkeypatch, "The body of FreeRows is missing.", {"app/c.cpp": "int FreeRows(int a) {\n    return a;\n}\n", "lib/d.cpp": LONG})
+    assert (short["path"], short["match"], short["one_of"]) == ("app/c.cpp", "possible", 2)
+    assert (long["path"], long["match"], long["text"]) == ("lib/d.cpp", "possible", side_context.NO_ROOM)
+
+
+def test_code_that_another_function_was_given_counts_for_this_one_too(monkeypatch):
+    before = [{"definitions": [{"kind": "definition_by_name", "name": "Other::FreeRows", "path": "x.cpp", "lines": [1, 2],
+                                "match": "possible", "text": "x", "asked": ["Other::Run"]}]}]
+    files = {"a.cpp": "void One::FreeRows()\n{\n}\n", "b.cpp": "void Two::FreeRows()\n{\n}\n"}
+    found = given(monkeypatch, "The body of FreeRows is missing.", files, transcript=before)
+    assert found and all(entry["match"] == "possible" and entry["primary_evidence_ids"] for entry in found)
+
+
+def test_code_without_room_is_named_with_its_place_and_size_once(monkeypatch):
+    entry, = given(monkeypatch, "The body of FreeRows is missing.", {"lib/d.cpp": LONG})
+    assert (entry["name"], entry["path"], entry["lines"], entry["text"]) == ("FreeRows", "lib/d.cpp", [1, 113], side_context.NO_ROOM)
+    assert entry["bytes"] > missing_source.MAX_DEFINITION_BYTES
+    assert given(monkeypatch, "The body of FreeRows is missing.", {}, transcript=[{"definitions": [entry]}]) == []
+
+
+def test_everything_that_is_left_out_is_named(monkeypatch):
+    names = [f"FreeRow{number}" for number in range(12)]
+    monkeypatch.setattr(missing_source, "MAX_UNSENT", 2)
+    monkeypatch.setattr(missing_source, "MAX_DEFINITION_BYTES", 0)
+    *named, rest = given(monkeypatch, f"The bodies of {', '.join(names)} are missing.", {
+        "lib/d.cpp": "".join(f"int {name}(int a) {{\n    return a;\n}}\n" for name in names)})
+    assert [entry["name"] for entry in named] == names[:2] and rest["match"] == "possible"
+    assert rest["also_not_shown"] == [f"{name} at lib/d.cpp:{3 * at + 1}" for at, name in enumerate(names) if at >= 2]
 
 
 def test_a_refusal_reads_nothing_and_the_next_model_may_read_once(case, tmp_path, fallbacks):  # noqa: F811
@@ -372,7 +443,7 @@ class Read:
         self.subjects = subject_selection.parse_subjects(LIMITED[path], language=self.language)
 
 
-def limited(said, definitions, listed=()):
+def limited(said, definitions, listed=(), **options):
     record = {"evidence_id": "e", "source_subject": {"language": missing_source.C_CPP, "name": "run"},
               "reference": {"source_identity": "app/main.cpp", "locator": {"path": "app/main.cpp", "lines": [2, 4]}}}
     package = {"row_id": "r", "component": {"component_id": "c"}, "evidence_references": [record],
@@ -380,7 +451,7 @@ def limited(said, definitions, listed=()):
     answer = {"obligation_id": "o", "outcome": "cannot_verify", "evidence_requests": [], "limitations": [],
               "rationale": f"The value of {said} is missing."}
     return missing_source.missing_definitions({"results": [{"row_id": "r", "obligations": [answer]}]}, [package],
-                                              definitions, open_source=Read, listed=listed)
+                                              definitions, open_source=Read, listed=listed, **options)
 
 
 def test_a_macro_called_missing_is_given_with_its_conditions_builds_and_other_definitions(tmp_path):
@@ -440,6 +511,15 @@ def test_a_credential_in_the_condition_around_a_constant_is_hidden(monkeypatch):
     table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {}}
     entry, = limited("kRows", table)
     assert entry["conditions"] and "hunter" not in str(entry)
+
+
+def test_unnamed_code_that_is_left_out_is_listed_with_its_place(monkeypatch):
+    monkeypatch.setattr(missing_source, "MAX_DEFINITION_BYTES", 0)
+    monkeypatch.setattr(missing_source, "MAX_UNSENT", 0)
+    monkeypatch.setitem(LIMITED, "app/names.h", "static const int kRows = 4;\n")
+    table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {}}
+    entry, = limited("kRows", table, whole=whole(Read, files=()))
+    assert entry["also_not_shown"] == ["unnamed code at app/names.h:1"]
 
 
 def test_a_constant_that_is_also_defined_elsewhere_says_so(tmp_path):

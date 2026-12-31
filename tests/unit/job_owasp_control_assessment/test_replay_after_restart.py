@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
 import errno
@@ -189,14 +189,20 @@ def test_only_a_system_fault_in_a_batch_stops_the_job(linked, tmp_path, monkeypa
                         (oom_guard.OOM_QUIESCE_MAX_SECONDS_ENV, "0.05"),
                         (oom_guard.OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")):
         monkeypatch.setenv(name, value)
-    paid, hit, healed = Calls(tmp_path / "paid"), Calls(tmp_path / "hit"), tmp_path / "healed"
+    paid, hit, healed, first = Calls(tmp_path / "paid"), Calls(tmp_path / "hit"), tmp_path / "healed", tmp_path / "first"
+
+    def is_first(batch):
+        """The batches run side by side, so only one may write its name."""
+        with suppress(FileExistsError), first.open("x", encoding="utf-8") as stream:
+            stream.write(batch)
+        return first.read_text(encoding="utf-8") == batch
 
     class Failing(Provider):
         """The first batch that has looked something up gets no further answer."""
 
         def __call__(self, request, **options):
             batch = request.cell_id.split(":")[1]
-            if request.transcript and not healed.exists() and batch in (hit.all() or [batch]):
+            if request.transcript and not healed.exists() and is_first(batch):
                 times = hit.add(batch)
                 if cause == "refused answer":
                     raise ProviderError("The model declined", code="content_filter")

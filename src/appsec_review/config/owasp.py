@@ -171,6 +171,9 @@ class OwaspSettings:
     max_questions: int = 0
     # Ask once also when components differ in their roles, or one is shown more linked source than the other.
     wider_repeats: bool = False
+    # Give the models what the whole reviewed source defines of the names that an answer calls missing, and each question
+    # its own room for looked-up source in the review. It changes the requests after an assessor's first one.
+    whole_source_lookups: bool = False
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -213,6 +216,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "network_first": False,
         "max_questions": 0,
         "wider_repeats": False,
+        "whole_source_lookups": False,
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -220,7 +224,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     value = {**optional, **value}
     dispositions = SourceDispositions.from_mapping(
         value["source_dispositions"], "jobs.job_owasp_control_assessment.settings.source_dispositions")
-    for key in ("enabled", "dynamic_authorized", "handler_questions", "network_first", "wider_repeats"):
+    for key in ("enabled", "dynamic_authorized", "handler_questions", "network_first", "wider_repeats",
+                "whole_source_lookups"):
         if type(value[key]) is not bool:
             raise ValueError(f"OWASP {key} must be Boolean")
     mode = AssessmentMode(value["mode"])
@@ -304,7 +309,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         only_batches=only_batches, only_controls=only_controls, skip_controls=skip_controls,
         macro_facts=facts, macro_facts_sha256=facts_sha256,
         compiled_branches=branches, compiled_branches_sha256=branches_sha256,
-        **{key: value[key] for key in ("handler_questions", "network_first", "max_questions", "wider_repeats")})
+        **{key: value[key] for key in ("handler_questions", "network_first", "max_questions", "wider_repeats",
+                                         "whole_source_lookups")})
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:

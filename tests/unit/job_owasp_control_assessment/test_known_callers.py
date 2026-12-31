@@ -6,7 +6,8 @@ import pytest
 from appsec_review.owasp_workbench import batching, known_callers, missing_source, relied_on, side_context, subject_selection
 from appsec_review.owasp_workbench.engine import package_identity
 from appsec_review.owasp_workbench.known_callers import KNOWN_CALLERS, of_calls
-from appsec_review.reachability import Edge, Function, Gap
+from appsec_review.owasp_workbench.whole_source import WholeSource
+from appsec_review.reachability import Edge, Gap
 from appsec_review.reachability.callers import ProgramCallers
 from appsec_review.storage import canonical_json
 from tests.reachability.test_reachability_core import build
@@ -95,13 +96,19 @@ def _known(*callers, name="Loader::parse", complete=True, above=False):
             **({"above": True} if above else {})}
 
 
-def _gap(rationale, *known, cited=(), asked="Loader::parse", given=None):
+def _gap(rationale, *known, cited=(), given=None):
     """What is against an answer that has the code of all callers, or only of those ``given``."""
-    record = {"evidence_id": "e1", "source_subject": {"name": asked},
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
               "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
     callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=known)
     places = [known_callers.place_of(caller) for level in known for caller in level["callers"]] if given is None else given
     return relied_on.all_callers(callers, rationale, cited, places)[0]
+
+
+@pytest.mark.parametrize("rationale, rests", [
+    ("The copy length equals twice the capacity regardless of callers.", True), ("The copy length equals the capacity.", False)])
+def test_an_answer_that_speaks_of_its_callers_rests_on_them_whatever_it_says(rationale, rests):
+    assert bool(_gap(rationale, _known(("Server::forward", 10), ("Tool::check", 20)))) is rests
 
 
 def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
@@ -164,11 +171,11 @@ DISPATCHER = {**SERVE, "name": "First::Validate", "lines": [1, 3], "line": 2, "m
               "reason": "there can be others", "toward": ["lambda"]}
 
 
-def _given(rationale, *known, before=(), packages=None):
+def _given(rationale, *known, before=(), **options):
     proposal, own, source = undecided(rationale)
     own[0][KNOWN_CALLERS] = {"e": list(known)}
     return missing_source.missing_definitions(proposal, own, None, open_source=source, listed=[],
-                                              transcript=[{"definitions": list(before)}])
+                                              transcript=[{"definitions": list(before)}], **options)
 
 
 def test_an_answer_that_misses_callers_gets_their_code_and_if_they_are_all():
@@ -179,7 +186,18 @@ def test_an_answer_that_misses_callers_gets_their_code_and_if_they_are_all():
     assert "bool Second::Validate()" in code["text"] and "First" not in code["text"]
     assert (listed["complete"], listed["limits"], listed["text"]) == (True, ["lost"], "app/a.cpp:5 Second::Validate")
     assert _given("The callers are not shown.", known, before=[code, listed]) == []
-    assert _given("The size is not known.", known) == []
+
+
+@pytest.mark.parametrize("number, given", [(1, 1), (3, 3), (4, 0)])
+def test_an_answer_that_misses_something_else_gets_the_callers_if_they_are_few(number, given):
+    calls = [SERVE, DISPATCHER, {**SERVE, "name": "Own::Validate", "identity": "app/b.cpp", "path": "app/b.cpp",
+                                 "lines": [7, 9], "line": 8}, {**SERVE, "line": 6}][:number]
+    known, above = of_calls("Own::run", calls, because=(), limits=(), builds=()), {
+        **of_calls("Second::Validate", [DISPATCHER], because=(), limits=(), builds=()), "above": True}
+    whole = WholeSource((), open_source=None)
+    found = _given("The size is not known.", known, above, whole=whole)
+    assert [entry["call_line"] for entry in found if entry["kind"] == side_context.CALL] == [call["line"] for call in calls][:given]
+    assert _given("The size is not known.", known, above, before=found, whole=whole) == []
 
 
 def test_known_callers_leave_the_lookups_for_other_missing_source():

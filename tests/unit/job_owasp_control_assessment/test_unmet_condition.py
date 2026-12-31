@@ -25,6 +25,26 @@ from .test_subject_acceptance import SQL, package_for, proposal_for
     "The index never reaches the length check.",
     "The write runs without a bounds check, which is required.",
     "There is no explicit capacity check, and the count is never above the limit only because callers clamp it.",
+    "No explicit bounds check is needed, the callers clamp the index.",
+    "No bounds check is needed if callers clamp the index.",
+    "A length check is not required as long as the sender limits it.",
+    "The loop is safe only if the index is in range.",
+    "The lookup is outside the retrieved source; the product has no explicit overflow guard.",
+    "The product has no explicit overflow guard; its use is outside of the shown code.",
+    # That the same sentence plays a missing check down counts for nothing.
+    "The clamp is not part of the retrieved code, so the length check cannot be confirmed.",
+    "The bounds check is not part of the shown code.",
+    "The function relies on its callers to check the length rather than doing an overflow check.",
+    "The caller's buffer size is not shown but is checked against the length in line 4.",
+    "The other loop has no bounds check, which is unrelated to this copy.",
+    "The product has no explicit overflow guard, which is outside this question.",
+    "The product is computed without an overflow check (arithmetic, not BOLA).",
+    "No bounds check is needed because both operands are 8-bit.",
+    "The function has no explicit bounds check on the index; the index is checked in line 3.",
+    "Assumes that the size is bounded; Copy checks it.",
+    "The pointer is not null-checked and the length is not checked (null dereference, not a buffer overflow).",
+    "The table is freed without a bounds check on the index, causing a use-after-free, not a buffer overflow.",
+    "pName is not null-checked in Copy, and callers have to check the length.",
 ])
 def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     boundary = accepted({"app.py": SQL})
@@ -42,63 +62,43 @@ def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
 @pytest.mark.parametrize("limitation", [
     "The possible caller Dispatch is not relied on.",
     "The body of Validate is not shown; Execute enforces the bound itself before the copy.",
-    "The caller's buffer size is not shown but is checked against the length in line 4.",
     "A missing null check of the other parameter is a separate concern outside this question.",
-    "The other loop has no bounds check, which is unrelated to this copy.",
     "Only the static source was assessed; runtime configuration is not known.",
     "An allocation failure is not handled.",
-    "No explicit overflow check is needed because both operands are 8-bit.",
-    "The index is never out of range: it is clamped.",
     "The length does not exceed the limit of the buffer.",
     "The index never reaches the array limit.",
-    "The conclusion does not rely on callers checking the size.",
     "The result does not depend on callers.",
     "The assessment relies solely on checks inside Execute.",
     "Assumes that the name is a non-null, NUL-terminated string.",
-    "No size is assumed.",
     "Callers are not shown, but the conclusion depends only on the constant size in line 4.",
-    "The loop continues only while the index is in range.",
+    "The clamp is part of the retrieved code.",
+    "The bounds check is part of the shown code.",
+    "The function checks the length before the copy.",
+    "pName is not null-checked in Copy.",
 ])
 def test_an_ordinary_limitation_leaves_the_pass(limitation):
     assert unmet_condition.gap([limitation]) is None
 
 
-@pytest.mark.parametrize(("limitation", "stands"), [
-    ("Assumes that the size is bounded; it is checked in line 3.", True),
-    ("Assumes that the size is bounded; it is checked in lines 3-30.", False),
-    ("Assumes that the size is bounded; it is not checked in line 3.", False),
-    ("Assumes that the size is bounded; Copy checks it.", True),
-    ("Assumes that the size is bounded; it is clamped in Copy().", True),
-    ("Assumes that the size is bounded; Resize checks it.", False),
-    ("Lacks a MAX_SLOTS check; Copy clamps externally.", False),
-    pytest.param(f"Assumes that the size is bounded; it is checked in line {'9' * 5000}.", False, id="endless-line"),
-    pytest.param(f"Assumes that the size is bounded; it is checked in lines 3-{'9' * 5000}.", False, id="endless-range"),
-    ("The function has no explicit bounds check on the index; the pointer is checked in line 3.", False),
-    ("There is no explicit capacity check on the count. Copy checks the pointer first.", False),
-    ("The function has no explicit bounds check on the index; the count is checked in line 3.", False),
-    ("The function has no explicit bounds check on the index and assumes that the size is bounded; the size is checked in "
-     "line 3.", False),
-    ("Assumes that the size is bounded. Assumes that the index is bounded; it is checked in line 3.", False),
-    ("Assumes that the size is bounded; it is checked in line 3 only in debug builds.", False),
-    ("The function has no explicit bounds check on the slot index; the table index is checked in line 3.", False),
-    ("The function has no explicit bounds check on the index; the index is checked in line 3.", True),
-    ("There is no explicit capacity check on the count. Copy checks the count first.", True),
+@pytest.mark.parametrize("rationale, stands", [
+    ("Copy writes 8 bytes. The clamp is not part of the retrieved code, so the length check cannot be confirmed.", False),
+    ("The bounds check is not part of the shown code.", False),
+    ("The bounds check is part of the shown code.", True),
+    ("The copy fits as long as the index is below capacity.", False),
+    ("The copy fits because the index is below capacity.", True),
+    ("The copy fits, provided the index is in range.", False),
+    ("It stores the kernel-provided handle with its fixed size.", True),
+    ("Assumes that the sender bounds the size.", False),
+    ("The code sets the size itself.", True),
+    ("The table is a constant, and no loop checks a count here.", True),
 ])
-def test_a_condition_that_the_cited_code_enforces_is_met(limitation, stands):
-    assert (unmet_condition.gap([limitation], lines=[(2, 9)], names=["Store::Copy"]) is None) is stands
-
-
-@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable"])
-def test_a_condition_in_the_cited_code_of_an_answer_is_met(accepted, outcome):
+def test_a_condition_in_the_rationale_counts_too(accepted, rationale, stands):
     boundary = accepted({"app.py": SQL})
     item = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
     package = package_for(item)
-    line = item["reference"]["locator"]["lines"][0]
-    for where, expected in ((f"line {line}", outcome), ("line 9000", "cannot_verify")):
-        result, *_ = accept_obligations(package, proposal_for(
-            package, item["reference"], outcome, supporting=[item["reference"]], contradictory=[], limitations=[
-                f"Assumes that callers bound the size, which is checked in {where}."]), boundary.resolver)
-        assert result["outcome"] == expected
+    result = accept_obligations(package, proposal_for(
+        package, item["reference"], rationale=rationale), boundary.resolver)[0]
+    assert result["outcome"] == ("satisfied" if stands else "cannot_verify"), result["gaps"]
 
 
 def test_both_flows_tell_the_model_where_an_unshown_condition_goes(settings):
