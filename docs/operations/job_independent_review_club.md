@@ -696,8 +696,9 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
 3. Partition first-party components into deterministic `DissectionBoardScope` areas
    (`dissection_scope.py`) using structural topology, entrypoints, sinks, and change/environment
    signals without scanner findings. `coordination.max_areas_per_run` is `"all"` by default: every
-   eligible area goes on the board, most exposed first ([T-5275](../TODO.md)). A number caps the board
-   and records what it leaves out.
+   eligible area goes on the board, the closest to outside input first and then the most exposed
+   ([order of the areas](../architecture/independent-review-club.md#order-of-the-areas), [T-5275](../TODO.md)).
+   A number caps the board and records what it leaves out.
    - **Slices.** An area holds what one turn can show in full, so a large file is divided at function
      boundaries over several areas (`area:<component>:m01`, `:m02`, ..., `area_slices.py`). The board
      item records the lines of each part in `source_ranges`; a file without an entry there belongs to
@@ -840,6 +841,8 @@ in `O(1)` memory:
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
   an explicit `max_areas_per_run` number, skipped data tables and static text, and exhausted
   follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
+- Routes of outside input: if [`job_input_route_index`](job_input_route_index.md) has no index, or one that lacks a build or was
+  made from incomplete stores, a gap with the scope `board_order` says so. Only for targets with C or C++ files.
 - Source that was not shown: before each turn the club compares the excerpts with the lines the area
   is responsible for. If a line is missing, or a file could not be read, a gap names it and the area
   stays unfinished instead of being closed as reviewed. A file the board itself could not read has its

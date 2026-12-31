@@ -547,7 +547,7 @@ query the accepted run index through **31 bounded, injection-safe retrieval tool
   `resolve_evidence`, `coverage`, `query_dataset_inventory`.
 - **Syntax, CFG, CPG & CodeQL Graphs:** `query_syntax`, `query_cfg_function`,
   `query_guard_dominators`, `query_cpg_slice`, `query_call_paths`, `query_code_graph`,
-  `list_codeql_databases`, `query_codeql_neighborhood`, `query_codeql`, `query_precomputed`.
+  `list_codeql_databases`, `query_codeql_neighborhood`, `query_codeql`, `query_input_routes`, `query_precomputed`.
 - **Scanners, Symbols, Binaries & Supply Chain:** `query_observations`, `query_debug_symbols`,
   `query_artifacts`, `query_build_security`, `query_ci_configuration`, `query_sca_reachability`,
   `query_sanitizer_readiness`.

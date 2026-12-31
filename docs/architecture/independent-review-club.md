@@ -54,8 +54,27 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 | Admitted structural, compiler, and binary dissection | Source & Tree-sitter AST/CFG (`job_tree_sitter_ast`), Joern CPG (`job_cpg_analysis`), SVF alias/indirect-call slices (`job_svf_alias_analysis`), CodeQL structural graph facts (`job_code_graph_index`), clangd C/C++ symbols (`job_cpp_symbol_index`), build-bound PDB/DWARF symbols (`job_debug_symbol_indexing`), Clang AST & LLVM IR (`job_cpp_compiled_analysis`), build/link receipts & `peelf_viewer` `peelf_dissection/1` `BINARY_FUNCTION` entities (`job_project_build`, `job_language_build`, `job_build_iteration`, `job_post_build_security_assessment`), produced binary/archive catalogs (`job_artifact_indexing`), Ghidra pseudo-C (`job_binary_evidence_indexing`), DFD flows (`job_threat_model_generation`), ASVS -> `FM-*` -> MITRE crosswalk (`asvs-5.0.0-r2`), non-SAST behavior/PII metadata tags (`job_security_tagging`), coverage/profile/history (`job_test_coverage`, `job_profile_data`, `job_source_history_analysis`, `job_change_context_analysis`, `job_target_catalog`) | Bound to the run's accepted manifest and non-SAST `IndexSelection`; `cell_retrieval.filter_graph_rows` strips any `asr:tool_observation:` entity or reference from `graph` shards; `query_artifacts` queries only non-SAST `artifacts` catalog shards |
 | Neutral component board (including untagged first-party) | `ComponentBoardItem` records (`appsec-review/independent-club-board/1`) with `SelectionProvenance` in `blind_inventory`, `behavior_tag`, `untagged_first_party`, `shared_boundary`, `sast_tainted_withheld`, `unknown_withheld`; `:m01..` slice coalescing, `128`-symbol callable-first area view (`MAX_AREA_SYMBOLS = 128`, `MAX_AREA_NON_CALLABLE_SYMBOLS = 16`, `_ClubAreaView.files` parity), `A1..Am` pinned selection labels, SAST-blind contract chunks, full config excerpts, `24KB`/`48KB` inline windows, and DFD `/api/...` route peer snippets | First-party components without security tags remain eligible (`untagged_first_party = true`), while zero-code scaffolding areas are deterministically excluded and SAST-tainted or unknown-provenance entries are withheld (`withheld_non_blind_components`) |
 | Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
-| Read by the issue gate only | Program stores of `job_program_reachability` (functions, calls and inputs of each C++ database, no alerts) and the severity ratings of the club's own propositions | The gate works in the coordinator. No worker prompt or lookup contains a store, a rating or an answer about reachability |
+| Read by the issue gate only | Program stores of `job_program_reachability` (functions, calls and inputs of each C++ database, no alerts) and the severity ratings of the club's own propositions | The gate works in the coordinator. No worker prompt or lookup contains a rating, or what the gate decided about an issue |
+| Routes of outside input | `job_input_route_index`: where outside input enters the C/C++ builds, and the known ways from there to a function. Facts about the code only, made before any issue is judged | Reviewers, challengers and reanalysis get them through `query_input_routes`, and each area carries a short hint (`outside_input`). They hold no alert, severity, issue or gate decision. A route that isn't known is always reported as unknown, never as "not reachable" |
 | PII metadata-only anchor (`PiiMetadataRef`) | `job_security_tagging` privacy/data-classification metadata (`entity_id`, `classification_kind`, `category`, `resolving_source_id`) | Carries structural classification, read, and movement metadata only—never personal values, sample payloads, or value hashes; privacy-tag `read_excerpt` calls return metadata-only gaps |
+
+### Order of the areas
+
+The board begins with the areas closest to outside input (`area_input.py`):
+
+1. Areas with a known route from a place where outside input comes in, those with the fewest calls first. An area in which it
+   comes in has distance 0.
+2. Areas that are only known to get outside data passed on, without a known way back to where it came in.
+3. At the same distance the order is the one from before: areas with more kinds of exposure first (direct graph facts such as sinks and
+   entry points, behaviour tags, PII metadata, shared boundaries), then more of each.
+
+An area without a known route is never left out or put at the end for it: at least every fourth place goes to such an area, in
+the order of point 3. Where the index covers only a part of the areas, for example because the others are in another language,
+those keep the share they have in the whole list. So a cap or a deadline can't take all of them.
+
+The hint of an area names up to three places where input enters it, or else the nearest known route, or says that nothing is
+known. A file that isn't shown to reviewers is not named. Without the index the order is that of point 3, no area has a hint, and the
+gap `board_order` says why. With a cap, the gap also says how many of the areas that were left out have a known route.
 
 ### Files without a single owner
 

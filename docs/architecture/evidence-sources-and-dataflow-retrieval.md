@@ -143,6 +143,7 @@ regular expressions, globs, filesystem paths, or shell.
 | `coverage` | exists | gaps and shard status | `indexes`, `limit`, `cursor` | must be called before any negative conclusion |
 | `query_artifacts` | exists | produced artifacts | identity, kind, build unit, package | |
 | `query_debug_symbols` | exists | accepted DWARF/native PDB metadata | closed mode, artifact identity, subject identity, build-relative address, bounded page | matching artifacts only; source bindings need checksums; no debugger or target execution |
+| `query_input_routes` | exists | places of outside input and call routes from them, C/C++ | mode, function name, path and line, folder, kind of input, bounded page | static routes only; each step exact or possible; no known route proves nothing |
 | `query_build_security` | exists | build flags and hardening | compile unit, linked artifact, configuration | redacted flags only |
 | `query_ci_configuration` | exists | CI/CD | provider, workflow, job, rule | |
 | `query_codeql` | exists | CodeQL observations | language, source language, scope, build unit, rule, level, path, shard | |
