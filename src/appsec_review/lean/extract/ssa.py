@@ -177,7 +177,7 @@ def promote(fn: Function) -> Graph:
                     if x.kind == "local":
                         slots.pop(x.data, None)
     _definitely_assigned(g, slots)
-    _rename(g, slots)
+    _rename(g, slots, {b.name for b in fn.blocks} - set(g.order))
     return g
 
 
@@ -254,7 +254,22 @@ def _live_in(g: Graph, slots: dict[str, Instr]) -> dict[str, set[str]]:
     return live
 
 
-def _rename(g: Graph, slots: dict[str, Instr]) -> None:
+def _inputs(g: Graph, block: str, ins: Instr, unreachable: set[str]) -> dict[str, Value | None]:
+    """The inputs of a phi node by predecessor. One that fits no predecessor would leave out a path."""
+    found: dict[str, Value | None] = {}
+    for value, before in ins.info["incoming"]:
+        if before in g.pred[block]:
+            found[before] = value
+        elif before not in unreachable:
+            raise Refuse("compiled form that could not be read", ins.dbg,
+                         f"a value in block %{block} comes from block %{before}, which does not lead to it")
+    if missing := [before for before in g.pred[block] if before not in found]:
+        raise Refuse("compiled form that could not be read", ins.dbg,
+                     f"a value in block %{block} is not given for block %{missing[0]}, which leads to it")
+    return found
+
+
+def _rename(g: Graph, slots: dict[str, Instr], unreachable: set[str]) -> None:
     live = _live_in(g, slots)
     order = list(slots)
     new: dict[str, dict[str, Phi]] = {}
@@ -299,7 +314,7 @@ def _rename(g: Graph, slots: dict[str, Instr]) -> None:
         rest = []
         for ins in blocks[n].instrs:
             if ins.op == "phi" and ins.name and ins.ty:
-                own.append(Phi(ins.name, ins.ty, {p: v for v, p in ins.info["incoming"] if p in g.pred[n]}))
+                own.append(Phi(ins.name, ins.ty, _inputs(g, n, ins, unreachable)))
             else:
                 rest.append(ins)
         blocks[n] = BasicBlock(n, rest)

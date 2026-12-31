@@ -847,7 +847,8 @@ class Module:
                 blocks.append(cur)
                 continue
             if cur is None:
-                cur = BasicBlock("0", [])
+                # An unlabelled first block takes the next number after the unnamed parameters.
+                cur = BasicBlock(str(sum(p.name is None or p.name.isdigit() for p in params)), [])
                 blocks.append(cur)
             if re.match(r"\s*switch ", line):
                 while "]" not in line:

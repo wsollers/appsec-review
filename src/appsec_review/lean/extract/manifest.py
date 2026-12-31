@@ -146,7 +146,7 @@ def translator_tool() -> Tool:
         "library",
         *("llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
-    return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
+    return tool("lean-extract", "2", [here / f"{name}.py" for name in names])
 
 
 @cache

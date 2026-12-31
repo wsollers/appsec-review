@@ -695,7 +695,7 @@ def tool(name: str, version: str, files: Iterable[Path]) -> Tool:
 def extractor_tool() -> Tool:
     here = Path(__file__).resolve().parent
     names = ("inventory.py", "interface.py", "llir.py", "capture.py", "versions.py")
-    return tool("lean-extract-inventory", "1", [here / name for name in names])
+    return tool("lean-extract-inventory", "2", [here / name for name in names])
 
 
 def target_lines(rows: Iterable[tuple[str, int]], origins: Origins) -> Iterator[CodeLines]:
