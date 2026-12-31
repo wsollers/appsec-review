@@ -77,6 +77,7 @@ def _stage_completed_instance(
     manifest_ref: dict[str, Any],
     gaps: list[Any],
     fingerprint: str,
+    resolved_config_sha256: str = "",
 ) -> str:
     terminal_status = "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"
     writer = GapStreamWriter(attempt_dir / "gaps.jsonl", job_id=job_id)
@@ -105,6 +106,7 @@ def _stage_completed_instance(
         attempt_id=attempt_dir.name,
         terminal_status=terminal_status,
         source_fingerprint=fingerprint,
+        resolved_config_sha256=resolved_config_sha256,
         started_at="2026-10-28T00:00:00Z",
         completed_at="2026-10-28T00:00:01Z",
         duration_ms=0,
@@ -300,6 +302,7 @@ def _fixture(
             manifest_ref=_artifact_ref(run_root, cat_manifest_path),
             gaps=[],
             fingerprint=fingerprint,
+            resolved_config_sha256=config.resolved_sha256,
         )
         lang_doc_path = lang_attempt / "out" / "language_build_receipts" / "accepted-language-builds.json"
         atomic_json(lang_doc_path, language_document)
@@ -311,6 +314,7 @@ def _fixture(
             manifest_ref=language_manifest,
             gaps=language_gaps,
             fingerprint=fingerprint,
+            resolved_config_sha256=config.resolved_sha256,
         )
         bound_indexing_doc = {
             **indexing_document,
@@ -327,6 +331,7 @@ def _fixture(
             manifest_ref=manifest,
             gaps=indexing_gaps,
             fingerprint=fingerprint,
+            resolved_config_sha256=config.resolved_sha256,
         )
     return config, run_id, run_root, target, fingerprint, produced
 

@@ -114,7 +114,8 @@ def _index_and_read_debug(root, receipt):
         outputs,
         status=str(published.get("terminal_status", "SUCCEEDED")),
     )
-    result = debug._accepted_inputs(unit_context(root, "decide.target"), {"max_artifacts": 5})
+    result = debug._accepted_inputs(
+        unit_context(root, "decide.target"), {"max_artifacts": 5, "reader": {"max_input_bytes": 4096}})
     assert result["language_build_handoff_sha256"] == pins["job_language_build"]
     return published, result
 
