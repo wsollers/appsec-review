@@ -1156,7 +1156,8 @@ class ReviewContext:
         try:
             results = self.core.find(identity=identity, limit=1)["results"]
             location = results[0].get("location") if results else None
-        except (ValueError, LookupError):
+        except (ValueError, LookupError) as exc:
+            raise_machine_fault(exc)
             location = None
         location = location if isinstance(location, Mapping) else None
         with self._lock:
@@ -1168,7 +1169,8 @@ class ReviewContext:
         """Bounded resolved content of one accepted identity, for a row re-presented to a judge (``J`` label)."""
         try:
             results = self.core.find(identity=identity, limit=1)["results"]
-        except (ValueError, LookupError):
+        except (ValueError, LookupError) as exc:
+            raise_machine_fault(exc)
             results = []
         if not results:
             return "not resolvable in the accepted index"[:limit]
@@ -1184,7 +1186,8 @@ class ReviewContext:
             parts.append(f"{location.get('path')}:{location.get('start_line')}-{location.get('end_line')}")
             try:
                 excerpt = self.core.read_excerpt(identity=identity, context_lines=0)["results"]
-            except (ValueError, LookupError, OSError):
+            except (ValueError, LookupError, OSError) as exc:
+                raise_machine_fault(exc)
                 excerpt = []
             if excerpt:
                 lines = str(excerpt[0]["excerpt"]).splitlines()
@@ -1851,7 +1854,8 @@ def _dir_has_cell_receipts(receipts_root: Path | None) -> bool:
     try:
         with os.scandir(receipts_root) as entries:
             return any(entry.is_dir(follow_symlinks=False) and entry.name.startswith("cell-") for entry in entries)
-    except OSError:
+    except OSError as exc:
+        raise_machine_fault(exc)
         return False
 
 
@@ -3999,7 +4003,8 @@ def requeue_orphaned_claimed_tickets(spool: AtomicMaildirSpool) -> int:
             try:
                 os.replace(orphan, dest)
                 requeued += 1
-            except OSError:
+            except OSError as exc:
+                raise_machine_fault(exc)
                 continue
     return requeued
 
@@ -4281,7 +4286,8 @@ def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
         return False, "judge_request_unverified"
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         check = None
     if not _is_valid_judge_request_check(
         check, cell_id=cell.cell_id, attempt=cell.record.attempts, markers_sha256=digest
@@ -4749,7 +4755,8 @@ def _verifier_request_evidence(
         return joined, None
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         check = None
     if not is_valid_verifier_request_check(
         check, cell_id=verifier.cell_id, attempt=verifier.record.attempts, markers_sha256=digest
@@ -7753,7 +7760,8 @@ def _provisional_verifier_evidence(
     sidecar = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         return None, None
     if is_valid_verifier_request_check(
         check,
@@ -8046,7 +8054,8 @@ def _provisional_judge_blind(plan: _JudgePlan) -> bool:
     sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(f"{JUDGE_REQUEST_CHECK_NAME}-{cell.record.attempts}.json")
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         return False
     return (
         _is_valid_judge_request_check(

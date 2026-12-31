@@ -59,6 +59,18 @@ def _same(reply: Reply) -> Reply:
     return reply
 
 
+def _recorded_step(monkeypatch, folder: Path):
+    """A request, and the scope of one attempt at a step that may use the answers of the earlier attempts."""
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    monkeypatch.setattr(recording.os, "fsync", lambda _descriptor: None)
+    request = ReviewModelRequest(
+        schema="s/1", role="r", persona="none", stack_profile="none", guidance_bundle_sha256="0" * 64, guidance_text="g",
+        task_input={}, transcript=(), provider="copilot-sdk", model="gpt-6.1-sol", reasoning="low", max_input_tokens=9,
+        max_output_tokens=9, cell_id="cell")
+    return request, lambda attempt: recording.unit_scope(
+        run_root=folder, job_id="job_paid", repository_root=folder, target_root=None, attempt_id=attempt, unit_id="step")
+
+
 def _run(gate: OutageGate, answers, cells: int, *, workers: int = 8, packages: int | None = None):
     """Ask ``cells`` cells through the gate; ``answers(cell, n)`` gives the reply to the n-th request for a cell."""
     asked: Counter[int] = Counter()
@@ -201,12 +213,7 @@ def test_the_health_question_never_uses_or_leaves_a_recording(monkeypatch, provi
 
 
 def test_the_turns_before_the_missing_answer_are_not_paid_for_again(monkeypatch, provider) -> None:
-    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
-    monkeypatch.setattr(recording.os, "fsync", lambda _descriptor: None)
-    request = ReviewModelRequest(
-        schema="s/1", role="r", persona="none", stack_profile="none", guidance_bundle_sha256="0" * 64, guidance_text="g",
-        task_input={}, transcript=(), provider="copilot-sdk", model="gpt-6.1-sol", reasoning="low", max_input_tokens=9,
-        max_output_tokens=9, cell_id="cell")
+    request, unit = _recorded_step(monkeypatch, provider.folder)
     turns: list[int] = []
 
     def paid(request, *, timeout_seconds):
@@ -227,10 +234,53 @@ def test_the_turns_before_the_missing_answer_are_not_paid_for_again(monkeypatch,
         return Reply.ANSWERED
 
     gate = provider.gate()
-    with recording.unit_scope(run_root=provider.folder, job_id="job_paid", repository_root=provider.folder,
-                              target_root=None, attempt_id="attempt_0001", unit_id="step"):
+    with unit("attempt_0001"):
         assert gate.ask("cell", talk, _same, models=MODELS) is Reply.ANSWERED
     assert turns == [0, 1, 1] and gate.finish() == []
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["recordings", "real answers"])
+def test_a_recorded_answer_does_not_show_that_the_provider_works(monkeypatch, provider, live) -> None:
+    """While a question waits for a provider that is down, another step goes on with the answers of an earlier attempt."""
+    monkeypatch.setattr(provider_outage, "WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(provider_outage, "CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(provider_outage, "QUIET_SECONDS", 0.0)
+    request, unit = _recorded_step(monkeypatch, provider.folder)
+    paid: list[str] = []
+
+    @recording.recorded
+    def infer(request, *, timeout_seconds):
+        paid.append(request.cell_id)
+        return ModelResult({"answer": request.cell_id})
+
+    cells = [replace(request, cell_id=f"cell-{number}", task_input={"number": number}) for number in range(4)]
+    if not live:
+        with unit("attempt_0001"):
+            for cell in cells:
+                infer(cell, timeout_seconds=9)
+    gate, other, left = provider.gate(), provider.gate(), iter(cells)
+
+    def down(_nth: int) -> bool:
+        if provider_outage._service(MODELS).silent_since() is None:       # else the other step waits as well
+            cell = next(left)
+            other.ask(cell.cell_id, lambda: infer(cell, timeout_seconds=9), lambda _result: Reply.ANSWERED, models=MODELS)
+        return False
+
+    provider.up = down
+    with unit("attempt_0002"):
+        if live:
+            assert gate.ask("open", _missing, _same, models=MODELS) is Reply.MISSING and gate.finish() == ["open"]
+        else:
+            with pytest.raises(ProviderOutageError, match=DOWN):
+                gate.ask("open", _missing, _same, models=MODELS)
+    assert len(paid) == (2 if live else 4)
+
+
+def test_the_stop_names_the_models_that_do_not_answer(provider) -> None:
+    provider.up = lambda _nth: False
+    models = (("fixture", "retired", "low"), ("fixture", "retired", "high"), ("elsewhere", "other", "low"))
+    with pytest.raises(ProviderOutageError, match=f"{DOWN}, or it no longer offers retired of fixture, other of elsewhere:"):
+        provider.gate().ask("cell", _missing, _same, models=models)
 
 
 def test_questions_that_fail_one_after_another_wait_only_once(monkeypatch, provider) -> None:
@@ -285,11 +335,31 @@ def test_refused_unusable_and_budget_ends_never_count(provider) -> None:
     assert set(asked.values()) == {1} and gate.finish() == [] and not provider.asked
 
 
-def test_a_missing_answer_with_a_fallback_ahead_counts_only_through_the_fallback(provider) -> None:
+def test_a_missing_answer_that_an_earlier_one_replaces_does_not_count(provider) -> None:
     gate = provider.gate(0.0)
+    gate.ask("first", _missing, _same, models=MODELS, group="p", fallback_follows=True)
+    gate.settle("first", group="p")
+    assert gate.finish() == []
+
+
+@pytest.mark.parametrize(("fallback", "missing"), [
+    (Reply.ANSWERED, []), (None, ["p"]), (Reply.SPENT, ["p"]), (CellNotLaunched("budget"), ["p"])],
+    ids=["answered", "never asked", "budget", "not launched"])
+def test_a_missing_answer_with_a_fallback_ahead_counts_unless_the_fallback_is_asked(provider, fallback, missing) -> None:
+    gate = provider.gate(1.0)
+
+    def run() -> Reply:
+        if isinstance(fallback, Exception):
+            raise fallback
+        return fallback
+
     assert gate.ask("first", _missing, _same, models=MODELS, group="p", fallback_follows=True) is Reply.MISSING
-    assert gate.ask("second", _answered, _same, models=OTHER, group="p") is Reply.ANSWERED
-    assert gate.finish() == [] and not provider.asked
+    if isinstance(fallback, Exception):
+        with pytest.raises(CellNotLaunched):
+            gate.ask("second", run, _same, models=OTHER, group="p", fallback_for="first")
+    elif fallback is not None:
+        assert gate.ask("second", run, _same, models=OTHER, group="p", fallback_for="first") is fallback
+    assert gate.finish() == missing and not provider.asked
 
 
 @pytest.mark.parametrize("second", [Reply.SPENT, Reply.NO_CALL, Reply.NOT_ASKED, CellNotLaunched("budget")])

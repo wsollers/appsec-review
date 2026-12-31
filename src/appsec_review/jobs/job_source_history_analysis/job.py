@@ -1401,7 +1401,12 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                       if eligible[path]["exact"] and eligible[path]["size_bytes"] <= settings.blame_max_file_bytes]
         limit = settings.blame_max_files
         gaps = ["blame_bound_reached"] if len(candidates) > limit else []
-        threshold = int(unit.output("acquire.normalize_changes")["anchor_time"]) - settings.young_line_days * history_signals.DAY
+        anchor = unit.output("acquire.normalize_changes")["anchor_time"]
+        if anchor is None:  # No commit has a readable date, so no line has an age.
+            gaps = ["blame_skipped:no_dated_commit"]
+            return {"young_line_share": {}, "blamed_file_count": 0, "candidate_count": len(candidates),
+                    "gaps": gaps, "terminal_status": _status(gaps)}
+        threshold = int(anchor) - settings.young_line_days * history_signals.DAY
         shares: dict[str, float] = {}
         failures = 0
         selected = candidates[:limit]
