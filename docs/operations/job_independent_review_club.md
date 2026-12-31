@@ -48,8 +48,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L544) |
 | `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L577) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L683) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L667) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L684) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L668) |
 
 ### Accepted input declarations
 
@@ -138,7 +138,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_document_issue_analysis` | `document_drift_issues` | `appsec-review/document-drift-issue/1` | current_out | required | reject |
 | `job_program_reachability` | `program_reachability_summary` | `appsec-review/program-reachability/1` | current_out | optional | gap |
 | `job_input_route_index` | `input_route_summary` | `appsec-review/input-route-index/1` | current_out | optional | gap |
-| `job_input_route_index` | `input_route_indexes` | `appsec-review/input-routes/1` | current_out | optional | gap |
+| `job_input_route_index` | `input_route_indexes` | `appsec-review/input-routes/2` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -625,7 +625,7 @@ flowchart LR
   input82 -. schema .-> input_schema82
   producer83["job_input_route_index"]
   input83["input_route_indexes"]
-  input_schema83["appsec-review/input-routes/1"]
+  input_schema83["appsec-review/input-routes/2"]
   producer83 --> input83 --> job
   input83 -. schema .-> input_schema83
   output0["autonomous_followup_ledger"]
@@ -696,9 +696,9 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
 3. Partition first-party components into deterministic `DissectionBoardScope` areas
    (`dissection_scope.py`) using structural topology, entrypoints, sinks, and change/environment
    signals without scanner findings. `coordination.max_areas_per_run` is `"all"` by default: every
-   eligible area goes on the board, the closest to outside input first and then the most exposed
+   eligible area goes on the board, ordered by how outside input gets to it and by exposure
    ([order of the areas](../architecture/independent-review-club.md#order-of-the-areas), [T-5275](../TODO.md)).
-   A number caps the board and records what it leaves out.
+   A number caps the board. The areas and files that it leaves out are listed as not checked.
    - **Slices.** An area holds what one turn can show in full, so a large file is divided at function
      boundaries over several areas (`area:<component>:m01`, `:m02`, ..., `area_slices.py`). The board
      item records the lines of each part in `source_ranges`; a file without an entry there belongs to
@@ -839,7 +839,7 @@ in `O(1)` memory:
 
 - Coverage bounds and optional inputs: unavailable optional non-SAST structural/context shards
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
-  an explicit `max_areas_per_run` number, skipped data tables and static text, and exhausted
+  areas left out by an explicit `max_areas_per_run` number (`club_areas_not_checked`), skipped data tables and static text, and exhausted
   follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
 - Routes of outside input: if [`job_input_route_index`](job_input_route_index.md) has no index, or one that lacks a build or was
   made from incomplete stores, a gap with the scope `board_order` says so. Only for targets with C or C++ files.

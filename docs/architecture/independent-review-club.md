@@ -60,21 +60,40 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 
 ### Order of the areas
 
-The board begins with the areas closest to outside input (`area_input.py`):
+`area_input.py` orders the board by what [the routes of outside input](reachability-core.md#routes-of-outside-input) say about each
+area. There are four kinds of areas, and they take turns, so each kind has a share of the places wherever the list is cut:
 
-1. Areas with a known route from a place where outside input comes in, those with the fewest calls first. An area in which it
-   comes in has distance 0.
-2. Areas that are only known to get outside data passed on, without a known way back to where it came in.
-3. At the same distance the order is the one from before: areas with more kinds of exposure first (direct graph facts such as sinks and
-   entry points, behaviour tags, PII metadata, shared boundaries), then more of each.
+| Kind | Turns | Areas |
+| --- | --- | --- |
+| Network | 3 of 6 | A known route starts at a network, at another process, or at a source that isn't known |
+| Local | 1 of 6 | A known route starts at a file, the command line or the environment |
+| Passed on | 1 of 6 | Outside data is known to get there, but not where it came in |
+| No known route | 1 of 6 | Nothing is known, which doesn't mean that no input gets there |
 
-An area without a known route is never left out or put at the end for it: at least every fourth place goes to such an area, in
-the order of point 3. Where the index covers only a part of the areas, for example because the others are in another language,
-those keep the share they have in the whole list. So a cap or a deadline can't take all of them.
+- An area with network and local routes waits in both kinds. When a kind has no area left, the others share its turns.
+- Areas without a known route never have more places than a kind with evidence that still has areas waiting. Up to that limit,
+  areas that no index covers, for example because they are in another language, keep the share that they have in the whole list.
+- Within a kind, 0 to 2 calls from the input count as equally close, then 3 to 5, then more. Among equally close areas the more
+  exposed one comes first (direct graph facts such as sinks and entry points, behaviour tags, PII metadata, shared boundaries),
+  then the one whose route is established in every step, then the shorter route.
 
-The hint of an area names up to three places where input enters it, or else the nearest known route, or says that nothing is
-known. A file that isn't shown to reviewers is not named. Without the index the order is that of point 3, no area has a hint, and the
-gap `board_order` says why. With a cap, the gap also says how many of the areas that were left out have a known route.
+An area is the part of a file that its team reads, so a large function can be in several areas. All of them count as having
+the route of the function. The entry place is in the hint of the area that has its line.
+
+The hint names up to three places where input enters the area, or else the nearest known route, and also the best established
+one if that is longer. It says so if nothing is known, or if no index covers the area. A file that isn't shown to reviewers is
+not named. Without the index the areas are in the order of their exposure, no area has a hint, and the gap `board_order` says why.
+
+With `max_areas_per_run`, the areas after the cut are **not checked**. The board document has their number before the cut
+(`areas_before_limit`) and each one with its files (`omitted_areas`). The gap `club_areas_not_checked` points there, and the final
+report has the number under [`packages_not_checked`](../operations/final-report.md).
+
+To see the order before the paid part begins, run this on a run whose index and review data are finished. It asks no model and
+writes nothing:
+
+```bash
+python -m appsec_review.jobs.job_independent_review_club.area_preview runs/<run-id> --first 40
+```
 
 ### Files without a single owner
 
@@ -95,7 +114,7 @@ club reviews such a file once, in an area of its own. It is not withheld.
   hold classes derived from scanner results. A project file that cannot be read is an `input_unavailable` gap.
 - The areas of all other files, with their IDs and evidence, are the same as without these files. The lead's selection
   prompt lists all open areas, so it does change.
-- `max_areas` limits the whole board. The areas are ranked first, and a `truncated` gap states how many were left out.
+- `max_areas_per_run` limits the whole board, these areas included ([Order of the areas](#order-of-the-areas)).
 
 ## Roles and information boundaries
 

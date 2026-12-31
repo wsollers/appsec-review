@@ -12,7 +12,8 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 `job_input_route_index` works out, once and before the reviews start, where outside input enters each C++ program and how it gets
 to each function. Reviewers of the independent review club and of the inference review, and both verifiers, look this up with
-the tool `query_input_routes`, like any other evidence. The club also reviews the areas nearest to outside input first.
+the tool `query_input_routes`, like any other evidence. The club also orders its areas by it
+([rule and preview](../architecture/independent-review-club.md#order-of-the-areas)).
 
 It reads the finished stores of [`job_program_reachability`](job_program_reachability.md) and nothing else of the target, asks no
 model and starts no container. [How the index is made](../architecture/reachability-core.md#routes-of-outside-input).
@@ -30,8 +31,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_input_route_index/job.py#L132) |
-| `index` | `index.stores` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_input_route_index/job.py#L112) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_input_route_index/job.py#L134) |
+| `index` | `index.stores` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_input_route_index/job.py#L114) |
 
 ### Accepted input declarations
 
@@ -44,7 +45,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
-| `input_route_indexes` | `index` | `appsec-review/input-routes/1` | artifact_only | Not indexed | `query_input_routes` |
+| `input_route_indexes` | `index` | `appsec-review/input-routes/2` | artifact_only | Not indexed | `query_input_routes` |
 | `input_route_summary` | `acceptance` | `appsec-review/input-route-index/1` | artifact_only | Not indexed | `query_input_routes` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -84,7 +85,7 @@ flowchart LR
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   output0["input_route_indexes"]
-  output_schema0["appsec-review/input-routes/1"]
+  output_schema0["appsec-review/input-routes/2"]
   job --> output0
   output0 -. schema .-> output_schema0
   output1["input_route_summary"]
@@ -97,7 +98,10 @@ flowchart LR
 
 ## When it runs
 
-Always after `job_program_reachability`, next to the indexing of the review data, and before the club. A target without C++ ends as
+Always after `job_program_reachability`, next to the indexing of the review data, and before the club. In a run that had
+finished its earlier jobs without this one, a restart adds it and keeps those jobs. The jobs from the club on run after it. If
+they are on, that includes the seven Lean jobs that follow the inference review, from `job_lean_claim_intake` to
+`job_lean_coverage_indexing`. A target without C++ ends as
 `not_applicable`. Other languages have no program store, so there are no routes for them, and the tool says so.
 
 ## Process
@@ -124,7 +128,7 @@ Publishes the summary with one row for each build and records the gaps.
 | `build_memory_mb` | 4096 | Memory limit of the process that makes the index of one store. |
 | `build_timeout_seconds` | 3600 | Time for one store. |
 
-Measured for a program with 1.1 million functions: 12 seconds, 0.3 GB of memory, 12 MB of index. The limits are far above that.
+Measured for a program with 1.1 million functions: 13 seconds, 0.3 GB of memory, 15 MB of index. The limits are far above that.
 
 ## Result
 

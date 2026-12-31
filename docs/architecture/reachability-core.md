@@ -1373,9 +1373,11 @@ I am reading. `input_routes.py` answers both from a file that is made once per s
   for; none is stored in full.
 - the callers of each function, for more than one route.
 
-Two ways are kept for a function. The first is the one that the [issue gate](filtered-issue-stream.md) has, from the same pass
+Four ways are kept for a function. The first is the one that the [issue gate](filtered-issue-stream.md) has, from the same pass
 (`sweep.run`). It often starts at a `passed_on` place, because that is the strongest evidence. The second is the best way from
-where the input comes in. Another route goes through each other caller that has one.
+where the input comes in. These two prefer established steps, also when that makes them longer. The other two are the
+shortest ones, from a network, another process or an unknown source, and from a file, the command line or the environment. Another
+route goes through each other caller that has one. An answer looks at no more than 500 callers and says so if there are more.
 
 A step is **established** if it is a direct call or a thread start. A virtual call, a call through a pointer, and input that may be
 handed back to a caller are **possible**: a known target needn't be the only one. A route is established if all its steps are.
@@ -1449,8 +1451,8 @@ The [routes of outside input](#routes-of-outside-input) of two real programs, bu
 
 | Functions | Entry places | Functions with a route | Seconds | Peak memory | File |
 |---|---|---|---|---|---|
-| 950,000 | 12,400 | 55 % | 10 | 244 MB | 11 MB |
-| 1,113,000 | 14,000 | 50 % | 12 | 266 MB | 12 MB |
+| 950,000 | 12,400 | 55 % | 11 | 243 MB | 14 MB |
+| 1,113,000 | 14,000 | 50 % | 13 | 266 MB | 15 MB |
 
 The routes to one function take 1 to 20 ms, and the first 5,000 functions that an entry place leads to about 0.1 s.
 

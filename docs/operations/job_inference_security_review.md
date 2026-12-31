@@ -203,7 +203,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | current_out | optional | gap |
 | `job_program_reachability` | `program_reachability_summary` | `appsec-review/program-reachability/1` | current_out | optional | gap |
 | `job_input_route_index` | `input_route_summary` | `appsec-review/input-route-index/1` | current_out | optional | gap |
-| `job_input_route_index` | `input_route_indexes` | `appsec-review/input-routes/1` | current_out | optional | gap |
+| `job_input_route_index` | `input_route_indexes` | `appsec-review/input-routes/2` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -1246,7 +1246,7 @@ flowchart LR
   input109 -. schema .-> input_schema109
   producer110["job_input_route_index"]
   input110["input_route_indexes"]
-  input_schema110["appsec-review/input-routes/1"]
+  input_schema110["appsec-review/input-routes/2"]
   producer110 --> input110 --> job
   input110 -. schema .-> input_schema110
   output0["accepted_scope"]

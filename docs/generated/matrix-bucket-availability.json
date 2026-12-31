@@ -16731,7 +16731,7 @@
         "state": "gap",
         "values": []
       },
-      "schema": "appsec-review/input-routes/1",
+      "schema": "appsec-review/input-routes/2",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_input_route_index.datasets",
       "stage": "artifact_only",
