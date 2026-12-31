@@ -2,7 +2,8 @@
 
 The reviewer gets the source and nothing else of the assessor: not what it answered, why, or what it asked for
 and did not get. Which source fits is decided by the order of the lookups, never by what the assessor cited. Every
-question has its own room, so that the size of its batch doesn't decide what its reviewer sees.
+question has its own room, so that the size of its batch doesn't decide what its reviewer sees. Without the setting
+`whole_source_lookups` the questions share one room, as in the runs before it: their paid reviews can be used again.
 """
 from __future__ import annotations
 
@@ -11,13 +12,14 @@ from typing import Any, Iterable, Mapping, Sequence
 from appsec_review.storage import canonical_json
 
 from . import side_context
-from .batching import SLICED_WITH
+from .batching import OWN_ROOM, SLICED_WITH
 from .call_context import with_context
 from .evidence import EvidenceResolver
 from .gap_counts import asked_places, with_condensed_gaps
 from .read_budget import entry_bytes, tokens_of
 
 SHARE_OF_INPUT = 3  # The looked-up source of one question takes at most a third of the input limit.
+SHARED_PART_OF_INPUT = 4  # Without a room of its own for each question, that of a whole review takes at most a quarter.
 DID_NOT_FIT = "source looked up for these questions did not fit in this review and is not in it"
 _NAMED_QUESTIONS = 4
 
@@ -41,11 +43,14 @@ def definitions_of(entries: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]
 
 def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapping[str, Any]], *,
                    resolver: EvidenceResolver, max_lines: int, max_input_tokens: int,
-                   wire: bool) -> list[Mapping[str, Any]]:
+                   wire: bool, own_room: bool = True) -> list[Mapping[str, Any]]:
     """The review's packages with the looked-up source of their own questions, as far as the share of each allows.
 
     A package names in its limitations what was left out for lack of room, and for which questions.
     """
+    if not own_room:
+        return _with_shared_room(packages, lookups, resolver=resolver, max_lines=max_lines,
+                                 max_input_tokens=max_input_tokens, wire=wire)
     share = max_input_tokens // SHARE_OF_INPUT
     chosen = [dict(package) for package in packages]
     asked = asked_places(packages)
@@ -114,10 +119,64 @@ def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapp
             if not held:
                 package["evidence_references"] = [*package["evidence_references"], given]
             package[SLICED_WITH] = [*package.get(SLICED_WITH, ()), {
-                "evidence_id": given["evidence_id"], "obligation_ids": fits}]
+                "evidence_id": given["evidence_id"], "obligation_ids": fits, OWN_ROOM: True}]
     return [{**package, "limitations": [*package.get("limitations", ()), *(
                 f"{DID_NOT_FIT}: {place}, for {_subjects(package, questions)}" for place, questions in named.items())]}
             if (named := left_out.get(package["row_id"])) else package for package in chosen]
+
+
+def _with_shared_room(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapping[str, Any]], *,
+                      resolver: EvidenceResolver, max_lines: int, max_input_tokens: int,
+                      wire: bool) -> list[Mapping[str, Any]]:
+    """One room for the whole review. The packages must stay as they were: a changed byte loses the paid answer."""
+    room = max_input_tokens // SHARED_PART_OF_INPUT
+    chosen = [dict(package) for package in packages]
+    asked = asked_places(packages)
+    paid: set[str] = set()
+    left_out: dict[str, int] = {}
+
+    def leave_out(package: Mapping[str, Any]) -> None:
+        left_out[package["row_id"]] = left_out.get(package["row_id"], 0) + 1
+
+    for lookup in lookups:
+        if beside := lookup.get("context"):
+            if tokens_of(len(canonical_json(beside))) > room:
+                beside = side_context.only_named(beside)
+            size = tokens_of(len(canonical_json(beside)))
+            for number, package in enumerate(chosen):
+                if package["component"]["component_id"] != lookup["component_id"] or not _questions(package, lookup):
+                    continue
+                if size > room:
+                    leave_out(package)
+                else:
+                    room -= size
+                    chosen[number] = with_context(package, [beside])
+            continue
+        wanted = [package for package in chosen
+                  if package["component"]["component_id"] == lookup["component_id"]
+                  and _questions(package, lookup) and _held(package, lookup) is None]
+        if not wanted:
+            continue
+        try:
+            record = resolver.materialize(lookup["source_identity"], component_id=lookup["component_id"],
+                                          locator=lookup["locator"], max_lines=max_lines)
+        except ValueError:
+            continue  # As above.
+        record = {**with_condensed_gaps(record, asked), "looked_up": True}
+        if record["evidence_id"] not in paid:
+            size = tokens_of(entry_bytes(record, wire=wire))
+            if size > room:
+                for package in wanted:
+                    leave_out(package)
+                continue
+            room -= size
+            paid.add(record["evidence_id"])
+        for package in wanted:
+            package["evidence_references"] = [*package["evidence_references"], record]
+            package[SLICED_WITH] = [*package.get(SLICED_WITH, ()), {
+                "evidence_id": record["evidence_id"], "obligation_ids": _questions(package, lookup)}]
+    return [{**package, "limitations": [*package.get("limitations", ()), f"{DID_NOT_FIT}: {count} piece(s)"]}
+            if (count := left_out.get(package["row_id"])) else package for package in chosen]
 
 
 def with_gaps(review: Mapping[str, Any], packages: Iterable[Mapping[str, Any]]) -> dict[str, Any]:

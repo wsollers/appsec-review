@@ -557,8 +557,8 @@ job refuses to start otherwise.
 `owasp-request-assembly/2` applies a second bound to the fully assembled request, including
 actual guidance, contracts and limits. It hoists shared evidence/component context per request
 and common procedure fields across each row's obligations, not all procedure text across rows.
-Oversized multi-row batches bisect recursively, and a row is split by question before source the assessor looked up is left
-out. An oversized singleton trims graph context,
+Oversized multi-row batches bisect recursively, and, with `whole_source_lookups`, a row is split by question before source the
+assessor looked up is left out. An oversized singleton trims graph context,
 nonclassifying routing context, shared limitations, source the assessor looked up (in a review) and uncited
 evidence, in that order. Of the uncited evidence, callers and called checks that the code graph linked go last.
 A list of more than 12 coverage gaps enters a request as a count per reason, plus the few gaps on the lines of an
@@ -973,8 +973,9 @@ repeated questions are joined. They are recorded as not assessed and counted by 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
 answer or transcript (two exceptions, both below: a failure that one model found and then no longer stated, and one that two models found in an earlier attempt). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
-order of the lookups (`looked_up.py`). Each question has its own room, a third of the reviewer's input limit, whatever else its
-batch asks. If the request gets too large, it is split before any of this source is left out. What still doesn't fit is named in
+order of the lookups (`looked_up.py`). With `whole_source_lookups`, each question has its own room, a third of the reviewer's input
+limit, whatever else its batch asks, and a request that gets too large is split before any of this source is left out. Without it,
+the questions of a batch share a quarter of the limit. What still doesn't fit is named in
 the limitations and gaps with its place and question. The reviewer is not told what
 the worker concluded from it, asked for in vain or cited.
 Definitions, callers and the other code of the follow-up turns go with it, for the questions that they were given to.
@@ -1033,6 +1034,14 @@ Functions that established calls lead to from the asked one, up to three calls a
 (`called_functions` in the package; the request itself doesn't list them). Then all files that the request may read are
 searched, the asked function's own file first. The class that the answer gives with a name counts: a function of the
 same name in another class is read only if there is no better match. What was read this way can be cited like other source.
+
+#### Looking in the whole source
+
+What this part describes needs `whole_source_lookups`, except the rules about what a pass may rest on: these always hold. Without the
+setting, only the listed files, the headers that the asked file includes and the sources beside them are searched, known callers
+are given only to an answer that speaks of callers, at most six definitions with 6,000 characters are sent, and nothing is said about
+queued work, released members or switches. Every request is then the same as before the setting existed.
+
 What none of these files has is looked for by its name in every accepted file of the reviewed source, whatever component it
 belongs to (`whole_source.py`, `named_code.py`). The entry (`named_code`) says how the definition was found:
 

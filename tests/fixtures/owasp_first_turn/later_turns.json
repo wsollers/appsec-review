@@ -1,0 +1,16 @@
+{
+ "enough_room": [
+  "control_assessor 39223e0c5eb26c723fbb4cf5c16abed9946080b9ba5b6c71019bd12b23b62e2f",
+  "control_assessor facc68e21e6dccdfa0502eeaaaa99bebabce71148dc2388b1f9122f7e42c5114",
+  "control_assessor 38a9bcb6ff78ef0b7a66e029fbc18211d0f4748437d99480aa05c0705738f089",
+  "independent_reviewer 59eefe23a8c8809b4c0b85742b2836efeb9c6e60761fe47dd2d2579e9e4e8108"
+ ],
+ "little_room": [
+  "control_assessor 39223e0c5eb26c723fbb4cf5c16abed9946080b9ba5b6c71019bd12b23b62e2f",
+  "control_assessor facc68e21e6dccdfa0502eeaaaa99bebabce71148dc2388b1f9122f7e42c5114",
+  "control_assessor 38a9bcb6ff78ef0b7a66e029fbc18211d0f4748437d99480aa05c0705738f089",
+  "independent_reviewer 5b00c03de53492bc4572ef779eb13447f195dcf6e86ada0ddd2c40ca455e53c9",
+  "independent_reviewer 2a8d7664f7e5f5c8835ab22fa5d8d5e70df2578696dedbe822ecb38eba7933b0"
+ ],
+ "definitions": "8c3a4160ee265a1f907c1463b595a9a444ccd31b47a8757c425995d7ce347ebd"
+}

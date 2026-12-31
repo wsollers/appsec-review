@@ -43,6 +43,7 @@ MAX_LOOKUPS = 8
 MAX_FOLLOW_UPS = 2  # turns that one answer gets to read what it calls missing
 MAX_FILES = 256  # searched: every file that a part may read, so that none is called missing unsearched
 MAX_DEFINITIONS, MAX_DEFINITION_BYTES = 10, 16_000  # given from outside the readable files in one turn
+_AROUND_DEFINITIONS, _AROUND_BYTES = 6, 6_000  # the same without a search of the whole source
 FEW_CALLERS = 3  # are given whatever the answer says is missing
 MAX_UNSENT = 12  # and those only named, because there is no room for more
 _SMALL, _STATEMENT_LINES = 20, 12
@@ -164,10 +165,12 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
     component that established calls lead to is given too: it cannot be read as evidence of this one. An answer that
     speaks of callers gets the known ones that it had not been given, and if these are all; one about a function with only
     a few gets them in any case. One that speaks of later work gets what can do it, see `queued`. ``given`` holds those that it
-    had, see ``given_callers``. What is still missing then is looked for in the ``whole`` reviewed source.
+    had, see ``given_callers``. What is still missing then is looked for in the ``whole`` reviewed source. Without it the
+    result is what the runs before it gave, byte for byte: their paid answers fit only the same requests.
     """
     given = given_callers(packages, transcript) if given is None else given
     definitions = definitions or {}
+    most, most_bytes = (MAX_DEFINITIONS, MAX_DEFINITION_BYTES) if whole else (_AROUND_DEFINITIONS, _AROUND_BYTES)
     readable = _own_files_first(packages, listed)[:MAX_FILES]
     answers = {(row["row_id"], item["obligation_id"]): item for row, item in _undecided(proposal)}
     listed, found, unsent, size = set(listed), [], [], 0
@@ -198,12 +201,13 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                 continue
             said, function = _said_missing(answer), str(record["source_subject"].get("name") or "")
             names, classes, own = _named(said), _classes(said), _class_of(function)
-            behind = _behind([{"proof_obligations": [item], REACHED: package.get(REACHED, {})}], names, classes, source_of)
+            behind = _behind([{"proof_obligations": [item], REACHED: package.get(REACHED, {})}], names, classes, source_of,
+                             most=named_code.MAX_LINES if whole else side_context.MAX_WHOLE_LINES)
             names -= known
             held = {_place(entry) for entry in (
                 *(entry for entry in beside if record["evidence_id"] in entry["primary_evidence_ids"]),
                 *(entry for entry in before if function in entry.get("asked", ())))
-                    if entry.get("text") != side_context.NO_ROOM and entry.get("definitions") != []}
+                    if entry.get("text") != side_context.NO_ROOM and not (whole and entry.get("definitions") == [])}
             only_named = {_place(entry) for entry in before if function in entry.get("asked", ())}
             path = record["reference"]["locator"]["path"]
             entries = _macros(names, path, definitions.get("used", {}).get(record["evidence_id"], {}), definitions,
@@ -242,7 +246,7 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                         *((entry.get("name", ""), entry["text"]) for entry in called)],
                         asked=Place(function, FUNCTION, source.path, source.path, lines), said=said, hide=_hide), *entries]
             had = given.get(package["row_id"], {}).get(item["obligation_id"], ())
-            if SPEAKS_OF_CALLERS.search(_said(answer)) or _misses_one_of_few(package, record["evidence_id"], had):
+            if SPEAKS_OF_CALLERS.search(_said(answer)) or whole and _misses_one_of_few(package, record["evidence_id"], had):
                 _add_callers(callers, package, item, record, function, had, [
                     entry["name"] for entry in before if entry["kind"] == KNOWN_CALLERS and function in entry.get("asked", ())],
                              source_of)
@@ -260,18 +264,19 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                                        ("obligation_ids", item["obligation_id"])):
                         if value not in same[key]:
                             same[key].append(value)
-                elif len(found) < MAX_DEFINITIONS and size + length <= MAX_DEFINITION_BYTES:
+                elif len(found) < most and size + length <= most_bytes:
                     size += length
                     found.append({**entry, "asked": [function], "component_id": component_id,
                                   "primary_evidence_ids": [record["evidence_id"]],
                                   "obligation_ids": [item["obligation_id"]]})
-                elif _place(named := side_context.only_named(entry)) in only_named:
+                elif whole and _place(side_context.only_named(entry)) in only_named:
                     continue  # It was named before, and there is still no room for it.
                 elif len(unsent) < MAX_UNSENT:
-                    unsent.append({**named, "bytes": length, "asked": [function], "component_id": component_id,
+                    unsent.append({**side_context.only_named(entry), **({"bytes": length} if whole else {}),
+                                   "asked": [function], "component_id": component_id,
                                    "primary_evidence_ids": [record["evidence_id"]],
                                    "obligation_ids": [item["obligation_id"]]})
-                else:
+                elif whole:
                     more.setdefault((function, component_id, record["evidence_id"], item["obligation_id"]), []).append(
                         f"{entry.get('name', named_code.UNNAMED)} at {entry['path']}:{entry['lines'][0]}" if entry.get("lines")
                         else str(entry["name"]))
@@ -279,7 +284,7 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                 "text": side_context.NO_ROOM, "asked": [function], "component_id": component_id,
                 "primary_evidence_ids": [evidence_id], "obligation_ids": [obligation_id]}
                for (function, component_id, evidence_id, obligation_id), names in more.items()]
-    return [*found, *unsent, *callers]
+    return [*found, *unsent, *callers] if whole or found or callers else []
 
 
 def _misses_one_of_few(package: Mapping[str, Any], evidence_id: str, had: Iterable[str]) -> bool:
@@ -442,7 +447,7 @@ def _reached(packages: Sequence[Mapping[str, Any]], names: set[str],
 
 
 def _behind(packages: Sequence[Mapping[str, Any]], names: set[str], classes: Mapping[str, set[str]],
-            source_of: Callable[[str], SourceText | None]) -> list[dict[str, Any]]:
+            source_of: Callable[[str], SourceText | None], *, most: int) -> list[dict[str, Any]]:
     """The code of the named functions that established calls lead to and that are no evidence of this component."""
     found = []
     for entry in _reached(packages, names, classes):
@@ -451,7 +456,7 @@ def _behind(packages: Sequence[Mapping[str, Any]], names: set[str], classes: Map
         found.append({"kind": side_context.CALL, "relation": "callee", "name": entry["name"], "path": entry["path"],
                       "lines": list(entry["lines"]), "match": "exact",
                       **{key: entry[key] for key in ("through", "builds") if key in entry},
-                      "text": side_context.excerpt(source.lines, *entry["lines"], hide=_hide, most=named_code.MAX_LINES)})
+                      "text": side_context.excerpt(source.lines, *entry["lines"], hide=_hide, most=most)})
     return found
 
 

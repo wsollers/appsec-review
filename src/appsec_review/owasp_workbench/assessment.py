@@ -61,10 +61,10 @@ from appsec_review.review.provider_outage import OutageGate, Reply, not_checked
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import (
-    LOOKED_UP_TIER,
     REQUEST_RULE,
     Part,
     _slice_package_obligations,
+    asked_apart,
     assemble,
     count_supported_obligations,
     estimate_tokens,
@@ -617,7 +617,7 @@ def _receipt_key(
         "limits": {key: value for key, value in asdict(settings).items()
                    if key not in {"first_pass_profile", "control_groups", "only_controls", "skip_controls",
                                   "failure_verifier_profile", "handler_questions", "network_first", "max_questions",
-                                  "wider_repeats"}},
+                                  "wider_repeats"} and (key != "whole_source_lookups" or value)},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)
@@ -1026,7 +1026,7 @@ def _plan_packed_parts(
             )
             if "trimmed" in sub_trimmed:
                 sub_trimmed["trimmed"]["max_input_tokens"] = budget
-            if sub_after <= headroom_budget and not {"excerpts", LOOKED_UP_TIER} & {*sub_tiers}:
+            if sub_after <= headroom_budget and "excerpts" not in sub_tiers and not asked_apart(sub_pkg, sub_tiers):
                 names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
                 gap = (
                     f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
@@ -1908,7 +1908,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             most=min(max_requests, settings.max_queries - queries + refunded)),
             _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
                                        transcript=transcript, open_source=_open, given=callers_given,
-                                       whole=getattr(resolver, "whole_source", None))))
+                                       whole=getattr(resolver, "whole_source", None)
+                                       if settings.whole_source_lookups else None)))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -3252,7 +3253,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                resolver=resolver,
                                max_lines=settings.max_source_lines,
                                max_input_tokens=int(profile["max_input_tokens"]),
-                               wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
+                               wire=str(profile.get("provider") or "").strip() == "copilot-sdk",
+                               own_room=settings.whole_source_lookups)
         items = earlier_failures.shown(follow_up.with_readings(items, answers), earlier)
         return with_gaps(investigate(
             repository_root=repository_root, run_root=run_root, batch=asked, packages=items,

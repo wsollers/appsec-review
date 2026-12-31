@@ -259,10 +259,13 @@ def test_an_odd_file_gets_a_named_answer_and_the_assessment_goes_on(case, tmp_pa
     assert result["terminal_state"] == "succeeded"
 
 
-@pytest.mark.parametrize("asking, answers", [("_investigate_part", 1), ("with_looked_up", 2)])
-def test_a_fault_of_the_machine_is_not_a_source_that_cannot_be_read(case, tmp_path, monkeypatch, asking, answers):
+@pytest.mark.parametrize("asking, answers, whole", [
+    ("_investigate_part", 1, True), ("with_looked_up", 2, True), ("_with_shared_room", 2, False)])
+def test_a_fault_of_the_machine_is_not_a_source_that_cannot_be_read(case, tmp_path, monkeypatch, asking, answers, whole):
     """No further answer is paid for after it, and the reviewer isn't asked without the source."""
-    resolver, calls, errors = case[0].resolver, [], []
+    boundary, package, limits = case
+    case = boundary, package, replace(limits, whole_source_lookups=whole)
+    resolver, calls, errors = boundary.resolver, [], []
     real = type(resolver).materialize
 
     def materialize(self, *args, **options):

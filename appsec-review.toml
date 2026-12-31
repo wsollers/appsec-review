@@ -3106,6 +3106,9 @@ max_questions = 0
 # Ask a question once also for components that differ in their roles or in how much linked source is shown. Set this to
 # false for a restart that has to reuse as many paid answers as possible: it changes the requests that held a copy.
 wider_repeats = true
+# Give both models what the whole reviewed source defines of the names an answer calls missing. Set this to false for a
+# restart that has to reuse the paid answers of an attempt without it: it changes most follow-up and review requests.
+whole_source_lookups = true
 max_turns = 4
 # Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2

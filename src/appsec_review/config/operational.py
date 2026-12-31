@@ -415,6 +415,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'network_first'), category='coverage', value_type='boolean'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_questions'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'wider_repeats'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'whole_source_lookups'), category='coverage', value_type='boolean'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_components'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_components_per_batch'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_discovery_bytes'), category='coverage', value_type='positive_integer'),
@@ -933,6 +934,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_owasp_control_assessment', 'settings', 'network_first'): False,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_questions'): 0,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'wider_repeats'): False,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'whole_source_lookups'): False,
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,

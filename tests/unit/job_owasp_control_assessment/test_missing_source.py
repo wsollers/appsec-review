@@ -435,7 +435,7 @@ class Read:
         self.subjects = subject_selection.parse_subjects(LIMITED[path], language=self.language)
 
 
-def limited(said, definitions, listed=()):
+def limited(said, definitions, listed=(), **options):
     record = {"evidence_id": "e", "source_subject": {"language": missing_source.C_CPP, "name": "run"},
               "reference": {"source_identity": "app/main.cpp", "locator": {"path": "app/main.cpp", "lines": [2, 4]}}}
     package = {"row_id": "r", "component": {"component_id": "c"}, "evidence_references": [record],
@@ -443,7 +443,7 @@ def limited(said, definitions, listed=()):
     answer = {"obligation_id": "o", "outcome": "cannot_verify", "evidence_requests": [], "limitations": [],
               "rationale": f"The value of {said} is missing."}
     return missing_source.missing_definitions({"results": [{"row_id": "r", "obligations": [answer]}]}, [package],
-                                              definitions, open_source=Read, listed=listed)
+                                              definitions, open_source=Read, listed=listed, **options)
 
 
 def test_a_macro_called_missing_is_given_with_its_conditions_builds_and_other_definitions(tmp_path):
@@ -510,7 +510,7 @@ def test_unnamed_code_that_is_left_out_is_listed_with_its_place(monkeypatch):
     monkeypatch.setattr(missing_source, "MAX_UNSENT", 0)
     monkeypatch.setitem(LIMITED, "app/names.h", "static const int kRows = 4;\n")
     table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {}}
-    entry, = limited("kRows", table)
+    entry, = limited("kRows", table, whole=whole(Read, files=()))
     assert entry["also_not_shown"] == ["unnamed code at app/names.h:1"]
 
 

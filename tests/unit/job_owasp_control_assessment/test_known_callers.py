@@ -6,6 +6,7 @@ import pytest
 from appsec_review.owasp_workbench import batching, known_callers, missing_source, relied_on, side_context, subject_selection
 from appsec_review.owasp_workbench.engine import package_identity
 from appsec_review.owasp_workbench.known_callers import KNOWN_CALLERS, of_calls
+from appsec_review.owasp_workbench.whole_source import WholeSource
 from appsec_review.reachability import Edge, Gap
 from appsec_review.reachability.callers import ProgramCallers
 from appsec_review.storage import canonical_json
@@ -170,11 +171,11 @@ DISPATCHER = {**SERVE, "name": "First::Validate", "lines": [1, 3], "line": 2, "m
               "reason": "there can be others", "toward": ["lambda"]}
 
 
-def _given(rationale, *known, before=(), packages=None):
+def _given(rationale, *known, before=(), **options):
     proposal, own, source = undecided(rationale)
     own[0][KNOWN_CALLERS] = {"e": list(known)}
     return missing_source.missing_definitions(proposal, own, None, open_source=source, listed=[],
-                                              transcript=[{"definitions": list(before)}])
+                                              transcript=[{"definitions": list(before)}], **options)
 
 
 def test_an_answer_that_misses_callers_gets_their_code_and_if_they_are_all():
@@ -193,9 +194,10 @@ def test_an_answer_that_misses_something_else_gets_the_callers_if_they_are_few(n
                                  "lines": [7, 9], "line": 8}, {**SERVE, "line": 6}][:number]
     known, above = of_calls("Own::run", calls, because=(), limits=(), builds=()), {
         **of_calls("Second::Validate", [DISPATCHER], because=(), limits=(), builds=()), "above": True}
-    found = _given("The size is not known.", known, above)
+    whole = WholeSource((), open_source=None)
+    found = _given("The size is not known.", known, above, whole=whole)
     assert [entry["call_line"] for entry in found if entry["kind"] == side_context.CALL] == [call["line"] for call in calls][:given]
-    assert _given("The size is not known.", known, above, before=found) == []
+    assert _given("The size is not known.", known, above, before=found, whole=whole) == []
 
 
 def test_known_callers_leave_the_lookups_for_other_missing_source():

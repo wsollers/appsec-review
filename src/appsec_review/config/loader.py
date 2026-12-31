@@ -1707,6 +1707,7 @@ _HOST_JOB_LIMIT_KEYS = {
     "job_owasp_control_assessment": frozenset({
         "max_batches", "only_batches", "only_controls", "skip_controls", "macro_facts", "macro_facts_sha256", "compiled_branches",
         "compiled_branches_sha256", "handler_questions", "network_first", "max_questions", "wider_repeats",
+        "whole_source_lookups",
         "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
@@ -2025,7 +2026,7 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             batch_names(lv)
                         elif lk in {"only_controls", "skip_controls"}:
                             control_names(lk, lv)
-                        elif lk in {"handler_questions", "network_first", "wider_repeats"}:
+                        elif lk in {"handler_questions", "network_first", "wider_repeats", "whole_source_lookups"}:
                             if type(lv) is not bool:
                                 raise ValueError(f"jobs.{job_id}.settings.{lk} must be Boolean")
                         elif lk == "max_questions":

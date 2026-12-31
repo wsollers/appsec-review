@@ -614,3 +614,20 @@ def test_an_existing_run_can_adopt_everything_that_the_production_profile_has_ch
     del after["configuration_release_sources"]["build_toolchain"]["host_pins_sha256"]
     refused = [path.removeprefix("configuration_profile.document.") for path in _refused(before, after)]
     assert sorted(set(refused)) == sorted(NOT_ADOPTABLE)
+
+
+def test_a_run_frozen_before_the_search_of_the_whole_source_keeps_its_requests_until_it_takes_the_setting():
+    from appsec_review.config.owasp import parse_resolved_settings
+
+    after = json.loads(load_config("appsec-review.toml").resolved_json)
+    before, off = deepcopy(after), deepcopy(after)
+    settings = [value["jobs"]["job_owasp_control_assessment"]["settings"] for value in (after, before, off)]
+    del settings[1]["whole_source_lookups"]
+    settings[2]["whole_source_lookups"] = False
+    assert [parse_resolved_settings(value).whole_source_lookups for value in settings] == [True, False, False]
+    assert operational_changes(before, off) == []
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(before, after)] == [
+        ("whole_source_lookups", "coverage")]
+    settings[2]["whole_source_lookups"] = "yes"
+    with pytest.raises(ValueError):
+        parse_resolved_settings(settings[2])
