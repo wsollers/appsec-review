@@ -1421,8 +1421,8 @@ def test_review_recover_refuses_runs_it_cannot_recover(box: Sandbox) -> None:
 # -- review restart: one command over stop, reload, reconcile and targeted re-execution -------------
 RESTART_JOB = "job_security_tagging"
 KEPT_JOB = "job_source_history_analysis"
-OUTSIDE_PLAN = ("job_cbmc_analysis", "job_cpg_analysis", "job_library_reachability", "job_results_repository_push",
-                "job_svf_alias_analysis")
+OUTSIDE_PLAN = ("job_cbmc_analysis", "job_cpg_analysis", "job_library_reachability", "job_linked_binary_index",
+                "job_results_repository_push", "job_svf_alias_analysis")
 ADDED_JOB = "job_program_reachability"
 
 

@@ -1,0 +1,240 @@
+"""The job on a run with a Windows build. Only Docker is replaced; its containers run the real runner."""
+import errno
+import json
+
+import pytest
+
+from appsec_review.jobs.job_linked_binary_index import build_job, container, index_runner, job as module
+from appsec_review.jobs.job_linked_binary_index.job import external_input_identity
+from appsec_review.reachability.recorded_index import RecordedIndex
+
+from .support import IMAGE, ROOT, Build, sha256
+
+ONE, TWO, THREE = (bytes([number]) * 16 for number in (1, 2, 3))
+
+
+@pytest.fixture
+def build(tmp_path, monkeypatch):
+    return Build(tmp_path, monkeypatch)
+
+
+def reasons(summary):
+    return {row["path"]: row["reason"] for row in summary["left_out"]}
+
+
+def outcomes(summary):
+    return {row["path"]: row["outcome"] for row in summary["binaries"]}
+
+
+def test_each_binary_of_the_build_gets_a_recording(build):
+    build.linked("bin/engine", ONE)
+    build.linked("bin/client", TWO, more=4096)
+    summary = build.go()
+    assert build.docker.read == ["client.dll", "engine.dll"]    # the largest first
+    assert (summary["status"], summary["gaps"], summary["left_out"]) == ("SUCCEEDED", [], [])
+    assert build.outcome["status"]["terminal_status"] == "SUCCEEDED"
+    for row, path in zip(summary["binaries"], build.recordings(), strict=True):
+        recorded = RecordedIndex(path)
+        assert (row["recording"], row["recording_sha256"]) == (path.name, sha256(path.read_bytes()))
+        assert (row["sha256"], row["symbols_sha256"]) == (recorded.binary_sha256, recorded.symbols_sha256)
+        assert (row["database"], row["outcome"], row["exit_code"]) == ("client-database", index_runner.INDEXED, 0)
+        assert row["tool_version"] == "1.0" and row["tool_sha256"] == build.docker.tool.sha256 and row["index_bytes"] > 0
+
+
+def test_the_container_has_no_network_and_the_index_stays_in_a_volume_of_its_own(build):
+    build.linked("engine", ONE)
+    build.go()
+    (create,) = [words for words in build.docker.commands if words[0] == "create"]
+    assert {"--network=offline", "--isolation=process", "--memory=8192m", "--cpu-count=6", "--pull=never", "--restart=no"} <= set(create)
+    assert create[create.index("--mount") + 1] == r"type=volume,target=C:\work"
+    assert create[create.index("--entrypoint") + 2:] == (IMAGE, r"C:\scratch\linked\index_runner.py", r"C:\scratch", r"C:\work")
+    assert not [word for word in create if "bind" in word] and build.docker.removed == [True]
+    assert not list(build.root.rglob("index.sqlite"))
+
+
+def test_an_index_with_gaps_is_used_and_named(build):
+    build.linked("engine", ONE)
+    build.docker.tool.change(exit=3)
+    summary = build.go()
+    assert (outcomes(summary), summary["binaries"][0]["exit_code"]) == ({"engine.dll": "indexed"}, 3)
+    assert len(build.recordings()) == 1
+
+
+@pytest.mark.parametrize("fault, outcome, reason", [
+    ({"exit": 1, "says": "cannot read the symbols"}, "export_failed", "exit code 1: cannot read the symbols"),
+    ({"version": {"schema_version": 4, "version": "2", "commit": "c"}}, "wrong_tool", "schema"),
+])
+def test_a_failed_export_is_a_gap_and_the_other_binaries_are_read(build, fault, outcome, reason):
+    build.linked("engine", ONE)
+    build.linked("client", TWO, more=4096)
+    good = dict(build.docker.tool.plan)
+    build.docker.before = lambda name: build.docker.tool.change(**({**good, **fault} if name == "client.dll" else good))
+    summary = build.go()
+    assert outcomes(summary) == {"client.dll": outcome, "engine.dll": "indexed"}
+    assert summary["status"] == build.outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    (gap,) = summary["gaps"]
+    assert f"client.dll was not read ({outcome})" in gap and reason in gap and gap in " ".join(build.gaps())
+    assert [path.name.startswith("0002-") for path in build.recordings()] == [True]
+
+
+def test_another_tool_than_the_configured_one_is_not_started(tmp_path, monkeypatch):
+    build = Build(tmp_path, monkeypatch, tool_sha256="0" * 64)
+    build.linked("engine", ONE)
+    assert outcomes(build.go()) == {"engine.dll": "wrong_tool"} and build.docker.tool.asked is None
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda docker: setattr(docker, "hangs", True), "TimeoutError: the container did not end within"),
+    (lambda docker: setattr(docker, "image", "sha256:" + "b" * 64), "not the configured one"),
+    (lambda docker: setattr(docker, "before", lambda _name: (_ for _ in ()).throw(RuntimeError("Windows Docker start failed"))),
+     "RuntimeError: Windows Docker start failed"),
+], ids=("time limit", "other image", "docker fails"))
+def test_a_container_that_fails_is_a_gap_and_is_removed(build, change, reason):
+    build.linked("engine", ONE)
+    change(build.docker)
+    summary = build.go()
+    assert outcomes(summary) == {"engine.dll": "container_failed"} and reason in summary["gaps"][0]
+    assert build.outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS" and not build.recordings()
+    assert build.docker.removed in ([False], [])
+
+
+def test_a_fault_of_the_machine_is_left_to_the_runner_which_runs_the_step_again(build):
+    build.linked("engine", ONE)
+
+    def full(_name):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    build.docker.before = full
+    with pytest.raises(RuntimeError, match="No space left"):
+        build.go()
+    assert build.docker.removed == [False]
+
+
+def test_an_error_of_the_job_or_a_fault_that_stays_is_a_gap_and_does_not_stop_the_review(build, monkeypatch):
+    def broken(_settings):
+        raise KeyError("something unexpected")
+    build.linked("engine", ONE)
+    monkeypatch.setattr(module, "linked_binary_settings", broken)
+    summary = build.go()
+    assert build.outcome["status"]["terminal_status"] == summary["status"] == "COMPLETED_WITH_GAPS"
+    assert summary["binaries"] == [] and "something unexpected" in summary["gaps"][0]
+    # The runner calls this after the last try.
+    kept = build_job().units[0].handler.salvage_degraded(None, reason="No space left on device")
+    assert kept["binaries"] == [] and "No space left" in kept["gaps"][0]
+
+
+def test_only_binaries_with_a_pdb_of_the_same_link_that_names_reviewed_source_are_read(build):
+    build.linked("engine", ONE)
+    build.linked("vendor", TWO, r"D:\vendor\src\lib.cpp", r"C:\work\src\..\sdk\lib.h")
+    build.image("prebuilt.dll", THREE)
+    build.add("damaged.pdb", b"not a PDB", "pdb")
+    summary = build.go()
+    assert build.docker.read == ["engine.dll"]
+    found = reasons(summary)
+    assert "names no source file of the reviewed build" in found["vendor.dll"]
+    assert "no PDB of the same link" in found["prebuilt.dll"] and "can't be read" in found["damaged.pdb"]
+    assert len(summary["gaps"]) == 3 and all(any(name in gap for gap in summary["gaps"]) for name in found)
+
+
+def test_of_two_pdbs_of_one_link_the_named_one_is_used(build):
+    build.image("engine.dll", ONE, pdb="priv1.pdb")
+    build.symbols("priv1.pdb", ONE)
+    build.symbols("public.pdb", ONE, r"C:\work\src\other.cpp")
+    build.symbols("copy/priv1.pdb", ONE)    # the same content
+    summary = build.go()
+    assert summary["binaries"][0]["symbols_path"].endswith("priv1.pdb") and summary["left_out"] == []
+
+
+def test_a_binary_with_two_pdbs_in_doubt_is_left_out(build):
+    build.image("engine.dll", ONE, pdb="other.pdb")
+    build.symbols("a.pdb", ONE)
+    build.symbols("b.pdb", ONE, r"C:\work\src\other.cpp")
+    summary = build.go()
+    assert build.docker.read == [] and "several different PDBs" in reasons(summary)["engine.dll"]
+    assert summary["status"] == "COMPLETED_WITH_GAPS"
+
+
+def test_of_two_copies_of_one_link_the_one_named_like_its_pdb_is_read(build):
+    build.image("app_premanifest.exe", ONE)
+    build.image("app.exe", ONE, more=512)
+    build.symbols("app.pdb", ONE)
+    summary = build.go()
+    assert build.docker.read == ["app.exe"] and "another copy" in reasons(summary)["app_premanifest.exe"]
+    assert summary["gaps"] == []
+
+
+@pytest.mark.parametrize("settings, read, left", [
+    ({"max_binaries": 1}, ["client.dll"], "more than max_binaries"),
+    ({"binaries": ["ENG*.dll"]}, ["engine.dll"], "doesn't name it"),
+])
+def test_what_a_setting_leaves_out_is_named(tmp_path, monkeypatch, settings, read, left):
+    build = Build(tmp_path, monkeypatch, **settings)
+    build.linked("engine", ONE)
+    build.linked("client", TWO, more=4096)
+    summary = build.go()
+    (other,) = {"engine.dll", "client.dll"} - set(read)
+    assert build.docker.read == read and left in reasons(summary)[other]
+    assert any(other in gap for gap in build.gaps())
+
+
+def test_binaries_whose_turn_comes_too_late_are_named(build, monkeypatch):
+    build.linked("engine", ONE)
+    build.linked("client", TWO, more=4096)
+    clock = iter([0.0, 0.0, 0.0, 10.0, 10.0**6])
+    monkeypatch.setattr(module, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(clock))}))
+    summary = build.go()
+    assert build.docker.read == ["client.dll"] and "total_timeout_seconds" in reasons(summary)["engine.dll"]
+
+
+def build_failed(build):
+    build.receipt.update(build_outcome="failed", terminal_status="FAILED")
+
+
+def no_database(build):
+    del build.receipt["captured_codeql_database"]
+
+
+def msbuild(build):
+    build.receipts[:] = [{"build_unit_id": "tools", "windows_msvc": {"any": 1}}]
+
+
+@pytest.mark.parametrize("change, reason", [
+    (build_failed, "did not succeed"), (no_database, "recorded no CodeQL database"),
+    (msbuild, "only those of a Windows build script"),
+])
+def test_a_windows_build_that_cannot_be_used_is_a_gap(build, change, reason):
+    build.linked("engine", ONE)
+    change(build)
+    summary = build.go()
+    assert build.docker.commands == [] and summary["status"] == "COMPLETED_WITH_GAPS" and reason in summary["gaps"][0]
+
+
+def linux(build):
+    build.receipts[:] = [{"build_unit_id": "server", "build_system": "cmake", "build_outcome": "built"}]
+
+
+def off(build):
+    settings = build.runner.config.jobs["job_linked_binary_index"].settings
+    object.__setattr__(build.runner.config.jobs["job_linked_binary_index"], "settings", {**settings, "enabled": False})
+
+
+@pytest.mark.parametrize("change", [linux, off])
+def test_without_a_windows_build_or_when_off_there_is_nothing_to_do(build, change):
+    build.linked("engine", ONE)
+    change(build)
+    summary = build.go()
+    assert build.docker.commands == [] and (summary["status"], summary["gaps"]) == ("NOT_APPLICABLE", [])
+    assert build.outcome["status"]["terminal_status"] == "NOT_APPLICABLE" and not build.gaps()
+
+
+def test_a_changed_program_makes_the_job_run_again(tmp_path, monkeypatch):
+    before = external_input_identity(None, tmp_path, ROOT)
+    changed = tmp_path / "peelf_index.py"
+    changed.write_text("# another reader\n")
+    monkeypatch.setattr(container, "PROGRAMS", tuple(changed if path.name == changed.name else path for path in container.PROGRAMS))
+    assert changed in container.PROGRAMS and external_input_identity(None, tmp_path, ROOT) != before
+    assert build_job().external_input_identity is external_input_identity
+
+
+def test_the_summary_is_plain_json_without_paths_of_the_host(build):
+    build.linked("engine", ONE)
+    assert str(build.root) not in json.dumps(build.go())

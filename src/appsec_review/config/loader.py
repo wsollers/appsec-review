@@ -22,6 +22,7 @@ from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
 from .inference_settings import INFERENCE_KEYS, InferenceSettings, parse_inference_settings
+from .linked_binary_index import SETTING_NAMES as LINKED_BINARY_SETTINGS, problem as linked_binary_problem
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
 from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
@@ -1738,6 +1739,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_results_repository_push",
         "job_independent_review_club",
         "job_program_reachability",
+        "job_linked_binary_index",
         *_LATE_JOB_LIMIT_KEYS,
     }
 )
@@ -2041,6 +2043,14 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     for lk, lv in jset.items():
                         ABOUT_DATABASES[lk](lv)
                         keys.add(f"jobs.{job_id}.settings.{lk}")
+                elif job_id == "job_linked_binary_index":
+                    if not isinstance(jset, Mapping) or not jset or set(jset) - LINKED_BINARY_SETTINGS:
+                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only "
+                                         + ", ".join(sorted(LINKED_BINARY_SETTINGS)))
+                    for lk, lv in jset.items():
+                        if wrong := linked_binary_problem(lk, lv):
+                            raise ValueError(wrong)
+                        keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -2195,6 +2205,8 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     jsettings.update(late)
                 elif job_id == "job_program_reachability":
                     jsettings.update({name: list(value) for name, value in job_in["settings"].items()})
+                elif job_id == "job_linked_binary_index":
+                    jsettings.update(copy.deepcopy(dict(job_in["settings"])))
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))

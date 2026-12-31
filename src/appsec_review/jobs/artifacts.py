@@ -2671,6 +2671,40 @@ PROGRAM_REACHABILITY_SUMMARY = Artifact(
     description='The program store of each C++ CodeQL database: its hash, what it was made from, how each query ran, and what is missing.',
 )
 
+# 33b. job_linked_binary_index
+LINKED_BINARY_INDEX_SUMMARY = Artifact(
+    job='job_linked_binary_index',
+    name='linked_binary_index_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/linked-binary-index/1',
+    step='acceptance',
+    family='codeql',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The linked binaries of a Windows build: which were read with which PDB, how that ended, and which were left out.',
+)
+LINKED_BINARY_RECORDINGS = Artifact(
+    job='job_linked_binary_index',
+    name='linked_binary_recordings',
+    pattern='*.jsonl.gz',
+    kind='file',
+    optional=True,
+    schema='appsec-review/recorded-binary-index/1',
+    step='index',
+    family='codeql',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What the index of one linked binary says about its functions and calls through pointers.',
+)
+
 # 34a. job_library_reachability
 LIBRARY_REACHABILITY_SUMMARY = Artifact(
     job='job_library_reachability',
@@ -4042,6 +4076,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     ),
     "job_threat_model_report": (THREAT_MODEL_REPORTS,),
     "job_program_reachability": (PROGRAM_REACHABILITY_SUMMARY,),
+    "job_linked_binary_index": (LINKED_BINARY_INDEX_SUMMARY, LINKED_BINARY_RECORDINGS),
     "job_library_reachability": (
         LIBRARY_REACHABILITY_SUMMARY,
         LIBRARY_VULNERABILITIES,

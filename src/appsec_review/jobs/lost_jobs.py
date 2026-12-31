@@ -29,6 +29,7 @@ NOT_CHECKED: Mapping[str, str] = {
     "job_lean_finding_verification": "no finding was checked with a formal proof",
     "job_lean_formalization": "the baseline formal proofs were not checked",
     "job_library_reachability": "whether the code reaches known vulnerabilities of its libraries was not determined",
+    "job_linked_binary_index": "the linked binaries were not read, so they do not say where calls through pointers go",
     "job_poc_generation": "no proof-of-concept code was written",
     "job_post_build_security_assessment": "the security settings of the built binaries were not assessed",
     "job_profile_data": "execution profiles did not guide what was reviewed first",

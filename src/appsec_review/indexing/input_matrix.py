@@ -23,6 +23,7 @@ from typing import Any, Iterable, Mapping
 ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
     "job_threat_model_report",
     "job_lean_formalization",
+    "job_linked_binary_index",
     "job_program_reachability",
 })
 
@@ -149,6 +150,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("protected_runtime_material", ("runtime",), "protected", (), ("query_datasets", "coverage")),
     ("independent_review_club_propositions", ("job_independent_review_club",), "artifact_only", (), ("coverage",)),
     ("independent_review_club_audit", ("job_independent_review_club",), "protected", (), ("coverage",)),
+    # What the build's linked binaries say about calls; only the program stores are made with it.
+    ("linked_binary_indexes", ("job_linked_binary_index",), "artifact_only", (), ("coverage",)),
     # The whole-program stores lie in the metadata folder; the gate opens them there, no query server does.
     ("program_reachability_stores", ("job_program_reachability",), "artifact_only", (), ("coverage",)),
     ("review_decisions", ("job_inference_security_review",), "extend", ("review_package",), ("coverage",)),

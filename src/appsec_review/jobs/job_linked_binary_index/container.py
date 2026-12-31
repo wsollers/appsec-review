@@ -1,0 +1,118 @@
+"""One Windows container for one linked binary. It is removed afterwards, with the index in it."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from appsec_review.codeql import windows_runtime
+from appsec_review.config.linked_binary_index import LinkedBinarySettings
+from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
+from appsec_review.jobs.job_codeql_analysis import batch_export
+from appsec_review.jobs.job_program_reachability import pack_runner
+from appsec_review.reachability import peelf_index, recorded_index
+from appsec_review.runtime import resources
+from appsec_review.runtime import execution_safety as safety
+from appsec_review.storage import file_sha256
+
+from . import index_runner
+from .selection import Binary
+
+# Where containers/tools/peelf-index puts the tool.
+TOOL = r"C:\peelf-index\peelf-index.exe"
+_WORK = r"C:\work"
+# The files that run in the container. Another version of one of them can read the same index differently.
+PROGRAMS = tuple(Path(str(module.__file__)) for module in (index_runner, peelf_index, recorded_index, pack_runner, batch_export))
+# Reading the index and starting the container come on top of the time for the export.
+_READING_SECONDS = 7200
+_TRANSFER_SECONDS = 3600
+_GIB = 1024 ** 3
+_MOST_LOG = 200_000
+_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def host_memory_mb(settings: LinkedBinarySettings) -> int:
+    """The memory of the Windows container host, or 0 if Docker doesn't tell it."""
+    client = _WindowsDockerClient(settings, time.monotonic() + 120)
+    total = client.checked("info", "--format", "{{.MemTotal}}").strip()
+    return int(total) // 1024 ** 2 if total.isdigit() else 0
+
+
+def _request(binary: Binary, settings: LinkedBinarySettings, memory_mb: int) -> dict[str, Any]:
+    return {
+        "tool": TOOL, "tool_sha256": settings.tool_sha256, "seconds": settings.timeout_seconds, "threads": settings.threads,
+        "binary": binary.image.file_name, "binary_sha256": binary.image.sha256,
+        "symbols": binary.symbols.file_name, "symbols_sha256": binary.symbols.sha256,
+        "disk_mb": settings.free_disk_mb, "ram_mb": settings.memory_mb, "enough_ram_mb": settings.memory_mb,
+        "memory_wait_seconds": settings.memory_wait_seconds, "memory_overhead_mb": 0, "host_memory_mb": memory_mb,
+        "windows_host": settings.isolation != "hyperv"}
+
+
+def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, unit_id: str, memory_mb: int,
+        progress: Path, started: Callable[[str], None] = lambda name: None) -> tuple[dict[str, Any], Path | None]:
+    """How the export of one binary ended, and its recording if there is one. ``folder`` must be new.
+
+    RuntimeError if Docker fails, TimeoutError if the container takes too long, ValueError if its answer can't be used.
+    """
+    folder.mkdir(parents=True)
+    request = folder / index_runner.REQUEST
+    request.write_text(json.dumps(_request(binary, settings, memory_mb), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    client = _WindowsDockerClient(settings, time.monotonic() + _TRANSFER_SECONDS)
+    if (found := client.verify_daemon_and_image()) != settings.docker_image_id:
+        raise ValueError(f"the image {settings.docker_image} has the ID {found}, not the configured one")
+    name = f"appsec-linked-binary-{uuid.uuid4().hex}"
+    track_key = f"{settings.docker_context or settings.docker_host or 'windows'}:{name}"
+    resources.track_container(track_key)
+    container_id, finished = "", False
+    # The inputs and what the container's own files need. The index goes to a volume, which isn't limited by this.
+    disk_gb = max(20, (binary.image.size + binary.symbols.size) // _GIB + 11)
+    try:
+        container_id = client.checked(
+            "create", "--pull=never", "--platform", "windows/amd64", "--name", name,
+            "--label", f"appsec-review.unit={unit_id}", f"--isolation={settings.isolation}", f"--network={settings.docker_network}",
+            "--storage-opt", f"size={disk_gb}G", "--restart=no", f"--cpu-count={settings.threads}", f"--memory={settings.memory_mb}m",
+            "--mount", f"type=volume,target={_WORK}", "--entrypoint", windows_runtime.GUEST_PYTHON, settings.docker_image_id,
+            rf"{windows_runtime.GUEST_SCRATCH}\{index_runner.STAGED}\{Path(index_runner.__file__).name}",
+            windows_runtime.GUEST_SCRATCH, _WORK).decode("ascii").strip()
+        if not _ID.fullmatch(container_id):
+            raise ValueError("Windows Docker did not return a container ID")
+        inputs = [request, *PROGRAMS, binary.image.path, binary.symbols.path]
+        windows_runtime._send(client, container_id, [(path, f"{index_runner.STAGED}/{path.name}") for path in inputs])
+        client.checked("start", container_id)
+        started(name)
+        limit = settings.memory_wait_seconds + settings.timeout_seconds + _READING_SECONDS
+        code = windows_runtime._wait(client, container_id, time.monotonic() + limit, progress)
+        client.deadline = time.monotonic() + _TRANSFER_SECONDS
+        for stream, content in zip(("stdout", "stderr"), windows_runtime._logs(client, container_id), strict=True):
+            (folder / f"{stream}.log").write_bytes(content[-_MOST_LOG:])
+        if code is None:
+            raise TimeoutError(f"the container did not end within {limit} seconds")
+        if code != 0:
+            raise ValueError(f"the program in the container ended with exit code {code}")
+        output = folder / index_runner.OUTPUT
+        client.stream_out(container_id, windows_runtime._guest(index_runner.OUTPUT), output, strip_root=index_runner.OUTPUT)
+        finished = True
+    finally:
+        windows_runtime._remove(client, container_id or name, track_key, finished=finished)
+    safety.check_running()
+    return _answer(output)
+
+
+def _answer(output: Path) -> tuple[dict[str, Any], Path | None]:
+    result = json.loads((output / index_runner.RESULT).read_bytes())
+    if not isinstance(result, dict) or result.get("outcome") not in index_runner.OUTCOMES:
+        raise ValueError("the container's result.json has no known outcome")
+    if result["outcome"] != index_runner.INDEXED:
+        return result, None
+    recording = output / index_runner.RECORDING
+    if not recording.is_file() or file_sha256(recording) != result.get("recording_sha256"):
+        raise ValueError("the recording isn't the one that the container wrote")
+    return result, recording
+
+
+__all__ = ["PROGRAMS", "TOOL", "host_memory_mb", "run"]
