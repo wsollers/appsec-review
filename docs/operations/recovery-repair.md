@@ -147,7 +147,6 @@ Every job that isn't in this table fails on a second fault.
 | `job_lean_correspondence` | An extra check of the Lean models. Findings stay reported without it. |
 | `job_lean_coverage_indexing` | It only lists what Lean covers in a finished run. Reviews can't read the list. |
 | `job_lean_determination` | An extra check. A finding without a Lean decision stays reported. |
-| `job_input_route_index` | The reviewers can't look up where outside input enters, and are told so. The check of issues reads the stores themselves. |
 | `job_lean_fact_proof` | An extra check. A finding without a Lean proof stays reported. |
 | `job_lean_finding_verification` | An extra check. Findings stay reported without it. |
 | `job_lean_formalization` | An extra check. No finding depends on the baseline proofs. |

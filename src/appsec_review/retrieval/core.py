@@ -3931,14 +3931,6 @@ class RetrievalCore:
         return query_debug_symbols(self, mode=mode, artifact_identity=artifact_identity, subject=subject,
                                    address=address, limit=limit, cursor=cursor)
 
-    def query_input_routes(self, *, mode: str, function_name: str | None = None, path: str | None = None,
-                           line: int | None = None, folder: str | None = None, input_kind: str | None = None,
-                           include_passed_on: bool = False, limit: int = 20, cursor: str | None = None) -> dict[str, Any]:
-        """Where outside input enters and what it is known to reach; see ``retrieval/input_routes.py``."""
-        from appsec_review.retrieval.input_routes import query_input_routes
-        return query_input_routes(self, mode=mode, function_name=function_name, path=path, line=line, folder=folder,
-                                  input_kind=input_kind, include_passed_on=include_passed_on, limit=limit, cursor=cursor)
-
     def query_syntax(self, *, mode: str, subject: str, name: str | None = None,
                      limit: int = 20, cursor: str | None = None) -> dict[str, Any]:
         from .syntax import query_syntax

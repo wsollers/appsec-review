@@ -11,6 +11,8 @@ from appsec_review.reachability import Edge, Function, Root, Unresolved
 from appsec_review.reachability.input_routes import build as build_index
 from appsec_review.retrieval import RetrievalCore, input_routes as module
 from appsec_review.retrieval._query_work import CursorError, RequestError
+from appsec_review.retrieval.by_name import lookup
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.storage import file_sha256
 from tests.reachability.test_reachability_core import MAIN, build
@@ -73,6 +75,10 @@ def make(tmp_path):
     return core
 
 
+def ask(core, **request):
+    return lookup(core, module.TOOL)(**request)
+
+
 def names(answer):
     return [row["name"] for row in answer["results"]]
 
@@ -83,21 +89,21 @@ def told(answer):
 
 def test_entry_places_are_listed_and_those_left_out_are_counted(make):
     core = make()
-    answer = core.query_input_routes(mode="entries")
+    answer = ask(core, mode="entries")
     assert [(row["name"], row["input"]["kind"], row["location"]["start_line"], row["builds"]) for row in answer["results"]] == [
         ("receive", "network", 12, ["server"]), ("main", "command_line", 51, ["server"])]
     assert "1 function(s) that get data passed on" in told(answer)
-    assert names(core.query_input_routes(mode="entries", include_passed_on=True)) == ["receive", "main", "parse"]
-    assert names(core.query_input_routes(mode="entries", input_kind="command_line")) == ["main"]
-    assert names(core.query_input_routes(mode="entries", folder="src/net")) == ["receive"]
-    assert names(core.query_input_routes(mode="entries", path="src/auth.c")) == ["main"]
-    nothing = core.query_input_routes(mode="entries", folder="src/ne")
+    assert names(ask(core, mode="entries", include_passed_on=True)) == ["receive", "main", "parse"]
+    assert names(ask(core, mode="entries", input_kind="command_line")) == ["main"]
+    assert names(ask(core, mode="entries", folder="src/net")) == ["receive"]
+    assert names(ask(core, mode="entries", path="src/auth.c")) == ["main"]
+    nothing = ask(core, mode="entries", folder="src/ne")
     assert nothing["results"] == [] and "Others can exist" in told(nothing)
 
 
 def test_a_route_begins_where_the_input_comes_in_and_says_how_sure_each_step_is(make):
     core = make()
-    row, *others = core.query_input_routes(mode="routes", path="src/auth.c", line=3)["results"]
+    row, *others = ask(core, mode="routes", path="src/auth.c", line=3)["results"]
     assert row["name"] == "authenticate" and row["certainty"] == "exact" and row["distance"] == 2
     assert row["input"] == {"kind": "network", "arrives": "read", "detail": "recv, argument 1", "path": "src/net/socket.c", "line": 12}
     assert row["steps"] == [
@@ -112,42 +118,42 @@ def test_a_route_begins_where_the_input_comes_in_and_says_how_sure_each_step_is(
 
 def test_a_function_without_a_known_route_is_never_a_row(make):
     core = make()
-    answer = core.query_input_routes(mode="routes", function_name="alone")
+    answer = ask(core, mode="routes", function_name="alone")
     assert answer["results"] == []
     assert "no route of outside input is known for alone. That does not show that outside input can't get there. src/auth.c:40" in told(answer)
-    unknown = core.query_input_routes(mode="routes", function_name="nobody")
+    unknown = ask(core, mode="routes", function_name="nobody")
     assert unknown["results"] == [] and "no function named nobody" in told(unknown)
-    elsewhere = core.query_input_routes(mode="routes", path="web/index.js", line=3)
+    elsewhere = ask(core, mode="routes", path="web/index.js", line=3)
     assert elsewhere["results"] == [] and "other languages are not covered" in told(elsewhere)
 
 
 def test_a_file_gives_the_best_route_of_each_function_the_nearest_first(make):
-    answer = make().query_input_routes(mode="routes", path="src/auth.c")
+    answer = ask(make(), mode="routes", path="src/auth.c")
     assert names(answer) == ["main", "authenticate", "check"]
     assert "no route of outside input is known for alone" in told(answer)
 
 
 def test_steps_in_hidden_files_are_counted_but_not_shown(make):
     core = make()
-    answer = core.query_input_routes(mode="routes", function_name="check")
+    answer = ask(core, mode="routes", function_name="check")
     assert [(row["certainty"], [step["function"] for step in row["steps"]]) for row in answer["results"]] == [
         ("possible", ["receive", "check"]), ("possible", ["receive", "parse", "authenticate", "check"])]
     assert "1 step(s) are left out" in answer["results"][0]["note"] and "called_at" not in answer["results"][0]["steps"][1]
-    reached = core.query_input_routes(mode="reaches", function_name="receive")
+    reached = ask(core, mode="reaches", function_name="receive")
     assert "AGENTS" not in json.dumps([answer["results"], reached["results"], reached["coverage_gaps"]])
     assert "1 place(s) are left out" in told(reached)
 
 
 def test_what_an_entry_place_reaches(make):
     core = make(unresolved=[Unresolved("parse", "?", "src/net/socket.c", 35, "pointer")])
-    answer = core.query_input_routes(mode="reaches", path="src/net/socket.c", line=12)
+    answer = ask(core, mode="reaches", path="src/net/socket.c", line=12)
     assert [(row["distance"], row["name"], row["certainty"], row["through"].get("function")) for row in answer["results"]] == [
         (1, "parse", "exact", "receive"), (2, "authenticate", "exact", "parse"), (2, "check", "possible", None)]
     assert "1 call(s) on the way have no known target" in told(answer)
-    assert names(core.query_input_routes(mode="reaches", path="src/net/socket.c", folder="src/net")) == ["parse"]
-    other = core.query_input_routes(mode="reaches", function_name="authenticate")
+    assert names(ask(core, mode="reaches", path="src/net/socket.c", folder="src/net")) == ["parse"]
+    other = ask(core, mode="reaches", function_name="authenticate")
     assert names(other) == ["check"] and "not a known entry place" in told(other)
-    nowhere = core.query_input_routes(mode="reaches", function_name="check")
+    nowhere = ask(core, mode="reaches", function_name="check")
     assert nowhere["results"] == [] and "no function is known to be reached" in told(nowhere)
 
 
@@ -156,47 +162,57 @@ def test_what_an_entry_place_reaches(make):
                          ids=["routes", "reaches", "entries", "file"])
 def test_pages_together_are_the_whole_list(make, request_):
     core = make(builds=("client", "server"))
-    whole = core.query_input_routes(**request_)
+    whole = ask(core, **request_)
     assert whole["pagination"]["next_cursor"] is None and all(row["builds"] == ["client", "server"] for row in whole["results"])
     rows, cursor = [], None
     while True:
-        page = core.query_input_routes(**request_, limit=1, cursor=cursor)
+        page = ask(core, **request_, limit=1, cursor=cursor)
         rows += page["results"]
         if (cursor := page["pagination"]["next_cursor"]) is None:
             break
     assert rows == whole["results"] and len(rows) > 1
     with pytest.raises(CursorError):
-        core.query_input_routes(mode="entries", input_kind="file", limit=1,
-                                cursor=core.query_input_routes(**request_, limit=1)["pagination"]["next_cursor"])
+        ask(core, mode="entries", input_kind="file", limit=1,
+                                cursor=ask(core, **request_, limit=1)["pagination"]["next_cursor"])
 
 
 def test_without_the_index_the_answer_names_the_gap(make):
     core = RetrievalCore(make.runs, RUN_ID)
     for request in ({"mode": "entries"}, {"mode": "routes", "function_name": "check"}):
-        answer = core.query_input_routes(**request)
+        answer = ask(core, **request)
         assert answer["results"] == [] and "nothing follows from that about any code: job_input_route_index has not finished" in told(answer)
     publish(make.run_root, [], gaps=["reachability: no program store for the C++ database"])
-    assert "no program store for the C++ database" in told(core.query_input_routes(mode="entries"))
+    assert "no program store for the C++ database" in told(ask(core, mode="entries"))
 
 
 def test_a_store_that_changed_is_not_read(make):
     core = make()
-    assert names(core.query_input_routes(mode="entries"))
+    assert names(ask(core, mode="entries"))
     with (make.run_root / "server.sqlite").open("ab") as stream:
         stream.write(b"x")
-    answer = core.query_input_routes(mode="entries")
+    answer = ask(core, mode="entries")
     assert answer["results"] == [] and "is not the file that was recorded" in told(answer)
 
 
 def test_a_build_that_was_read_incompletely_is_named(make):
-    assert "build server was not read completely" in told(make(complete=False).query_input_routes(mode="entries"))
+    assert "build server was not read completely" in told(ask(make(complete=False), mode="entries"))
+
+
+def test_a_lookup_worker_gives_the_same_answer_or_a_named_gap(make):
+    here = ask(make(), mode="routes", function_name="check")
+    with open_worker_core(make.run_root) as core:
+        there = ask(core, mode="routes", function_name="check")
+        assert there["results"] == here["results"] != [] and there["coverage_gaps"] == here["coverage_gaps"]
+    with open_worker_core(make.run_root, stopping=lambda: True, workers_allowed=lambda _live, _waiting: 0) as core:
+        unanswered = ask(core, mode="entries")
+    assert (unanswered["status"], unanswered["results"]) == ("timeout", []) and "lookup unanswered" in told(unanswered)
 
 
 def test_a_lookup_that_runs_out_of_time_says_so(make, monkeypatch):
     core = make()
     monkeypatch.setattr(module, "LIMIT_S", 0.0)
     monkeypatch.setattr(module, "_entries", lambda _builds, _request, _wanted, check: (setattr(core, "clock", lambda: 1e9), check()))
-    answer = core.query_input_routes(mode="entries")
+    answer = ask(core, mode="entries")
     assert (answer["status"], answer["results"]) == ("timeout", []) and "time budget" in told(answer)
 
 
@@ -206,7 +222,7 @@ def test_a_lookup_that_runs_out_of_time_says_so(make, monkeypatch):
     ({"mode": "all"}, "mode must be one of"), ({"mode": "entries", "limit": 101}, "limit")])
 def test_a_request_that_makes_no_sense_is_refused(make, request_, reason):
     with pytest.raises(RequestError, match=reason):
-        RetrievalCore(make.runs, RUN_ID).query_input_routes(**request_)
+        ask(RetrievalCore(make.runs, RUN_ID), **request_)
 
 
 def test_the_meaning_of_a_missing_route_survives_long_names():

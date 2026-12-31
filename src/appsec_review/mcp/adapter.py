@@ -10,6 +10,7 @@ from appsec_review import private_index
 from appsec_review.mcp.schema import TOOLS
 from appsec_review.mcp.owasp import query_owasp_workbench
 from appsec_review.retrieval import RetrievalCore
+from appsec_review.retrieval.by_name import lookup
 from appsec_review.retrieval.core import active_caller
 from appsec_review.retrieval.neighborhood import LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.storage.validation import validation_scope
@@ -47,7 +48,7 @@ class RetrievalMcpAdapter:
         snap_copy = core_snap.copy() if core_snap is not None else None
         method = (lambda **values: query_owasp_workbench(
             self.core.run_root.parent, self.core.run_id, values, snapshot=snap_copy
-        )) if name == "query_owasp_workbench" else getattr(self.core, name)
+        )) if name == "query_owasp_workbench" else lookup(self.core, name)
         started = time.monotonic()
         token, invocation = self.core.begin_mcp_invocation(name, arguments)
         try:

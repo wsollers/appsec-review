@@ -145,6 +145,12 @@ def test_every_other_file_of_the_lean_code_is_in_a_key() -> None:
     assert others and others <= keys
 
 
+def test_a_lookup_that_only_reviewers_use_is_not_in_the_key_of_the_models() -> None:
+    """The models are finished before a review starts, and a restart keeps them."""
+    keyed = _modules_in_the_key(MODEL)
+    assert "retrieval/core.py" in keyed and not keyed & {"retrieval/by_name.py", "retrieval/input_routes.py"}
+
+
 def test_a_key_has_what_the_workers_of_the_job_are_told() -> None:
     asked = {name: worker.job for name, worker in SPECIALIZED_WORKERS.items() if worker.job in KEYED}
     assert asked

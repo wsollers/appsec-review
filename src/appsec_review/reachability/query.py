@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
-from functools import cached_property, lru_cache
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -68,11 +68,8 @@ class View:
         self.judgments, self.marks = judgments, marks
         self.function = lru_cache(100_000)(program.function)
         self.step = lru_cache(100_000)(self._step)
-
-    @cached_property
-    def damaged(self) -> set[str]:
-        """Files with a compile error. A gap that names a function is about its callers, and the file it gives may be whole."""
-        return {row[0] for row in self.program.store.execute(
+        # Files with a compile error. A gap that names a function is about its callers, and the file it gives may be whole.
+        self.damaged = {row[0] for row in program.store.execute(
             "SELECT DISTINCT p.path FROM gaps g JOIN files p ON p.id=g.file WHERE g.kind='callers_not_recorded' AND p.path<>'' "
             "AND g.function<0 AND g.name=''")}
 

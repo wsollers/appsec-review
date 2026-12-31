@@ -139,8 +139,8 @@ The path of the store is relative to the run's folder. The runs and the metadata
 - A database without a store, or a store that no index could be made of: named with the reason. The tool then says that there is
   no index for this build. It never answers with an empty list.
 - What the store itself is missing is repeated here, because it also limits the routes.
-- A full disk or too little memory is a fault of the machine. The step runs once more, and if that fails too, the review goes on
-  without the index.
+- A full disk or too little memory is a fault of the machine. The step runs once more, and if that fails too, the review
+  stops, as with `job_program_reachability`. A restart keeps every finished job.
 
 ## Acceptance
 

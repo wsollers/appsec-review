@@ -153,5 +153,6 @@ def build_job() -> Job:
     return Job(
         job_id=JOB_ID, name="input_route_index", handler=UnitExecutor(units, workers=1).execute, produces=PRODUCES,
         consumes=CONSUMES, dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE, strict_gaps=True,
+        stop_on_fault=True,
         schema_identity=JOB_SCHEMA, units=units, result_transform=_finalize,
         external_input_identity=external_input_identity)

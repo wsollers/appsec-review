@@ -54,6 +54,7 @@ from appsec_review.inference.response_remediation import (
 from appsec_review.inference.usage import Usage
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.retrieval.by_name import lookup
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.graph.contract import GRAPH_INDEX, QUERY_CODE_GRAPH
@@ -2931,11 +2932,11 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         elif decision.tool == "read_excerpt":
             response = _read_excerpt(core, decision.parameters, max_window_lines=max_window_lines)
         elif _fills_pages(core, decision.tool, decision.parameters):
-            response = getattr(core, decision.tool)(
+            response = lookup(core, decision.tool)(
                 **dict(decision.parameters), **_order_arguments(decision.tool, view),
                 _cell_bytes=_list_bytes(capability, max_response_bytes))
         else:
-            response = getattr(core, decision.tool)(**dict(decision.parameters))
+            response = lookup(core, decision.tool)(**dict(decision.parameters))
     except IntegrityError:
         raise
     except RetrievalIntegrityError as exc:
@@ -3130,7 +3131,7 @@ def _cursor_after(core: Any, tool: str, parameters: Mapping[str, Any], rows: Seq
     size = ({"_cell_rows": count, **_order_arguments(tool, view)} if _fills_pages(core, tool, parameters)
             else {"limit": count})
     try:
-        again = getattr(core, tool)(**{**dict(parameters), **size})
+        again = lookup(core, tool)(**{**dict(parameters), **size})
     except RetrievalIntegrityError as exc:
         raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
     except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
@@ -3396,7 +3397,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         mode = sub.parameters.get("mode") if _fills_pages(core, sub.tool, sub.parameters) else None
         paged = {"_cell_rows": sub.parameters.get("limit", 20)} if mode in short_rows.DEPTH_MODES else {}
         try:
-            response = getattr(core, sub.tool)(**dict(sub.parameters), **paged)
+            response = lookup(core, sub.tool)(**dict(sub.parameters), **paged)
         except (RetrievalGap, ValueError, LookupError) as exc:
             raise_machine_fault(exc)
             if isinstance(exc, RetrievalIntegrityError) or not _concerns_one_request(exc):

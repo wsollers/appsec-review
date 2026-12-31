@@ -8,6 +8,7 @@ from appsec_review.guidance.cards import populated_review_tools, review_populati
 from appsec_review.guidance.skills import select_review_procedures
 from appsec_review.jobs.job_independent_review_club.dissection_scope import DISSECTION_TOOLS
 from appsec_review.retrieval import RetrievalCore
+from appsec_review.retrieval.by_name import lookup
 from appsec_review.review.cells import run_cell
 from appsec_review.review.models import CellStatus, Role
 from tests.review.test_cells import LEAD, ScriptedInfer, capability, final, retrieve, spec, validate, view_for
@@ -56,7 +57,7 @@ def test_places_outside_the_package_are_shown_but_not_citable(make, tmp_path):  
 
 def test_a_long_list_is_read_to_its_end(make, tmp_path):  # noqa: F811
     core = make()
-    whole = core.query_input_routes(mode="reaches", function_name="receive")["results"]
+    whole = lookup(core, TOOL)(mode="reaches", function_name="receive")["results"]
     reader = ListReader({"tool": TOOL, "parameters": {"mode": "reaches", "function_name": "receive", "limit": 2}}, cited=(LEAD,))
     assert cell(core, reader, tmp_path, max_queries=8, max_turns=8).record.status is CellStatus.SUCCEEDED
     assert [row["name"] for row in reader.rows()] == [row["name"] for row in whole] and len(reader.pages[0]) > 1
