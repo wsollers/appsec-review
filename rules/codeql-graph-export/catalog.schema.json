@@ -139,6 +139,7 @@
                       "FormattingFunction",
                       "AllocationFunction",
                       "HeuristicAllocationFunction",
+                      "HeuristicAllocationFunction.size_unknown",
                       "ArrayFunction.output",
                       "CommandExecutionFunction",
                       "RemoteFlowSinkFunction",
