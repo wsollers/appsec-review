@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -64,7 +65,7 @@ def test_the_tool_reads_the_binary_and_a_recording_of_its_index_is_kept(containe
 
 
 def test_an_index_with_gaps_is_used(container):
-    container.tool.change(exit=3, says="out of memory for one table")
+    container.tool.change(exit=3, says="bad allocation for one table")
     found = container.run()
     assert (found["outcome"], found["exit_code"]) == (runner.INDEXED, 3)
 
@@ -80,7 +81,18 @@ def test_a_failed_export_gives_no_recording_even_if_it_left_an_index(container, 
 def test_the_time_limit_ends_the_export(container):
     container.tool.change(sleeps=30)
     found = container.run(seconds=1)
-    assert found["outcome"] == runner.EXPORT_FAILED and "the time limit passed" in found["reason"]
+    assert found["outcome"] == runner.TOO_LITTLE_TIME and "ended after 1 seconds: the time limit passed" in found["reason"]
+
+
+def test_the_wait_for_memory_does_not_count_as_time_of_the_export(container, monkeypatch):
+    grant = pack_runner._HostMemory.grant
+
+    def slow(memory):
+        time.sleep(1.2)
+        return grant(memory)
+    monkeypatch.setattr(pack_runner._HostMemory, "grant", slow)
+    container.tool.change(sleeps=0.5)
+    assert container.run(seconds=1.6)["outcome"] == runner.INDEXED
 
 
 def test_a_full_disk_ends_the_export(container, monkeypatch):
@@ -88,7 +100,15 @@ def test_a_full_disk_ends_the_export(container, monkeypatch):
     monkeypatch.setattr(runner, "_LEFT_MB", 10**12)
     container.tool.change(sleeps=30)
     found = container.run()
-    assert found["outcome"] == runner.EXPORT_FAILED and "MB of disk space were left" in found["reason"]
+    assert found["outcome"] == runner.TOO_LITTLE_DISK and "MB of disk space were left" in found["reason"]
+
+
+@pytest.mark.parametrize("code, says", [(1, "peelf-index: bad allocation"), (1, "out of memory"), (137, "killed")])
+def test_a_memory_limit_that_ends_the_export_is_named(container, code, says):
+    container.tool.change(exit=code, says=says)
+    found = container.run()
+    assert (found["outcome"], found["exit_code"]) == (runner.TOO_LITTLE_MEMORY, code)
+    assert found["reason"] == f"the export got no more memory, the container may use 100 MB (exit code {code}: {says})"
 
 
 @pytest.mark.parametrize("request_, outcome, reason", [

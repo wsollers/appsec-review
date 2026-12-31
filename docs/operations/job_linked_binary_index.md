@@ -212,11 +212,15 @@ The context and the network can be those of the [Windows CodeQL container](codeq
 | `max_binaries` | 0 | Read only that many, the largest ones. 0 is no limit. |
 | `binaries` | `[]` | File names to read, `*` allowed, for example `["game*.dll"]`. Empty is all. |
 
-The tool was measured with 1.3 GB of memory and up to 16.2 GB of index for one large program. The defaults for memory and disk
-space leave room above that. They are no proven limits.
+Measured with six threads for a DLL of 212 MB with a PDB of 630 MB: 1.6 GB of memory, 22 GB of index, 37 minutes on a free drive and
+88 minutes on a drive that CodeQL used at the same time. Reading the index then took 11 minutes, and the recording has 39 MB. A DLL
+of 12.6 MB took 70 seconds and 1.4 GB. The defaults leave room above that. They are no proven limits.
 
-The last stages of an export read its large database in many small pieces with one thread. On a drive that CodeQL uses at the same
-time, one large binary took more than an hour. `stderr.log` in the export's folder (`binaries/<number>-<id>/` of the attempt) has the
+Windows doesn't count its file cache against `memory_mb`: the 1.4 GB index was also written with a limit of 250 MB. If the tool itself
+needs more than the limit, Windows refuses the memory, the tool ends, and the outcome is `too_little_memory`. The free memory
+of the host is only checked before an export starts. An export that runs is not ended because the host has little left.
+
+The last stages of an export read its large database in many small pieces with one thread, so a busy drive slows them down. `stderr.log` in the export's folder (`binaries/<number>-<id>/` of the attempt) has the
 time of each finished stage. If exports run out of time, give them more, or put Docker's data on a drive of its own.
 
 ## Result
@@ -229,8 +233,10 @@ belongs to, version and hash of the tool, exit code, size of the index, time, an
 | `indexed` | There is a recording. `job_program_reachability` uses it. |
 | `wrong_tool` | The tool in the image isn't the one of `tool_sha256`, or its index has another schema than the review can read. |
 | `wrong_input` | The files in the container aren't those of the build. |
-| `too_little_disk`, `too_little_memory` | The host didn't have what the settings ask for. |
-| `export_failed` | The tool failed, took too long or wrote too much. |
+| `too_little_disk` | The host had less than `free_disk_mb` free, or the export was ended because it wrote more or the disk became full. |
+| `too_little_memory` | The host had too little free memory at the start, or the export needed more than `memory_mb`. |
+| `too_little_time` | The export was ended after `timeout_seconds`. |
+| `export_failed` | The tool failed for another reason. |
 | `unreadable_index` | The index isn't finished or isn't as the schema says. |
 | `container_failed` | The container didn't start or end as it should, or Docker didn't answer. |
 

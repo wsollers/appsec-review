@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,13 +36,16 @@ OUTPUT = "output"
 REQUEST, RESULT, RECORDING = "request.json", "result.json", "recorded-index.jsonl.gz"
 SCHEMA = 3
 # How it can end. Only the first one has a recording.
-INDEXED, WRONG_TOOL, WRONG_INPUT, TOO_LITTLE_DISK, TOO_LITTLE_MEMORY, EXPORT_FAILED, UNREADABLE = (
-    "indexed", "wrong_tool", "wrong_input", "too_little_disk", "too_little_memory", "export_failed", "unreadable_index")
-OUTCOMES = (INDEXED, WRONG_TOOL, WRONG_INPUT, TOO_LITTLE_DISK, TOO_LITTLE_MEMORY, EXPORT_FAILED, UNREADABLE)
+INDEXED, WRONG_TOOL, WRONG_INPUT, TOO_LITTLE_DISK, TOO_LITTLE_MEMORY, TOO_LITTLE_TIME, EXPORT_FAILED, UNREADABLE = (
+    "indexed", "wrong_tool", "wrong_input", "too_little_disk", "too_little_memory", "too_little_time", "export_failed",
+    "unreadable_index")
+OUTCOMES = (INDEXED, WRONG_TOOL, WRONG_INPUT, TOO_LITTLE_DISK, TOO_LITTLE_MEMORY, TOO_LITTLE_TIME, EXPORT_FAILED, UNREADABLE)
 # 3: the tool finished, and names what it couldn't read.
 FINISHED = (0, 3)
 # The export ends before the disk of the host is full.
 _LEFT_MB = 4096
+# What the tool says if the container's memory limit is reached. Windows then refuses the memory; it doesn't end the process.
+_NO_MEMORY = re.compile(r"\bbad[ _]alloc")
 
 
 class Failed(Exception):
@@ -82,7 +86,6 @@ def _environment(work: Path) -> dict[str, str]:
 
 def index(request: Mapping[str, Any], staged: Path, work: Path, output: Path) -> dict[str, Any]:
     """Facts about a finished export. Raises ``Failed`` with what is known if there is none."""
-    end = time.monotonic() + request["seconds"]
     facts = _tool(request)
     binary, symbols = staged / request["binary"], staged / request["symbols"]
     for path, expected in ((binary, request["binary_sha256"]), (symbols, request["symbols_sha256"])):
@@ -100,10 +103,17 @@ def index(request: Mapping[str, Any], staged: Path, work: Path, output: Path) ->
     code, reason, limit = pack_runner._run(
         [request["tool"], "export", "--mode", "audit", "--image", str(binary), "--debug", str(symbols), "--output", str(folder),
          "--threads", str(request["threads"]), "--timings", "phases"],
-        cwd=work, environment=_environment(work), deadline=end,
+        cwd=work, environment=_environment(work), deadline=started + request["seconds"],
         guard=pack_runner._Guard(work, request["disk_mb"], _LEFT_MB))
     facts.update(exit_code=code, export_seconds=round(time.monotonic() - started, 1), index_bytes=pack_runner._size(folder))
-    if code not in FINISHED or limit in (pack_runner.TIME, pack_runner.DISK):
+    if limit == pack_runner.TIME:
+        raise Failed(TOO_LITTLE_TIME, f"the export was ended after {request['seconds']} seconds: {reason}", **facts)
+    if limit == pack_runner.DISK:
+        raise Failed(TOO_LITTLE_DISK, f"the export was ended, it may write {request['disk_mb']} MB: {reason}", **facts)
+    if code not in FINISHED:
+        if limit == pack_runner.MEMORY or _NO_MEMORY.search(reason):
+            raise Failed(TOO_LITTLE_MEMORY, f"the export got no more memory, the container may use {granted['ram_mb']} MB "
+                                            f"(exit code {code}: {reason})", **facts)
         raise Failed(EXPORT_FAILED, f"the export ended with exit code {code}: {reason}", **facts)
     started = time.monotonic()
     try:

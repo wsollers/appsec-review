@@ -2149,8 +2149,8 @@ docker_image = ""
 docker_image_id = ""
 tool_sha256 = ""
 isolation = "process"
-# One container per binary, one after the other, the largest binary first. The tool was seen to use 1.3 GB of memory and
-# 16 GB of disk space for a 200 MB binary; the values here leave room and are no proven limits.
+# One container per binary, one after the other, the largest binary first. The tool was seen to use 1.6 GB of memory and
+# 22 GB of disk space for a 200 MB binary; the values here leave room and are no proven limits.
 threads = 6
 memory_mb = 8192
 # All exports together wait at most this long until the host has 6 GB of free memory.
