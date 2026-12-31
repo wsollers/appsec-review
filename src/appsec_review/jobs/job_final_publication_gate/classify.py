@@ -161,7 +161,7 @@ def package_counts(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _limitation(identity: str, kind: str, statement: str, count: int = 0) -> dict[str, Any]:
-    return {"limitation_id": identity, "kind": kind, "statement": statement[:2000], "count": count}
+    return {"limitation_id": identity, "kind": kind, "statement": statement[:4000], "count": count}
 
 
 def repeated_pattern_limitations(patterns: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

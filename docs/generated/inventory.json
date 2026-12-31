@@ -50654,7 +50654,7 @@
     "src/appsec_review/jobs/job_evidence_collection/job.py": "ebf8af3d8c9f729585cd26aabf7a5db7486878c56c0cf7507613dff5cf2ee61a",
     "src/appsec_review/jobs/job_final_publication_gate/__init__.py": "116990ee9c0be4f6d25c8b32373c66884854e0c1b2b7f3feab2113fd62c03df1",
     "src/appsec_review/jobs/job_final_publication_gate/attachments.py": "efbe02802076e305ec0c76126a7412c73f68017f53568912ad7e8c5b0dffccf1",
-    "src/appsec_review/jobs/job_final_publication_gate/classify.py": "10e302965a2e9a2544f1ff10578a6577e0c43f525426490ad940103fd59792d3",
+    "src/appsec_review/jobs/job_final_publication_gate/classify.py": "86f8a37dfc0e55c351c4b501a953c8e904c0e4bb0075daad03ae8670c70d3793",
     "src/appsec_review/jobs/job_final_publication_gate/job.py": "e2e307256cc2c493b6c07093943b855d2889d4e1b0bf67348b9ca1f962c498c5",
     "src/appsec_review/jobs/job_final_publication_gate/settings.py": "ec5c7cba72a4085987004f0036eef89b3d8574ca890e80812c24bfa1b61fa774",
     "src/appsec_review/jobs/job_final_publication_gate/verify.py": "0a26d854dc4a539847601e7a6cedb7807207a20dd46655b6c5a2989e801a5969",
