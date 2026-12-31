@@ -94,7 +94,8 @@ def save_capture(
             name = f"{number:05d}.ll"
             atomic_bytes(folder / name, payload)
         units.append({"path": path, "argv": list(unit.argv), "cwd": unit.cwd, "ir": name,
-                      "ir_sha256": unit.ir_sha256 if name else None, "error": unit.error})
+                      "ir_sha256": unit.ir_sha256 if name else None, "error": unit.error,
+                      "programs": dict(sorted(capture.programs.get(path, {}).items()))})
     index = folder / INDEX_NAME
     atomic_json(index, {
         "schema": NATIVE_CAPTURE_SCHEMA,
@@ -115,8 +116,19 @@ def _text(value: object, where: str, empty: bool = False) -> str:
     return value
 
 
-def _unit(raw: object, where: str, folder: Path) -> CapturedUnit:
+def _programs(raw: object, where: str) -> dict[str, bool]:
+    if not isinstance(raw, Mapping) or not all(isinstance(value, bool) for value in raw.values()):
+        raise ValueError(f"{where} must say for each program whether the unit is certainly part of it")
+    return {_text(name, where): value for name, value in raw.items()}
+
+
+def _unit(raw: object, where: str, folder: Path) -> tuple[CapturedUnit, dict[str, bool]]:
     read = Fields(raw, where)
+    programs = _programs(read.take("programs", {}), f"{where}.programs")
+    return _compiled(read, where, folder), programs
+
+
+def _compiled(read: Fields, where: str, folder: Path) -> CapturedUnit:
     path, argv = read.path("path"), read.take("argv")
     if not isinstance(argv, list) or not argv:
         raise read.fail("argv", "must be a command")
@@ -165,13 +177,14 @@ def load_capture(folder: Path, run_root: Path, inventory: DocumentRef | None = N
     compilers = _compilers(read.take("compilers"))
     units = read.items("units", lambda raw, where: _unit(raw, where, folder), limit=_LIMIT)
     read.done()
-    unique_by(units, lambda unit: unit.path, "capture.units")
+    unique_by(units, lambda unit: unit[0].path, "capture.units")
     unique_by(mounts, lambda mount: mount[1], "capture.folders")
     source = next((host for host, target in mounts if target == TARGET), None)
     if source is None:
         raise ValueError(f"the saved capture names no folder for {TARGET}")
     if inventory is not None and made_from != inventory:
         raise ValueError(f"the saved capture belongs to inventory {made_from.id}, not to {inventory.id}")
-    capture = Capture(source, compilers, {unit.path: unit for unit in units},
-                      {str(host): target for host, target in mounts if target != TARGET})
+    capture = Capture(source, compilers, {unit.path: unit for unit, _ in units},
+                      {str(host): target for host, target in mounts if target != TARGET},
+                      {unit.path: programs for unit, programs in units if programs})
     return SavedCapture(capture, made_from, compiler, image)

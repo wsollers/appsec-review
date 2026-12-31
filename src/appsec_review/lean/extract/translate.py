@@ -13,6 +13,7 @@ from typing import Any
 
 from . import atomics, contracts, exceptions, floats, formats
 from .held import Held, Registers, registers
+from .linking import Linking, Programs
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .recursion import Cycles
@@ -127,27 +128,37 @@ class Project:
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self.cycles = Cycles(self.done)
         self._registers: dict[tuple[str, str], Registers] = {}
-        self.know(lambda unit, symbol: False, {}, {})
+        self._linking: Linking | None = None
+        self.know(lambda unit, symbol: False, {}, {}, {})
 
     def know(self, ambiguous: Callable[[str, str], bool], local: Mapping[tuple[str, str], str],
-             written_in: Mapping[tuple[str, str], str]) -> None:
+             written_in: Mapping[tuple[str, str], str], programs: Programs) -> None:
         """Add what is only known about the whole build.
 
         ``ambiguous`` tells whether a call from a unit could reach bodies that differ. ``local`` has the
         inventory key of each body that only its own unit can call. Copies of one function share a key.
-        ``written_in`` has the file that a model is named after where that is not the unit.
+        ``written_in`` has the file that a model is named after where that is not the unit. ``programs`` has
+        the programs that each unit can be part of.
         """
-        self.ambiguous, self.local, self.written_in = ambiguous, local, written_in
+        self.ambiguous, self.local, self.written_in, self.programs = ambiguous, local, written_in, programs
+        self._linking = None
         self.homes = {name: body for body, name in sorted(local.items(), reverse=True)}
 
     def know_as(self, other: Project) -> None:
         """Take over what another project knows about the same build."""
-        self.know(other.ambiguous, other.local, other.written_in)
+        self.know(other.ambiguous, other.local, other.written_in, other.programs)
+
+    @property
+    def linking(self) -> Linking:
+        if self._linking is None:
+            self._linking = Linking({name: unit.module for name, unit in self.units.items()}, self.programs)
+        return self._linking
 
     def add_unit(self, name: str, text: str) -> Unit:
         module = Module(text)
         self.units[name] = Unit(name, module, Layout(module))
         self.statics = Statics(self.units)
+        self._linking = None
         return self.units[name]
 
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
@@ -165,19 +176,12 @@ class Project:
         return name if name in self.boundary else symbol
 
     def body(self, unit: str, symbol: str) -> tuple[str, str] | None:
-        """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
+        """The definition ``symbol`` refers to inside ``unit``. If there are several, its own if that is one of
+        them, and ``ambiguous`` tells whether the others can differ from it."""
         if symbol in self.homes:
             return self.homes[symbol]
-        own = self.units[unit].module
-        name = own.resolve(symbol)
-        if name in own.defines:
-            return unit, name
-        for other in sorted(self.units):
-            m = self.units[other].module
-            name = m.resolve(symbol)
-            if other != unit and name in m.defines and not is_internal(m.defines[name][0]):
-                return other, name
-        return None
+        found = self.linking.definitions(unit, symbol)
+        return next((body for body in found if body[0] == unit), found[0] if found else None)
 
     def written(self, unit: str, symbol: str) -> bool:
         """Whether the program defines ``symbol`` itself, not only as a copy from a library header."""
@@ -1161,7 +1165,7 @@ class _Translator:
             return self.ending(outside, ins)
         ret = self.result_type(ins.ty)
         if target is not None:
-            if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
+            if self.p.ambiguous(self.u.name, name):
                 raise Refuse(SEVERAL_DEFINITIONS, detail=name)
             blocked = Refuse("call to a function that is not modeled", callee=target)
             sub = self.p.callee(*target, self.reason(blocked, ins.dbg))
