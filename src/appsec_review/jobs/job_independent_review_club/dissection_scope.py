@@ -2572,7 +2572,7 @@ def _assemble_dissection_board_impl(
                         *((*place, 1, place[1]) for place in records[cid].items()),
                     ])
                     bucket = area_debug_symbols[cid]
-                    for *_place, identity in in_order:
+                    for *_, identity in in_order:
                         if len(bucket) < MAX_AREA_DEBUG_SYMBOLS or identity in bucket:
                             bucket[identity] = None
                             named.add(identity)
