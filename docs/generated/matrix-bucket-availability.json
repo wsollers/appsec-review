@@ -1237,20 +1237,18 @@
       },
       "definition": "Declarations, symbols, layouts and directly resolved calls describe named program entities and their relationships.",
       "gap": [
-        "T-147",
         "T-157"
       ],
       "mcp_tools": {
         "basis": "union of detailed declaration rows",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "partial",
+        "gaps": [],
+        "state": "declared",
         "values": [
           "coverage",
           "find",
           "query_dataset_inventory",
           "query_debug_symbols",
+          "query_input_routes",
           "query_precomputed",
           "search",
           "trace"
@@ -16701,17 +16699,16 @@
       "description": "Where outside input enters one C++ program, and the step before each function on the best known way from there.",
       "family": "codeql",
       "gap": [
-        "T-147",
         "T-157"
       ],
       "job_enabled": true,
       "mcp_tools": {
         "basis": "query_input_routes",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producer": "job_input_route_index",
       "producer_languages": {
@@ -16749,17 +16746,16 @@
       "description": "The index of input routes of each C++ program store: its hash, its store, what it holds, and which databases have none.",
       "family": "codeql",
       "gap": [
-        "T-147",
         "T-157"
       ],
       "job_enabled": true,
       "mcp_tools": {
         "basis": "query_input_routes",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producer": "job_input_route_index",
       "producer_languages": {
@@ -35272,17 +35268,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "C",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35366,17 +35361,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "C#",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35460,17 +35454,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "C++",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35554,17 +35547,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "C/C++",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35648,17 +35640,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "GitHub Actions",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35742,17 +35733,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Go",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35836,17 +35826,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Java",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -35930,17 +35919,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "JavaScript",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36024,17 +36012,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Kotlin",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36118,17 +36105,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "PHP",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36212,17 +36198,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "PowerShell",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36306,17 +36291,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Python",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36400,17 +36384,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Ruby",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36494,17 +36477,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Rust",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36588,17 +36570,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Shell",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36682,17 +36663,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "Swift",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
@@ -36776,17 +36756,16 @@
         ]
       },
       "gap": [
-        "T-147",
         "T-157"
       ],
       "language": "TypeScript",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_input_routes"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",

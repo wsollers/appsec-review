@@ -457,13 +457,17 @@ def _sendable(value: Any) -> Any:
     return tuple(value) if isinstance(value, (Iterator, KeysView, ValuesView)) else value
 
 
+#: Seconds of a lookup that has to read and check large files the first time.
+_LONGER = {"query_input_routes": 60.0}
+
+
 def _in_worker(name: str) -> Callable[..., Any]:
     @wraps(getattr(RetrievalCore, name))
     def lookup(self: "WorkerRetrievalCore", *args: Any, **kwargs: Any) -> Any:
         args = tuple(map(_sendable, args))
         kwargs = {key: _sendable(value) for key, value in kwargs.items()}
         try:
-            return self.run_read(name, *args, **kwargs)
+            return self.run_read(name, *args, limit_s=_LONGER.get(name), **kwargs)
         except LookupUnanswered as gap:
             if name == "dataset_inventory":
                 raise
@@ -587,7 +591,8 @@ LOOKUPS = (
     "query_build_security", "query_call_paths", "query_cfg_function", "query_change_context",
     "query_ci_configuration", "query_code_graph", "query_codeql", "query_codeql_neighborhood", "query_cpg_slice",
     "query_dataset_inventory", "query_debug_symbols", "query_dfd_controls", "query_doc_drift",
-    "query_engineering_signals", "query_guard_dominators", "query_hotspots", "query_observations",
+    "query_engineering_signals", "query_guard_dominators", "query_hotspots", "query_input_routes",
+    "query_observations",
     "query_owasp_gaps", "query_precomputed", "query_sanitizer_readiness", "query_sca_reachability",
     "query_syntax", "query_threat_boundaries", "read_excerpt", "read_source_lines", "resolve_evidence",
     "resolve_identities", "search", "trace",

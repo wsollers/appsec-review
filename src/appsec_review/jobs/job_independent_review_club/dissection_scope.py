@@ -92,6 +92,7 @@ DISSECTION_TOOLS: tuple[str, ...] = (
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",

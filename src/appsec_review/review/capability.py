@@ -65,7 +65,7 @@ TOOL_SCHEMAS: Mapping[str, Mapping[str, Any]] = {
 # Tools that accept a ``locator`` {"path", "line"}: the application resolves it inside the package scope. Without
 # ``line`` it names the whole file, except for the tools that analyse one site.
 SITE_LOCATOR_TOOLS = frozenset({"query_cfg_function", "query_guard_dominators", "query_cpg_slice"})
-LOCATOR_TOOLS = frozenset({"find", "query_observations", "query_codeql", "query_cfg_function", "query_guard_dominators", "query_cpg_slice", "query_threat_boundaries", "query_doc_drift", "query_engineering_signals", READ_SOURCE_TOOL})
+LOCATOR_TOOLS = frozenset({"find", "query_observations", "query_codeql", "query_cfg_function", "query_guard_dominators", "query_cpg_slice", "query_threat_boundaries", "query_doc_drift", "query_engineering_signals", "query_input_routes", READ_SOURCE_TOOL})
 
 # Indexes each tool reads when it takes no `indexes` parameter. Identity-addressed tools
 # (`read_excerpt`, `trace`, `resolve_evidence`) are bounded by entity scope instead.
@@ -576,7 +576,7 @@ class CellCapability:
             elif tool == "query_observations":
                 normalized.update(start_line=loc_line, end_line=loc_line)
                 line = loc_line
-            elif tool in {"query_guard_dominators", "query_cpg_slice"}:
+            elif tool in {"query_guard_dominators", "query_cpg_slice", "query_input_routes"}:
                 normalized["line"] = loc_line
             elif tool in {"find", "query_codeql"}:
                 # The index filters by line, so the rows of one line come on the first page, whatever the file holds.
@@ -709,6 +709,9 @@ def _precondition_error(tool: str, normalized: Mapping[str, Any]) -> str | None:
             return "query_guard_dominators requires at least one of subject, node_id or locator"
         if normalized.get("polarity") is not None and normalized["polarity"] not in _GUARD_POLARITIES:
             return "polarity: value is not in the closed set"
+    elif tool == "query_input_routes":
+        from appsec_review.retrieval.input_routes import request_error
+        return request_error(normalized)
     elif tool == "query_cpg_slice":
         if all(normalized.get(key) is None for key in ("criterion_node_id", "path", "line", "function_name")):
             return "query_cpg_slice requires at least one of criterion_node_id, function_name, line or locator"

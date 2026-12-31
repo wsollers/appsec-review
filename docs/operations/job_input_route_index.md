@@ -44,8 +44,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
-| `input_route_indexes` | `index` | `appsec-review/input-routes/1` | artifact_only | Not indexed | Undeclared ([T-147](../TODO.md)) |
-| `input_route_summary` | `acceptance` | `appsec-review/input-route-index/1` | artifact_only | Not indexed | Undeclared ([T-147](../TODO.md)) |
+| `input_route_indexes` | `index` | `appsec-review/input-routes/1` | artifact_only | Not indexed | `query_input_routes` |
+| `input_route_summary` | `acceptance` | `appsec-review/input-route-index/1` | artifact_only | Not indexed | `query_input_routes` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 

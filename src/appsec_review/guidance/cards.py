@@ -34,6 +34,8 @@ REVIEW_SELECTORS = {
     "query_codeql_neighborhood": "database plus exactly one of seed, symbol, observation",
     "query_debug_symbols": "exact subject or artifact_identity; coverage and address require artifact_identity",
     "query_cfg_function": "subject, function_name or locator",
+    "query_input_routes": "mode routes and reaches need function_name or locator; input_kind and include_passed_on only with "
+                          "mode entries; folder narrows any mode",
     "query_guard_dominators": "subject, locator or node_id; line identifies a site",
     "query_cpg_slice": "criterion_node_id, locator, line or function_name",
 }
@@ -355,7 +357,8 @@ _TOOL_DATASET = {
     "query_codeql_neighborhood": "codeql_databases", "query_codeql": "codeql_observations",
     "query_observations": "scanner_observations", "query_artifacts": "artifacts",
     "query_build_security": "build_security", "query_ci_configuration": "ci_configuration",
-    "query_debug_symbols": "debug_symbols", "query_change_context": "change_context", "query_hotspots": "hotspots",
+    "query_debug_symbols": "debug_symbols", "query_input_routes": "input_routes",
+    "query_change_context": "change_context", "query_hotspots": "hotspots",
     "query_dataset_inventory": "dataset_inventory", "query_precomputed": "precomputed",
     "query_threat_boundaries": "threat_boundaries", "query_owasp_gaps": "control_evidence",
     "query_doc_drift": "document_context", "query_engineering_signals": "engineering_signals",
@@ -429,7 +432,27 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
                 ce["availability"] = "partial" if sealed_gaps else "available"
                 ce["gap"] = "producer_coverage_gap" if sealed_gaps else None
                 ce["producer"] = "job_owasp_control_assessment"
+    populations["input_routes"] = _input_routes(core, bool(admitted))
     return populations
+
+
+def _input_routes(core: Any, admitted: bool) -> dict[str, Any]:
+    """The row of the index of outside-input routes. It is no shard of the review index: another job makes it."""
+    found = (core.run_read(f"{__name__}:_input_route_population") if admitted and hasattr(core, "run_read") else
+             {"count": 0, "builds": 0, "gaps": 0, "reason": None, "sha256": None})
+    state, reason = (("not_admitted", "index_not_admitted") if not admitted else
+                     ("unavailable", "no_accepted_shard") if not found["builds"] else
+                     ("partial", "producer_coverage_gap") if found["gaps"] else
+                     ("unavailable", "no_backing_rows") if not found["count"] else ("available", None))
+    return {"name": "input_routes", "availability": state, "evidence_authority": "context",
+            "row_count": found["count"] if admitted else None, "known_row_count": found["count"], "shard_count": found["builds"],
+            "coverage_gap_count": found["gaps"], "gap": reason, "producer": "job_input_route_index" if found["builds"] else None,
+            "accepted_sha256": found["sha256"], "bindings_sha256": _digest([found["sha256"]]) if found["sha256"] else None}
+
+
+def _input_route_population(core: Any) -> dict[str, Any]:
+    from appsec_review.retrieval.input_routes import population
+    return population(core)
 
 
 def _sealed_control_gaps(core: Any) -> Any:

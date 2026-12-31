@@ -1,8 +1,8 @@
 ---
 id: blind_verifier
-version: 6
+version: 7
 roles: ["independent_verifier"]
-requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "resolve_evidence", "trace"]
+requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_input_routes", "query_syntax", "read_excerpt", "resolve_evidence", "trace"]
 max_tokens: 1400
 ---
 ## Question
@@ -10,12 +10,13 @@ For the neutral hypothesis and `affected` constructs in the task input, independ
 required predicate against `module_source_excerpts` (when supplied) and `area_entities` (using
 `find`, `query_build_security`, `query_call_paths`, `query_cfg_function`, `query_code_graph`,
 `query_cpg_slice`,
-`query_guard_dominators`, `query_syntax`, `read_excerpt`, `resolve_evidence`, or `trace` if not
+`query_guard_dominators`, `query_input_routes`, `query_syntax`, `read_excerpt`, `resolve_evidence`, or `trace` if not
 already inline). Try to disprove the hypothesis first: look for the check, the broken path or the safe
 operation that makes it false, and answer `supports` only for what survives that attempt.
 `source_lines` holds the claimed functions and code named as missing before, `calls_around_the_claim`
 their callers and callees, `route_from_untrusted_input` the known way from outside. A `possible` entry
-may not happen; one that is not listed may still exist.
+may not happen; one that is not listed may still exist. `query_input_routes` gives more such ways for C/C++ code. That
+it knows none is never a reason for `contradicts`.
 Read any other code you need with `read_source`: lines of a file, the function around a line, or a name
 with its definition and all its uses. It also has the code where graph and syntax tools have nothing.
 1. Cite specific construct and graph-fact labels from `area_entities` (never bare `source_file`

@@ -1,15 +1,17 @@
 ---
 id: lead_red_stack
-version: 3
+version: 4
 roles: ["red_team_analyst"]
-requests_tools: ["find", "query_build_security", "query_cfg_function", "query_cpg_slice", "query_sanitizer_readiness", "query_sca_reachability", "read_excerpt", "trace"]
-max_tokens: 400
+requests_tools: ["find", "query_build_security", "query_cfg_function", "query_cpg_slice", "query_input_routes", "query_sanitizer_readiness", "query_sca_reachability", "read_excerpt", "trace"]
+max_tokens: 420
 ---
 ## Question
 The package holds one or more admitted finding leads. Through the stack profile lens, decide whether each
 reported location is a real weakness in this runtime, framework, and build: which idiomatic
 mechanism should apply here, is it present on this path, and does a stack-specific pitfall make
-the reported behaviour reachable? For a dependency or artifact advisory lead the package carries
+the reported behaviour reachable? For C/C++ code, `query_input_routes` gives the known ways of
+outside input to the location; that there is none does not rule a lead out.
+For a dependency or artifact advisory lead the package carries
 advisory context from pinned feeds (NVD CVSS vector and weakness ids, CISA KEV listing, EPSS
 percentile, OSV fixed versions). Treat it as reference context about the advisory: establish the
 resolved version and any reachable use of the affected API from target evidence.

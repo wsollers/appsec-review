@@ -48,9 +48,9 @@ Works alone; receives known unit claim identities and statements, never their re
 `query_call_paths`, `query_cfg_function`, `query_change_context`, `query_code_graph`,
 `query_codeql`, `query_codeql_neighborhood`, `query_cpg_slice`, `query_debug_symbols`,
 `query_doc_drift`, `query_engineering_signals`, `query_guard_dominators`, `query_hotspots`,
-`query_observations`, `query_owasp_gaps`, `query_precomputed`, `query_sanitizer_readiness`,
-`query_sca_reachability`, `query_syntax`, `query_threat_boundaries`, `read_excerpt`, `search`,
-`trace`.
+`query_input_routes`, `query_observations`, `query_owasp_gaps`, `query_precomputed`,
+`query_sanitizer_readiness`, `query_sca_reachability`, `query_syntax`, `query_threat_boundaries`,
+`read_excerpt`, `search`, `trace`.
 
 ## Examples
 For `memcpy` at `src/packet.cpp:16`: L1=lead; S1=function text; S2=`Header` struct; K1=sink;

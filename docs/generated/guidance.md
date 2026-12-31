@@ -51,6 +51,7 @@ Jobs: `job_inference_security_review`.
     "query_debug_symbols",
     "query_doc_drift",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sca_reachability",
@@ -156,6 +157,7 @@ Jobs: `job_inference_security_review`.
     "query_debug_symbols",
     "query_doc_drift",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",
@@ -341,6 +343,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",
@@ -398,6 +401,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",
@@ -455,6 +459,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",
@@ -512,6 +517,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",
@@ -691,6 +697,7 @@ Jobs: `job_inference_security_review`.
     "query_engineering_signals",
     "query_guard_dominators",
     "query_hotspots",
+    "query_input_routes",
     "query_observations",
     "query_owasp_gaps",
     "query_precomputed",
@@ -785,6 +792,7 @@ Jobs: `job_inference_security_review`.
     "query_debug_symbols",
     "query_doc_drift",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sca_reachability",
@@ -1090,6 +1098,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_observations",
     "query_owasp_gaps",
     "query_precomputed",
@@ -1696,6 +1705,20 @@ Jobs: `job_dependency_intelligence`.
     "job_dependency_intelligence"
   ],
   "path": "pipeline/skills/native-sbom-investigation/SKILL.md"
+}
+```
+
+## runtime_skills outside-input-routes
+
+Jobs: `job_independent_review_club`, `job_inference_security_review`.
+
+```json
+{
+  "jobs": [
+    "job_inference_security_review",
+    "job_independent_review_club"
+  ],
+  "path": "pipeline/skills/outside-input-routes/SKILL.md"
 }
 ```
 

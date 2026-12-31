@@ -110,6 +110,7 @@ SPECIALIST_HIGH_SIGNAL_TOOLS = frozenset({
     "query_owasp_gaps",
     "query_sca_reachability",
     "query_debug_symbols",
+    "query_input_routes",
     "query_doc_drift",
     "query_build_security",
     "query_cpg_slice",
@@ -153,7 +154,8 @@ PAGING_RULE = (
 # call graph goes on below that depth.
 _DEPTH_BOUNDED_TOOLS = frozenset({QUERY_CODE_GRAPH, QUERY_CODEQL_NEIGHBORHOOD})
 # These answer with rows that have a place. One in a file the package names is about code the cell reviews.
-_PLACE_ROW_TOOLS = frozenset({"find", "search", "query_codeql", "query_observations", READ_SOURCE_TOOL})
+_PLACE_ROW_TOOLS = frozenset({"find", "search", "query_codeql", "query_observations", "query_input_routes",
+                              READ_SOURCE_TOOL})
 _CURSOR_RESERVE_BYTES = 704  # A cursor names the last row it showed, about 320 bytes; the rest is for row labels.
 _CONTINUE_RESERVE_BYTES = 640
 # What a page of one-line rows holds besides its rows: the envelope, its gaps, the totals, the columns and the cursor.

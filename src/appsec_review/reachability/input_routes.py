@@ -334,11 +334,11 @@ class Routes:
 
     # Routes -------------------------------------------------------------------------------------------
 
-    def routes(self, function: int) -> Iterator[Route]:
+    def routes(self, function: int, *, from_arrival: bool = False) -> Iterator[Route]:
         """Known ways of outside input to a function, the best first and each only once: the gate's, the one from where the
-        input comes in, and then one through each other caller that has one."""
+        input comes in (``from_arrival``: this one first), and then one through each other caller that has one."""
         seen: set[tuple[int, ...]] = set()
-        ways = [(view, chain) for view in (self.gate, self.near) if (chain := self._chain(view, function))]
+        ways = [(view, chain) for view in ((self.near, self.gate) if from_arrival else (self.gate, self.near)) if (chain := self._chain(view, function))]
         first = {chain[-2] for _view, chain in ways if len(chain) > 1}
         for view, chain in ways:
             if (key := tuple(chain)) not in seen:
