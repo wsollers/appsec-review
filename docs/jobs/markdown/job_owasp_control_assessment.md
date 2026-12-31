@@ -612,7 +612,9 @@ the same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that
 | `only one of two verifiers answered: ...` | The second verifier of a failure gave no valid answer, or a model that is not independent answered. The failure is not verified. |
 | `N question(s) hold only with a build option or runtime setting as shipped; ...` | Both models found the code right only while a named switch keeps its shipped value (`depends_on_switch`). The row is no pass; check who can change the switch. |
 | `source looked up for these questions did not fit in this review and is not in it: <path> lines a-b, for ...` | The reviewer judged these questions without that source. |
-| `the answer relies on code that was only given as possibly what is meant: ...` | The code was found by its name or by a link in the text, and no call proves it. No pass can rest on it. |
+| `code for this question was only given as possibly what is meant: ...` | The code was found by its name or by a link in the text, and no call proves it. The question can't pass, also if the answer doesn't name the code. |
+| `code for this question was not given in full: ...` | The code is cut, had no room or can't be read, or only its declaration was found. Read it in the source. |
+| `the code depends on a switch, and the answer does not say so: ...` | Check the value of the switch and who can change it. |
 | `a limitation of this answer reports a flaw of the asked kind in the asked function: ...` | The answer passes the function and speaks of a flaw of the same kind. It stays `cannot_verify`, also when the text plays the flaw down; read the quoted text. |
 | `a limitation of this answer speaks of a flaw, and it is not clear that it means something else: ...` | The answer passes the function and mentions another kind of flaw without setting it apart from the question. It stays `cannot_verify` so that the flaw isn't lost. |
 | `a limitation of this answer names a condition that is not shown to hold: ...`, `the rationale of this answer names ...` | The pass holds only under the quoted condition. Check the condition in the source. |

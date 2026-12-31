@@ -1072,7 +1072,8 @@ The same extra turn gives definitions of what the answer names as missing even i
 constant, the size of an array, a type or a function, from the headers the asked file includes and the sources beside
 them, or from anywhere in the reviewed source as above. At most ten and 16,000 characters are sent, small ones first. The
 others are named in `also_not_shown` with their place and size, also if only one was found and it is too long. That one of several
-definitions is only possible is decided before this limit, so one left out does not make the other certain. All of these are plain lines and cannot be cited. A header with one source per platform gives the one
+definitions is only possible is decided before this limit, so one left out does not make the other certain. A file that can define
+the name but can't be read is named there too. All of these are plain lines and cannot be cited. A header with one source per platform gives the one
 a reviewed build read. The first request of a question does not change.
 
 Three more things are given in such a turn, and only for C and C++:
@@ -1088,25 +1089,28 @@ Three more things are given in such a turn, and only for C and C++:
   member's declaration, the copy constructor and assignments that the class writes out, and the other uses of the member: for at
   most three members, 24 files and 40 lines each. Only uses in a closed list of forms surely keep no copy of the pointer: it is
   compared or tested, or what it points to is set or compared. They are counted (`plain_uses`). A release is listed as one. Every
-  other use is listed with its place, also one in a macro and one that only reads a field or an element, and makes `all_uses` false. So does
-  whatever was left out, and a member that is declared more than once. As something has to set a member, `all_uses` is seldom
-  true. A member name that a macro pastes together isn't found.
+  other use is listed with its place, also one in a macro and one that only reads a field or an element. `all_uses` is always false:
+  a copy of the whole object has the pointer too, and it doesn't name the member. Lines in brackets at the end of the entry name
+  what was not looked for or is left out, for example that the class doesn't delete both of its copies, or that a macro can paste the
+  name together. The class is found by the place of the declaration. If that place is in a template, in a union or structure without a
+  name, or in a class whose end isn't found, the entry says that its class isn't read.
 - **Switches** (`switches.py`). See [answers that depend on a switch](#answers-that-depend-on-a-switch).
 
 **Whether such code can carry a pass is said by its entry, not by the answer** (`open_entries.py`). The rule reads no sentence
 for its meaning: what a model says about uncertain code can't make it certain. `satisfied` and `not_applicable` become
 `cannot_verify`, with a gap that names the entry, in these cases:
 
-| The question was given | and the answer | Gap begins with |
-|---|---|---|
-| code marked `possible` or `ambiguous` | names it, its class or its file, or cites its lines | `the answer relies on code that was only given as possibly what is meant` |
-| code that is cut, left out for lack of room, or a declared function without its body; a macro of which a definition is missing, cut, only noted or not established, unless the compiler recorded that it stands for nothing or that no build has its line | the same; for a part of a file without a name of its own, whatever it says | `the answer relies on code that was not given in full` |
-| what can handle queued work | says anything | `what can work later on what the function puts away was only found as possible` |
-| uses of a released member without `all_uses` | says anything | `not every use of the released member is known to keep no copy of it` |
-| a switch | names it, but doesn't say that the result depends on it | `the answer speaks of a switch without saying that it depends on it` |
+| The question was given | Gap begins with |
+|---|---|
+| code marked `possible` or `ambiguous` | `code for this question was only given as possibly what is meant` |
+| code that is cut, left out for lack of room, or a declared function without its body; a macro of which a definition is missing, cut, only noted or not established, unless the compiler recorded that it stands for nothing or that no build has its line | `code for this question was not given in full` |
+| what can handle queued work | `what can work later on what the function puts away was only found as possible` |
+| uses of a released member | `not every use of the released member is known to keep no copy of it` |
+| a switch, and the answer doesn't say with the fixed sentence that it depends on this one | `the code depends on a switch, and the answer does not say so` |
 
-The rationale, the limitations and the assumptions are read, for each model on its own. The name of the asked function with its class
-doesn't count as a name of other code. This is strict on purpose: some right passes stay open.
+It doesn't matter if the answer names the code: "the helper rejects it" rests on it too. An entry counts for every question about the
+function it was given for. So one uncertain entry keeps all of them open. This is strict on purpose: some right passes stay open.
+Callers have [rules of their own](#a-pass-that-rests-on-callers).
 
 #### Answers that depend on a switch
 
@@ -1115,7 +1119,7 @@ call it a pass would hide the switch. If an open answer speaks of a switch, a de
 whole source defines it exactly once, the follow-up turn gives that definition: at most three, the others are only named. The model may then answer
 `satisfied` with the fixed limitation `Holds only while NAME is as shipped.`
 
-- If both models say so and nothing else is missing, the question gets `final_outcome` and `disposition`
+- If both models say so with that sentence and nothing else is missing, the question gets `final_outcome` and `disposition`
   `depends_on_switch`, and the field `depends_on_switch` has the names.
 - It is **not a pass anywhere**. The row stays `cannot_verify` with a gap that says why, its coverage is partial, and
   `coverage.questions_that_depend_on_a_switch` counts it. The index does not project it as control evidence, the threat model does
