@@ -56596,7 +56596,7 @@
     "src/appsec_review/review/capability.py": "9480de68f5cc55c1b700f92fcef61c62c19d2f4c4829554048208516778db947",
     "src/appsec_review/review/cell_outcome.py": "5faa2e4d6bd897b497c86e52d7f6d5c9178e915fa3900ffeb0b04a25ee3946a8",
     "src/appsec_review/review/cell_retrieval.py": "8157e8348ac941ff2c1e1f42143ca518d7096feff96e2582e0b066d9897566a2",
-    "src/appsec_review/review/cells.py": "1415defd23212feafeb6722d2cc973e9cee6de39d7624daa980cbb02f769dc3c",
+    "src/appsec_review/review/cells.py": "8074bc022e570467a5fa379de86ee19a72f42f958c146e587323f1f94e8e2d79",
     "src/appsec_review/review/cert_weaknesses.py": "3b63d88c34d096e901068f9c7a0b5c35fc76da54aa0dcdc321aa73bd19209d02",
     "src/appsec_review/review/chain_composition/__init__.py": "b1d242861739f6b870dc863f344d4bd83e1c8304bc8e236a6bfadad47b854a2e",
     "src/appsec_review/review/chain_composition/contracts.py": "96bb31326b489cb45b734aaace292965ffbe5ab4bd73111103c5397ca805007d",

@@ -477,6 +477,18 @@ def test_a_debug_symbol_of_a_function_never_takes_its_lines_away(tmp_path, reque
     assert any("src/net.cpp:1" in note and "our own row" in note for note in answer["coverage_gaps"]) is named
 
 
+def test_lines_that_are_dropped_on_the_way_are_named(tmp_path, monkeypatch):
+    monkeypatch.setattr("appsec_review.review.cells.sanitize_retrieval_response",
+                        lambda tool, response, **_: {**response, "results": []})
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256, entities=("asr:symbol:" + "a" * 64,),
+                       scanner_blind=True,
+                       tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(ASKS), final(LEAD))
+    run(tmp_path, infer, core=CellCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert answer["results"] == [] and any("can't be shown" in note for note in answer["coverage_gaps"])
+
+
 @pytest.mark.parametrize(("request_", "status"), [
     ({"tool": "read_source", "parameters": {"locator": {"path": "a.js", "line": 1, "character": 1001}}}, "ok"),
     ({"tool": "read_source", "parameters": {"path": "a.js", "line": 1, "character": 1001}}, "ok"),

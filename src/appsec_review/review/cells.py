@@ -2397,6 +2397,9 @@ def _read_source(core: Any, tool: str, parameters: Mapping[str, Any], capability
             key: value for key, value in place.items() if key not in {"identity", "kind", "index", "name"}}}]}
     if capability.scanner_blind:
         response = sanitize_retrieval_response(tool, response, capability=capability, scanner_blind=True)
+    if not response.get("results") and not response.get("coverage_gaps"):
+        # Without a reason an empty answer would read as "there is nothing".
+        response = {**response, "coverage_gaps": ["the lines can't be shown here. This doesn't mean that there is nothing"]}
     return response
 
 
