@@ -70,6 +70,7 @@ class NextSource:
     notes: tuple[str, ...] = ()
     new: bool = False                   # an asker gets lines that it named and had not been shown
     answered: tuple[Want, ...] = ()
+    owed: bool = False                  # it has a place that decides the claim and that the last request had no room for
 
     @property
     def identities(self) -> tuple[str, ...]:
@@ -258,11 +259,14 @@ def texts_of(outcome: Any) -> tuple[str, ...]:
 
 
 def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequence[Lines], *, given: Lines,
-                read: Sequence[Lines], near: Sequence[str], indexes: Sequence[str], room: int) -> NextSource:
+                read: Sequence[Lines], near: Sequence[str], indexes: Sequence[str], room: int,
+                due: Sequence[tuple[str, int, int]] = ()) -> NextSource:
     """The rows for what the askers named, then the lines they had read before, within ``room`` bytes.
 
     ``shown`` holds, per asker, every line it has been shown, ``given`` what the next request holds anyway and ``read``
-    what each asker had read with its tools. Nothing in the rows says who asked or why.
+    what each asker had read with its tools. Nothing in the rows says who asked or why. ``due`` are the places that decide
+    the claim and that the last request had no room for: they come first, with at most half of the room when others were
+    asked for.
     """
     askers: dict[Want, set[int]] = {}
     use_in: dict[str, set[str]] = defaultdict(set)
@@ -280,6 +284,24 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
     for path, lines in given.items():
         held[path] |= lines
     left, new = room, False
+    for path, first, last in due:
+        file, _problem = reader.file(path)
+        if file is None:
+            continue
+        needed = {line for line in range(first, min(last, len(file.lines)) + 1) if file.lines[line - 1].strip()} - held[path]
+        if not needed:
+            continue
+        first, last = min(needed), max(needed)
+        row = reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM)) if left >= _LEAST else None
+        size = len(json.dumps(row, sort_keys=True, default=str))
+        if row is None or size > left - (room // 2 if askers else 0):
+            notes.append(f"no room for {path}:{first}-{last}; read_source gives it")
+            continue
+        rows.append(row)
+        left -= size
+        for lines in lines_shown([row]).values():
+            held[path] |= lines
+    owed = bool(rows)
     places = {want: place for want in askers if (place := _place(reader, want)) is not None}
     # The shortest places first, so that one long function does not take the room of several short ones.
     size = {want: last - first for want, (_file, first, last) in places.items()}
@@ -323,7 +345,7 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
             for path, lines in got.items():
                 held[path] |= lines
         answered.append(want)
-    if not new:
+    if not new and not owed:
         return NextSource(notes=tuple(dict.fromkeys(notes)), answered=tuple(answered))
     for path, first, last in _read_before(read, held):
         file, _problem = reader.file(path)
@@ -334,7 +356,7 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
         row = reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM))
         rows.append(row)
         left -= len(json.dumps(row, sort_keys=True, default=str))
-    return NextSource(tuple(rows), tuple(dict.fromkeys(notes)), True, tuple(answered))
+    return NextSource(tuple(rows), tuple(dict.fromkeys(notes)), new, tuple(answered), owed)
 
 
 def _place(reader: SourceReads, want: Want) -> tuple[Any, int, int] | None:

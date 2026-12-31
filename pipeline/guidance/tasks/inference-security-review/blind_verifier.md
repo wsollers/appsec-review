@@ -1,9 +1,9 @@
 ---
 id: blind_verifier
-version: 4
+version: 6
 roles: ["independent_verifier"]
 requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "resolve_evidence", "trace"]
-max_tokens: 1050
+max_tokens: 1400
 ---
 ## Question
 For the neutral hypothesis and `affected` constructs in the task input, independently verify every
@@ -35,6 +35,20 @@ with its definition and all its uses. It also has the code where graph and synta
    the entry to the operation. Where `read_source` did not have the code of a step either, answer
    `unresolved` and name its file and lines or its function under `missing`; never fill in code you have
    not seen.
+4. The check may be far from the claimed code. For each value the claim depends on (size, index, count,
+   offset, pointer, state) answer in `why`: where does it enter the program, what checks it there, and does
+   EVERY path to the claimed code pass that check, with the value unchanged in between?
+   `where_the_value_is_checked` lists what a search found: `checks` that leave or limit, comparisons, code
+   that sets the value and code that reads it from raw data. It is not complete; without it, look yourself.
+   - A check elsewhere prevents this: answer `contradicts` only with the check's `file:line` and the lines
+     of every path from it to the claimed code. A writer, caller or entry point that you have not seen may
+     go around the check: then do not answer `contradicts`.
+   - Code you cannot read (not shown, generated, in no index, under `not_known`): answer `unresolved` only if
+     it could decide this claim and the source you have gives a concrete reason, such as a call there that
+     checks this value; name both under `missing`. A header or file that nobody can read is no reason by
+     itself. `generated_code` marks generated code that you do have.
+   - No such check: before `supports`, read each entry marked as not shown. Cite the `file:line` where the
+     value enters and of the code that passes it on unchecked, and say why each listed check does not help.
 When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
 `find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
 `stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks

@@ -63,6 +63,7 @@ class PanelOutcome(StrEnum):
     NONE_ANSWERED = "no_verifier_answered"
     ONLY_FINDERS = "verifiers_are_finders"
     RULED_OUT = "confirmed_then_ruled_out"       # set after the decision: the dependency's version is not affected
+    CHECK_UNREAD = "confirmed_with_a_check_elsewhere_unread"      # set after the decision too
 
 
 CONFIRMING_DISPOSITIONS = frozenset({"confirmed", "supported"})
@@ -118,9 +119,9 @@ def record_answer(answer: VerifierAnswer) -> dict[str, Any]:
             "disposition": answer.disposition, **({"missing": list(answer.missing)} if answer.missing else {})}
 
 
-def answer_from_row(row: Mapping[str, Any]) -> VerifierAnswer | None:
+def answer_from_row(row: Mapping[str, Any], key: str = "verifier") -> VerifierAnswer | None:
     """The answer an independence row carries, or ``None`` for a row of a review with one verifier."""
-    value = row.get("verifier")
+    value = row.get(key)
     if not isinstance(value, Mapping):
         return None
     blind = value["blind"] is True and ("audit" not in row or blindness_receipt_passed(row["audit"]))
@@ -242,6 +243,12 @@ class PanelDecision:
 def _citation(relation: EvidenceRelation) -> dict[str, str]:
     return {"predicate": relation.predicate.value, "relation_id": relation.relation_id,
             "entity_id": relation.entity_id, "locator": relation.locator}
+
+
+def located(relation: EvidenceRelation) -> tuple[str, int, int] | None:
+    """The path and lines of a citation."""
+    match = _LOCATED.match(relation.locator)
+    return None if match is None else (match["path"], int(match["start"]), int(match["end"]))
 
 
 def _location(relation: EvidenceRelation) -> tuple[str, str, int, int] | None:
@@ -421,11 +428,15 @@ def _standing_look(answers: Sequence[VerifierAnswer]) -> int:
     return positions[0] if positions else 0
 
 
+def standing_answer(answers: Sequence[VerifierAnswer]) -> VerifierAnswer | None:
+    """The answer of one verifier that counts."""
+    return next((item for item in answers if item.position == _standing_look(answers)), None)
+
+
 def standing_answers(panel: VerifierPanel) -> list[VerifierAnswer]:
     """One answer per configured verifier: the one that counts."""
     by_slot = [[item for item in panel.answers if item.slot == slot.name] for slot in panel.slots]
-    return [next(item for item in answers if item.position == _standing_look(answers))
-            for answers in by_slot if answers]
+    return [answer for answers in by_slot if (answer := standing_answer(answers)) is not None]
 
 
 def _verdict(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: Sequence[EvidenceRelation],

@@ -582,12 +582,13 @@ def _verifier_box(document: Mapping[str, Any]) -> Box:
     """The claims on which the verifiers have no joint result, apart from the findings."""
     rows, chains = verifier_results_view.table_rows(document), verifier_results_view.chain_lines(document)
     items: list[Any] = [_fields(verifier_results_view.summary_lines(document)),
-                        Para(verifier_results_view.NOTE, muted=True)]
+                        Para(verifier_results_view.note(document), muted=True)]
     if rows:
         items.append(_table(verifier_results_view.HEADINGS, rows, (.28, .16, .56)))
     if chains:
         items.append(_bullets(chains))
-    return Box(BoxKind.GAP if rows or chains else BoxKind.RESULT, verifier_results_view.TITLE, items=tuple(items))
+    return Box(BoxKind.GAP if rows or chains else BoxKind.RESULT, verifier_results_view.title(document),
+               items=tuple(items))
 
 
 def _library_box(document: Mapping[str, Any]) -> Box:

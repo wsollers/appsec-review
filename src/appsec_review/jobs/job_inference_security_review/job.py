@@ -2018,13 +2018,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             irc_gap = bool(irc_verification.gaps)
             unit.job.events.write("INFERENCE_INDEPENDENT_CLUB_VERIFIED", **irc_verification.counts,
                                   gaps=len(irc_verification.gaps))
-        if len(settings.verifier_slots()) > 1:
-            club_report = None if irc_verification is None else _read(unit.job.run_root, irc_verification.report_ref)
+        club_report = None if irc_verification is None else _read(unit.job.run_root, irc_verification.report_ref)
+        club_rows = () if club_report is None else club_report["propositions"]
+        if verifier_results_view.needed(settings.verifier_slots(), adjudications, club_rows):
             results_ref = _write(unit, verifier_results_view.FILE_NAME, verifier_results_view.build(
                 run_id=unit.job.run_id, ledger_head_sha256=projection.head, slots=settings.verifier_slots(),
                 adjudications=adjudications,
                 titles={claim_id: view.claim.statement for claim_id, view in projection.claims.items()},
-                club=() if club_report is None else club_report["propositions"],
+                club=club_rows,
                 chains=verified_chain_manifest["items"]), artifact=SCORES_AND_FINDINGS)
             handoff["verifier_results"] = {"path": results_ref["path"], "sha256": results_ref["sha256"]}
             schemas.validate("handoff", handoff)

@@ -25,6 +25,8 @@ from appsec_review.review.team_contracts import (
     BlueClaimClassification,
     BlueClaimSummary,
 )
+from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts
+from appsec_review.review.verifier_models import DISAGREES
 from appsec_review.review.verifier_pair import (
     CONFIRMED_OUTCOMES, DECISION_RULE_VERSION, PanelDecision, PanelOutcome, VerifierPanel, decide,
 )
@@ -68,6 +70,7 @@ _BASE_POLICY_DOCUMENT: dict[str, Any] = {
     "rows": [row.value for row in DecidingRow],
     "contradiction_states": [[p.value, s.value] for p, s in _CONTRADICTION_STATES],
     "counted_admissibility": ["direct", "direct_for_mapped_predicate"], "requires_complete": True,
+    "limits": list(LIMIT_RULE_VERSIONS),
 }
 
 POLICY_SHA256 = sha256_hex(_BASE_POLICY_DOCUMENT)
@@ -125,6 +128,17 @@ class Adjudication:
     # ``independent-verifiers/3``: what each configured verifier answered and how they were joined. ``None`` for a
     # review with one verifier, whose record is unchanged.
     verifier_panel: Mapping[str, Any] | None = None
+    # ``verifier-objection/1``: the only verifier rejects the claim and its citations do not prove that.
+    verifier_objection: Mapping[str, Any] | None = None
+    # Checks outside the claimed code that limited the outcome (``verifier_facts``).
+    checks_elsewhere: Mapping[str, Any] | None = None
+
+    @property
+    def supported_but_for_the_objection(self) -> bool:
+        """Whether the claim would be confirmed or supported if its only verifier did not disagree."""
+        outcomes = {status.outcome for status in self.predicates if status.required}
+        return (self.verifier_objection is not None and PredicateOutcome.SATISFIED in outcomes
+                and not outcomes & {PredicateOutcome.CONFLICTED, PredicateOutcome.CONTRADICTED})
 
     @property
     def gap_ids(self) -> tuple[str, ...]:
@@ -273,7 +287,8 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
                judge_verdicts: Sequence[JudgeVerdict] = (),
                r3_tiebreak_enabled: bool = False,
                blindness_receipt: object = _UNSET_BLINDNESS,
-               verifier_panel: VerifierPanel | None = None) -> Adjudication:
+               verifier_panel: VerifierPanel | None = None,
+               verifier_facts: VerifierFacts | None = None) -> Adjudication:
     """Apply the R5 table to ``claim``; the first matching row wins.
 
     ``existing_claim_ids`` are canonical claims adjudicated earlier in canonical order.
@@ -289,6 +304,11 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     replaces rows 3 to 7: every verifier confirms the same fault -> row 5, every one rejects -> row 4, anything
     else -> row 7 with a named gap. When all confirm but no machine check could judge the missing bound they cite,
     the claim is row 6, supported, and its gap names that check. A judge verdict cannot change it.
+
+    ``verifier_facts`` only ever keep a claim open. When the only verifier of the review rejects the claim and its
+    citations do not prove that, rows 5 and 6 become row 7. A confirmed claim with an unread check where its value
+    comes in, or whose value is filled by code that no index has, is row 6; its missing guard then counts as
+    unresolved, since nobody saw whether that code has one. A contradiction that rests on a check elsewhere, not shown to cover every path, is not counted.
     """
     rehomed_from = tuple(sorted(set(rehomed_from)))
     if (rehomed_to is None) != (not rehomed_from):
@@ -308,6 +328,13 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     active_policy = policy_sha256(warrant_policy_enabled=use_warrants, r3_tiebreak_enabled=use_tiebreak,
                                   verifier_panel=verifier_panel is not None)
     required = obligations.required_predicates_for(claim)
+    relations = list(relations)
+    recorded, not_covering = relations, {}
+    if verifier_facts is not None and (doubtful := verifier_facts.not_covering(relations)):
+        not_covering = {item.relation_id: doubtful[item.relation_id]
+                        for item in _counted_by_warrant(relations, warrant_map)
+                        if item.relation_id in doubtful and item.provenance is None and satisfies(item)}
+        relations = [item for item in relations if item.relation_id not in not_covering]
     panel: PanelDecision | None = None
     if verifier_panel is not None:
         relations = list(relations)
@@ -367,6 +394,30 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
             panel is None or panel.machine_check_gap is None):
         gaps.extend(gap("missing_direct_evidence", predicate)
                     for predicate in required_with(PredicateOutcome.UNRESOLVED))
+    objection = elsewhere = None
+    if verifier_facts is not None and row not in {
+            DecidingRow.DUPLICATE, DecidingRow.OUT_OF_SCOPE, DecidingRow.DIRECT_CONTRADICTION}:
+        found = {}
+        if not_covering:
+            gaps.append(gap(verifier_facts.not_covering_gap(not_covering.values())))
+            found = {"not_counted": sorted(not_covering), "not_covered": list(verifier_facts.not_covered)}
+        if verifier_facts.unread and row in {DecidingRow.CONFIRMED, DecidingRow.SUPPORTED}:
+            if row is DecidingRow.CONFIRMED or panel is not None and panel.machine_check_gap:
+                found["unread"] = list(verifier_facts.unread)
+            statuses = tuple(replace(status, outcome=PredicateOutcome.UNRESOLVED) if (
+                status.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and status.outcome is PredicateOutcome.SATISFIED)
+                else status for status in statuses)
+            row, state = ((DecidingRow.SUPPORTED, ClaimState.SUPPORTED) if required_with(PredicateOutcome.SATISFIED) else
+                          (DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE))
+            gaps.append(gap(verifier_facts.unread_gap))
+        if verifier_facts.gaps:
+            found["not_read"] = list(verifier_facts.gaps)
+            gaps.append(gap(verifier_facts.not_read_gap))
+        elsewhere = found or None
+        if (objection := verifier_facts.objection_record(recorded)) is not None:
+            if row in {DecidingRow.CONFIRMED, DecidingRow.SUPPORTED}:
+                row, state = DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE
+            gaps.append(gap(DISAGREES))
     gaps.sort(key=lambda item: item.gap_id)
     linked = (verifier_gap.gap_id,) if verifier_gap is not None else ()
     body = {
@@ -383,13 +434,20 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     panel_record = None
     if panel is not None:
         panel_record = {**panel.to_json(), "overruled_relation_ids": overruled}
+        if elsewhere is not None and "unread" in elsewhere:
+            panel_record["outcome"] = PanelOutcome.CHECK_UNREAD.value
         body["verifier_panel"] = panel_record
+    if objection is not None:
+        body["verifier_objection"] = objection
+    if elsewhere is not None:
+        body["checks_elsewhere"] = elsewhere
     return Adjudication(
         adjudication_id=make_id("adjudication", 1, body), claim_id=claim.claim_id,
         prior_state=ClaimState(prior_state), state=state, deciding_row=row, predicates=statuses,
         verifier_independent=effective_independent, duplicate_of=duplicate_of, gaps=tuple(gaps),
         counted_relation_ids=counted, policy_sha256=active_policy, linked_gap_ids=linked,
         rehomed_from=rehomed_from, rehomed_to=rehomed_to, verifier_panel=panel_record,
+        verifier_objection=objection, checks_elsewhere=elsewhere,
     )
 
 

@@ -1,7 +1,11 @@
 """Source of the places that ``review.reach_judgments`` and ``review.reach_outside_code`` ask about, from one run's indexes."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import re
+import sqlite3
+import sys
+import threading
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from functools import cached_property, lru_cache
@@ -12,6 +16,7 @@ from appsec_review.interchange import path_gap_records
 from appsec_review.reachability.store import short_name
 from appsec_review.retrieval.cfg_index import syntax_shards
 from appsec_review.review.cited_code import Cited, CitedCode, FileFunctions
+from appsec_review.retrieval.core import search_expression
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, SourceBlock, _File
@@ -33,6 +38,7 @@ BYTECODE, BUILT_FILE, LIBRARY, NO_PLACE_NAMED = "bytecode_without_source", "buil
 _DETAIL_CHARS = 300
 
 _INDEXED_CHARACTERS = 131_072       # of a file's text (retrieval.index); a search doesn't see the rest
+_KEPT_ROWS = 200_000                # file rows that are kept: path and identity
 
 
 _FILES_IN_MEMORY = 128              # whose functions are kept; what is cited comes back to the same files
@@ -50,6 +56,14 @@ class AcceptedFunctionSources(AcceptedLookSources):
         super().__init__(core, settings=FirstCheckSettings(), secret_paths=secret_paths, job_id=job_id,
                          memory_bytes=memory_bytes)
         self._functions = lru_cache(maxsize=_FILES_IN_MEMORY)(self._read_functions)
+        self._file_rows: dict[str, tuple[str, str]] = {}
+        self._words_lock = threading.Lock()
+        self._long_words: dict[str, str | None] | None = None
+        self._known_files: tuple[dict[str, int], bool] | None = None
+
+    def ran_out(self) -> int:
+        """How many lookups of this thread have run out of time so far. Nothing that one of them was part of is kept."""
+        return 0
 
     def block(self, path: str, first: int, last: int, *, name: str, limit: int, around: int | None = None
               ) -> SourceBlock | None:
@@ -129,6 +143,28 @@ class AcceptedFunctionSources(AcceptedLookSources):
 
     def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
         """The files with the word, maybe as part of a longer one or in another case, and whether these are all."""
+        paths, searched = self._indexed_with(word)
+        _files, complete = self._source_files
+        single = re.fullmatch(r"\w+", word) is not None
+        for path, words in self._words_of_long_files().items():
+            if words is None:
+                complete = False
+            elif word in words if single else any(word in line for line in self.text(path) or ()):
+                paths.add(path)
+        return tuple(sorted(paths - {""})), complete and searched
+
+    def _indexed_with(self, word: str) -> tuple[set[str], bool]:
+        """The files whose indexed text has the word, and whether these are all.
+
+        A common word is in most files. The pages of ``core.search`` rank all of them again for each page, so the
+        index is read directly where this process has it.
+        """
+        if self._source_shards is not None:
+            if not (expression := search_expression(word)):
+                return set(), False
+            return {sys.intern(str(row[0])) for shard in self._opened_source() for row in shard.execute(
+                "SELECT l.path FROM search_fts f JOIN entities e ON e.identity = f.identity AND e.kind = 'source_file' "
+                "JOIN locations l ON l.entity_id = e.identity WHERE search_fts MATCH ?", (expression,))}, self._source_whole
         gaps: set[str] = set()
 
         def search(**parameters: Any) -> Mapping[str, Any]:
@@ -137,21 +173,67 @@ class AcceptedFunctionSources(AcceptedLookSources):
             return answer
 
         rows, cut = self._rows(search, pages=None, kinds=("source_file",), indexes=("source",))
-        paths = {str((row.get("location") or {}).get("path") or "") for row in rows}
-        long, complete = self._long_files
-        for path in long:
-            if (lines := self.text(path)) is None:
-                complete = False
-            elif any(word in line for line in lines):
-                paths.add(path)
-        return tuple(sorted(paths - {""})), complete and cut is None and gaps <= _NO_SOURCE_THERE
+        return {str((row.get("location") or {}).get("path") or "") for row in rows}, cut is None and gaps <= _NO_SOURCE_THERE
 
     @cached_property
-    def _long_files(self) -> tuple[tuple[str, ...], bool]:
-        """The files that the source index may have only the beginning of, and whether these are all."""
+    def _source_shards(self) -> tuple[Mapping[str, Any], ...] | None:
+        """The parts of the source index on disk. ``None``: the core has no such files."""
+        indexes = getattr(self.core, "indexes", None)
+        if getattr(self.core, "run_root", None) is None or not isinstance(indexes, Mapping) or "source" not in indexes:
+            return None
+        shards = tuple(indexes["source"])
+        return shards if all(isinstance(shard, Mapping) and shard.get("relative_path") for shard in shards) else None
+
+    def _opened_source(self) -> Iterator[sqlite3.Connection]:
+        for shard in self._source_shards or ():
+            with closing(open_shard(self.core.run_root, shard)) as opened:
+                yield opened
+
+    @cached_property
+    def _source_whole(self) -> bool:
+        """Whether the source index says that it has every file."""
+        gaps = {str(gap) for shard in self._source_shards or () for gap in shard.get("gaps") or ()}
+        for shard in self._opened_source():
+            gaps.update(str(row[0]) for row in shard.execute(
+                "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
+        return {gap.rpartition(" ")[2] for gap in gaps} <= _NO_SOURCE_THERE
+
+    @property
+    def _source_files(self) -> tuple[dict[str, int], bool]:
+        """The files of the source index with their size, and whether these are all."""
+        if self._known_files is not None:
+            return self._known_files
+        before = self.ran_out()
+        found = self._read_source_files()
+        if self.ran_out() == before:
+            self._known_files = found
+        return found
+
+    def _read_source_files(self) -> tuple[dict[str, int], bool]:
+        if self._source_shards is not None:
+            return {str(row[0]): row[1] for shard in self._opened_source() for row in shard.execute(
+                "SELECT l.path, l.end_byte - l.start_byte FROM entities e JOIN locations l ON l.entity_id = e.identity "
+                "WHERE e.kind = 'source_file'")}, True
         rows, cut = self._rows(self.core.find, pages=None, kind="source_file", indexes=("source",))
-        return tuple(sorted(str(row["location"]["path"]) for row in rows
-                            if row["location"]["end_byte"] - row["location"]["start_byte"] > _INDEXED_CHARACTERS)), cut is None
+        found = [row["location"] for row in rows if (row.get("location") or {}).get("path")]
+        return {str(at["path"]): (at.get("end_byte") or 0) - (at.get("start_byte") or 0) for at in found}, cut is None
+
+    def _words_of_long_files(self) -> Mapping[str, str | None]:
+        """The different words of each file that the source index may have only the beginning of, as one text.
+
+        They are read once for all searches. ``None``: unreadable."""
+        with self._words_lock:
+            if self._long_words is not None:
+                return self._long_words
+            before = self.ran_out()
+            files, _complete = self._source_files
+            found = {
+                path: "\n".join(sorted({word for line in lines for word in re.findall(r"\w+", line)}))
+                if (lines := self.text(path)) is not None else None
+                for path in sorted(path for path, size in files.items() if size > _INDEXED_CHARACTERS)}
+            if self.ran_out() == before:
+                self._long_words = found
+            return found
 
     def facts(self, lead: Lead) -> dict[str, Any]:
         """What a question about the lead says of it, as fields of its item."""
@@ -185,6 +267,8 @@ class AcceptedFunctionSources(AcceptedLookSources):
         return {"reason": NO_PLACE_NAMED}
 
     def _code_file(self, path: str, name: str) -> _File | None:
+        if not name and (known := self._file_rows.get(path)) is not None:
+            return self._related_file(*known)[0]
         rows, _cut = self._rows(self.core.find, kind="symbol", path=path, indexes=("graph",))
         if not rows and name:
             rows, cut = self._rows(self.core.find, pages=None, kind="symbol", name=name, indexes=("graph",))
@@ -196,7 +280,13 @@ class AcceptedFunctionSources(AcceptedLookSources):
         for row in rows:
             location = row.get("location") or {}
             if location.get("path"):
-                return self._related_file(str(location["path"]), row["identity"])[0]
+                found = str(location["path"]), str(row["identity"])
+                file = self._related_file(*found)[0]
+                if file is not None and not name:
+                    if len(self._file_rows) >= _KEPT_ROWS:
+                        self._file_rows.clear()
+                    self._file_rows[path] = found
+                return file
         return None
 
 

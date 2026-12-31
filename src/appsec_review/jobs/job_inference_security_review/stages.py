@@ -51,6 +51,7 @@ from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreReq
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
 from appsec_review.review.verifier_models import VerifierSlot, machine_check_missing, package_label
+from appsec_review.review.verifier_facts import VerifierFacts, objection_count
 from appsec_review.review.verifier_pair import PanelOutcome, VerifierPanel, panel_counts, panel_of, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
@@ -303,7 +304,8 @@ def adjudication_json(item: Adjudication, round_index: int = 0) -> dict[str, Any
             "counted_relation_ids": list(item.counted_relation_ids), "gap_ids": list(item.gap_ids),
             "policy_sha256": item.policy_sha256,
             "rehomed_from": list(item.rehomed_from), "rehomed_to": item.rehomed_to,
-            **({"verifier_panel": dict(item.verifier_panel)} if item.verifier_panel is not None else {})}
+            **{name: dict(value) for name in ("verifier_panel", "verifier_objection", "checks_elsewhere")
+               if (value := getattr(item, name)) is not None}}
 
 
 _SCA_TIER_PRIORITY: Mapping[str, int] = {
@@ -574,8 +576,11 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                               verifier_cell_ids=verifier_cell_ids,
                               judge_verdicts=projection.judge_verdicts.get(claim_id, ()),
                               r3_tiebreak_enabled=r3_tiebreak_enabled,
-                              verifier_panel=VerifierPanel.from_rows(verifier_slots, verifiers))
-        if claim_sca_tier in _SCA_REFUTED_TIERS and decision.state in (ClaimState.CONFIRMED, ClaimState.SUPPORTED):
+                              verifier_panel=VerifierPanel.from_rows(verifier_slots, verifiers),
+                              verifier_facts=VerifierFacts.from_rows(verifier_slots, verifiers))
+        if claim_sca_tier in _SCA_REFUTED_TIERS and (
+                decision.state in (ClaimState.CONFIRMED, ClaimState.SUPPORTED)
+                or decision.supported_but_for_the_objection):
             target_refuted = (
                 ClaimState.NOT_REACHABLE
                 if claim_sca_tier == "unbuilt_optional_module"
@@ -606,6 +611,7 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                         for record in records if record["rehomed_to"] is not None},
             "adjudications": records, "states": dict(sorted(counts.items())),
             **({"verifier_decisions": panel_counts(records)} if len(verifier_slots) > 1 else {}),
+            **({"verifier_objections": objections} if (objections := objection_count(records)) else {}),
             "ledger_shard": {"events": receipt.event_count, "sha256": file_sha256(ledger_path)}}
 
 
