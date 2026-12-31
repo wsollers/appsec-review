@@ -11,6 +11,8 @@ import sys
 import tomllib
 from typing import TYPE_CHECKING, Any
 
+from appsec_review.storage import run_folder
+
 from .binary_index import convert
 from .export import load_export
 from .published import database_lock, publish_stores
@@ -84,7 +86,7 @@ def main(arguments: list[str] | None = None) -> int:
     command = commands.add_parser("import", help="take over the published store of another host or metadata folder, if a run "
                                   "would build the same one")
     command.add_argument("--from", dest="source", type=Path, required=True, help="its folder program-stores/DATABASE-IDENTITY")
-    command.add_argument("--run", type=Path, required=True, help="folder of a run whose CodeQL job has finished")
+    command.add_argument("--run", type=run_folder, required=True, help="folder of a run whose CodeQL job has finished")
     command.add_argument("--metadata-root", type=Path, required=True, help="the metadata folder beside the runs")
     command = commands.add_parser("binary-evidence", help="write what a peelf-index export of a linked binary says about calls")
     command.add_argument("--index", type=Path, required=True, help="folder of a peelf-index export in mode audit")

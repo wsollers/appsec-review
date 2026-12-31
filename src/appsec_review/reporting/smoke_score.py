@@ -73,6 +73,7 @@ from appsec_review.review.independent_club import (
 from appsec_review.review.team_contracts import (
     BLUE_ADJUDICATION_SUMMARY_SCHEMA, HUNT_SCOPE_ACCOUNTING_SCHEMA, SAST_ALERT_ACCOUNTING_SCHEMA,
 )
+from appsec_review.storage import run_folder
 from appsec_review.storage.shared import safe_path
 
 SCHEMA = "appsec-review/smoke-score/1"
@@ -3717,14 +3718,14 @@ def write_outputs(run_dir: Path, document: Mapping[str, Any], summary: str) -> t
 def main(argv: Sequence[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(prog="smoke-score", description=__doc__.splitlines()[0])
-    parser.add_argument("--run", required=True, help="run directory, e.g. runs/2026-11-14-0005")
+    parser.add_argument("--run", required=True, type=run_folder, help="run directory, e.g. runs/2026-11-14-0005")
     parser.add_argument("--answer-key", default=None, help="the smoke answer key (appsec-review/smoke-answer-key/1); "
                                                            "without it only the structural checks run")
     parser.add_argument("--decision-quality", type=Path, metavar="DIR",
                         help="instead export operator-only decision accounting to a new directory outside the run")
     parser.add_argument("--decision-labels", type=Path, metavar="JSON",
                         help="independent post-run judgments bound to this --decision-quality measurement")
-    parser.add_argument("--decision-baseline", type=Path, metavar="RUN",
+    parser.add_argument("--decision-baseline", type=run_folder, metavar="RUN",
                         help="completed baseline run for a paired decision-quality comparison against --run")
     parser.add_argument("--baseline-labels", type=Path, metavar="JSON",
                         help="independent decision-labels/2 bound to --decision-baseline")
@@ -3737,7 +3738,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true", help="do not print the summary")
     arguments = parser.parse_args(argv)
     import sys
-    run_dir = Path(arguments.run)
+    run_dir = arguments.run
     if arguments.decision_labels is not None and arguments.decision_quality is None:
         parser.error("--decision-labels requires --decision-quality")
     if arguments.decision_baseline is not None or arguments.baseline_labels is not None:

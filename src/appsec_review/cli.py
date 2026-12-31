@@ -701,6 +701,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     config = load_config(args.config, profile=args.profile, compiler_target=compiler,
                          collection_only=collection_only, no_build=no_build,
                          cbmc=cbmc, _use_cbmc_env=use_cbmc_env)
+    if args.command in {"export-github", "logs", "metrics", "plan-tools"}:
+        from appsec_review.storage import refuse_archived
+        refuse_archived(config.runtime.runs_dir / args.run_id)
     if args.command == "export-github":
         if not args.run_id or args.run_id in {".", ".."} or "/" in args.run_id or "\\" in args.run_id:
             parser().error(f"invalid --run-id: {args.run_id!r}")

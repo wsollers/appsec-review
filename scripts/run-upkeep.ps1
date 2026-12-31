@@ -10,7 +10,8 @@ Without switches it only shows what it would do. With -Apply it
 - stops the Dagster stack, Docker and WSL, compacts the WSL disk and starts everything again,
 - checks that a review could start and writes a receipt.
 The last three happen only when they are needed. It refuses while the machine is in use or somebody
-placed a hold. No administrator rights are needed.
+placed a hold, and deletes or stops something only after nothing was running for -QuietMinutes.
+No administrator rights are needed.
 See docs/operations/run-archive-and-disk-upkeep.md.
 .EXAMPLE
 scripts\run-upkeep.ps1
@@ -23,7 +24,9 @@ scripts\run-upkeep.ps1 -Restore 2026-01-02-0001
 param(
     [switch]$Apply,
     [switch]$Unattended,
+    [uint32]$QuietMinutes = 15,
     [string[]]$Also = @(),
+    [string[]]$Except = @(),
     [string]$Restore = '',
     [string]$Into = '',
     [switch]$Schedule,
@@ -38,10 +41,11 @@ $ErrorActionPreference = 'Stop'
 $TaskName = 'AppSec-Review-Upkeep'
 $KeepaliveTask = 'AppSec-Review-WSL-Keepalive'
 $StateFolder = Join-Path $env:LOCALAPPDATA 'AppSecReview\upkeep'
-$QuietMinutes = 15      # an unattended pass deletes a run or stops WSL only after this long without any work in it
 $ConnectPauses = @(5, 15, 30, 60)
 $DiskWaitSeconds = 120  # WSL releases its disk a moment after it was shut down
 $Refusal = @()
+$StartProblems = @()
+$Selection = @($Also | ForEach-Object { '--also', $_ }) + @($Except | ForEach-Object { '--except', $_ })
 
 function Write-Step([string]$Text) { Write-Host "[run-upkeep] $Text" }
 
@@ -114,14 +118,20 @@ function Invoke-Upkeep([string[]]$Arguments) {
     [pscustomobject]@{ Code = $done.Code; Last = $done.Last; Result = Read-Json $file }
 }
 
-function Invoke-WithToken([scriptblock]$Action) {
+function Get-StoredToken {
     # The archive account's sign-in on Windows; WSL needs none of its own.
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { return }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & gh auth token --hostname github.com --user ($Repository -split '/')[0] 2>$null
+    $ErrorActionPreference = $previous
+}
+
+function Invoke-WithToken([scriptblock]$Action) {
     $before = $env:GH_TOKEN, $env:WSLENV
     try {
-        $previous = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        $token = & gh auth token --hostname github.com --user ($Repository -split '/')[0] 2>$null
-        $ErrorActionPreference = $previous
+        $token = Get-StoredToken
+        if (-not $token) { $token = $env:GH_TOKEN }     # a chat or workflow brings its own
         if ($token) {
             $env:GH_TOKEN = $token
             $env:WSLENV = (@($env:WSLENV, 'GH_TOKEN/u') | Where-Object { $_ }) -join ':'
@@ -169,8 +179,25 @@ namespace AppSecReview {
 }
 
 function Get-OtherDistros {
-    @(Invoke-Wsl @('--list', '--running', '--quiet') | ForEach-Object { $_.Trim() } |
-        Where-Object { $_ -match '^[\w.-]+$' -and $_ -ne $Disk.Distro })
+    $listed = @(Invoke-Wsl @('--list', '--running', '--quiet') | ForEach-Object { $_.Trim() })
+    if ($LASTEXITCODE -ne 0) { throw "the running WSL distributions can't be listed: $($listed -join ' ')" }
+    @($listed | Where-Object { $_ -and $_ -ne $Disk.Distro })
+}
+
+function Test-InUse([uint32]$Minutes) {
+    # What can't be checked counts as in use. The reasons are in $Refusal.
+    $idle = Invoke-Upkeep (@('idle') + $(if ($Minutes) { @('--minutes', "$Minutes") }))
+    if ($idle.Code -eq 3) { return $true }
+    $reason = if ($idle.Code -ne 0) { "it can't be checked whether WSL is in use: $($idle.Last)" } else {
+        try {
+            $others = Get-OtherDistros
+            if ($others) { "other WSL distributions are running: $($others -join ', ')" }
+        } catch { "$_" }
+    }
+    if (-not $reason) { return $false }
+    $script:Refusal = @($reason)
+    Write-Step "refused: $reason"
+    $true
 }
 
 function Stop-Wsl {
@@ -221,15 +248,8 @@ function Get-Room($Result) {
 }
 
 function Invoke-DiskPass($Receipt, $Room) {
-    # Returns 'refused' when something is in use; then nothing was changed.
-    $idle = @('idle') + $(if ($Unattended) { @('--minutes', "$QuietMinutes") })
-    if ((Invoke-Upkeep $idle).Code -ne 0) { return 'refused' }
-    $others = Get-OtherDistros
-    if ($others) {
-        $script:Refusal = @("other WSL distributions are running: $($others -join ', ')")
-        Write-Step "refused: $Refusal"
-        return 'refused'
-    }
+    # Returns 'refused' when something is in use; then Docker and WSL run as before.
+    if (Test-InUse $QuietMinutes) { return 'refused' }
     $images = Invoke-Upkeep @('images', '--apply')
     if ($images.Code -eq 3) { return 'refused' }
     if ($images.Code -ne 0) { $Receipt.problems += "images: $($images.Last)" }
@@ -238,6 +258,7 @@ function Invoke-DiskPass($Receipt, $Room) {
     $marker = Join-Path $StateFolder 'restarting'
     Write-Json $marker @{ since = [DateTime]::UtcNow.ToString('o') }
     $stopped = $true
+    $outcome = 'done'
     $compacted = @{ ok = $false; empty_bytes = 0; at = [DateTime]::UtcNow.ToString('o') }
     try {
         $stop = Invoke-Upkeep @('stop')
@@ -251,15 +272,18 @@ function Invoke-DiskPass($Receipt, $Room) {
         Write-Step 'Marking the empty space in the WSL disk'
         $trim = Invoke-Linux @('fstrim', '-av') -Root
         if ($trim.Code -ne 0) { throw "fstrim failed: $($trim.Last)" }
-        Write-Step "Compacting $($Disk.Path); WSL is off meanwhile, this can take more than an hour"
-        Stop-Wsl
-        Invoke-Compaction $Disk.Path
-        $size = (Get-Item -LiteralPath $Disk.Path).Length
-        $compacted.ok = $true
-        $compacted.empty_bytes = [Math]::Max([long]0, $size - ($Room.Size - $Room.Empty))
-        $Receipt.disk_after_bytes = $size
-        $Receipt.disk_freed_bytes = $Room.Size - $size
-        Write-Step "The disk file shrank from $(Format-GiB $Room.Size) to $(Format-GiB $size)"
+        # Somebody may have started work since the first check; wsl --shutdown would end it.
+        if (Test-InUse 0) { $outcome = 'refused' } else {
+            Write-Step "Compacting $($Disk.Path); WSL is off meanwhile, this can take more than an hour"
+            Stop-Wsl
+            Invoke-Compaction $Disk.Path
+            $size = (Get-Item -LiteralPath $Disk.Path).Length
+            $compacted.ok = $true
+            $compacted.empty_bytes = [Math]::Max([long]0, $size - ($Room.Size - $Room.Empty))
+            $Receipt.disk_after_bytes = $size
+            $Receipt.disk_freed_bytes = $Room.Size - $size
+            Write-Step "The disk file shrank from $(Format-GiB $Room.Size) to $(Format-GiB $size)"
+        }
     } catch {
         $Receipt.problems += "compaction: $_"
         Write-Step "FAILED: $_"
@@ -269,13 +293,13 @@ function Invoke-DiskPass($Receipt, $Room) {
             $problems = Start-Everything
             $Receipt.problems += $problems
             $Receipt.review_could_start = -not $problems
-            Write-Json (Join-Path $StateFolder 'compaction.json') $compacted
+            if ($outcome -eq 'done') { Write-Json (Join-Path $StateFolder 'compaction.json') $compacted }
         }
     }
     if ($compacted.ok) {
         $null = Invoke-Linux @('bash', '-c', 'rm -f ~/.config/appsec-review/upkeep/compaction-due')
     }
-    'done'
+    $outcome
 }
 
 function Invoke-Pass {
@@ -283,14 +307,9 @@ function Invoke-Pass {
     $receipt = [ordered]@{
         started_at = $started.ToString('o'); finished_at = $null; host = $env:COMPUTERNAME; distro = $Disk.Distro
         repository = $Repository; archived = @(); images = @(); disk = $Disk.Path; disk_before_bytes = $null
-        disk_after_bytes = $null; disk_freed_bytes = 0; review_could_start = $null; problems = @()
+        disk_after_bytes = $null; disk_freed_bytes = 0; review_could_start = $null; problems = @() + $StartProblems
     }
-    if (Test-Path -LiteralPath (Join-Path $StateFolder 'restarting')) {
-        Write-Step 'An earlier pass was cut off after it stopped Docker or WSL; starting them first'
-        $receipt.problems += Start-Everything
-    }
-    $archive = @('archive', '--apply', '--repository', $Repository) + @($Also | ForEach-Object { '--also', $_ }) +
-        $(if ($Unattended) { @('--quiet-minutes', "$QuietMinutes") })
+    $archive = @('archive', '--apply', '--repository', $Repository, '--quiet-minutes', "$QuietMinutes") + $Selection
     $first = Invoke-WithToken { Invoke-Upkeep $archive }
     if ($first.Result) {
         $receipt.archived = @($first.Result.archived)
@@ -327,10 +346,9 @@ function Invoke-Pass {
 }
 
 function Show-Plan {
-    $list = @('archive', '--repository', $Repository) + @($Also | ForEach-Object { '--also', $_ })
-    $archive = Invoke-Upkeep $list
+    $archive = Invoke-Upkeep (@('archive', '--repository', $Repository) + $Selection)
     if ($archive.Code -ne 0) { return $archive.Code }
-    $images = Invoke-Upkeep (@('images') + @($Also | ForEach-Object { '--also', $_ }))
+    $images = Invoke-Upkeep (@('images') + $Selection)
     $room = Get-Room $archive.Result
     Write-Step "WSL disk $($Disk.Path): $(Format-GiB $room.Size), of which $(Format-GiB $room.Empty) empty; $(Format-GiB $room.Free) free on its drive"
     $reason = if ($room.Reason) { $room.Reason } elseif ($archive.Result.outstanding) { 'runs would be deleted' } else { '' }
@@ -343,8 +361,12 @@ function Register-Upkeep {
     if ($PSScriptRoot -like '\\*' -or (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\.git') -PathType Leaf)) {
         throw 'Run -Schedule from the main checkout on a Windows drive; a worktree or WSL folder may be gone later.'
     }
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Apply -Unattended -Distro {1} -Projects "{2}" -Repository {3}' -f
-        $PSCommandPath, $Disk.Distro, $Projects, $Repository
+    if (-not (Get-StoredToken)) {
+        $account = ($Repository -split '/')[0]
+        throw "The task could not upload: sign in as $account first, with: gh auth login --hostname github.com"
+    }
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Apply -Unattended -QuietMinutes {1} -Distro {2} -Projects "{3}" -Repository {4}' -f
+        $PSCommandPath, $QuietMinutes, $Disk.Distro, $Projects, $Repository
     $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 1)
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
@@ -358,15 +380,21 @@ function Register-Upkeep {
 }
 
 function Invoke-Main {
-    if ($Schedule) { return Register-Upkeep }
-    if (-not $Apply -and -not $Restore) { return Show-Plan }
     New-Item -ItemType Directory -Force -Path $StateFolder | Out-Null
     try { $lock = [IO.File]::Open((Join-Path $StateFolder 'lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { Write-Step 'refused: another pass is running'; return 3 }
     try {
-        if (-not $Restore) { return Invoke-Pass }
-        $command = @('restore', $Restore, '--repository', $Repository) + $(if ($Into) { @('--into', $Into) })
-        return (Invoke-WithToken { Invoke-Upkeep $command }).Code
+        if (Test-Path -LiteralPath (Join-Path $StateFolder 'restarting')) {
+            Write-Step 'An earlier pass was cut off after it stopped Docker or WSL; starting them first'
+            $script:StartProblems = Start-Everything
+        }
+        if ($Apply -and -not $Restore -and -not $Schedule) { return Invoke-Pass }
+        foreach ($problem in $StartProblems) { Write-Step "PROBLEM: $problem" }
+        $code = if ($Schedule) { Register-Upkeep } elseif ($Restore) {
+            $command = @('restore', $Restore, '--repository', $Repository) + $(if ($Into) { @('--into', $Into) })
+            (Invoke-WithToken { Invoke-Upkeep $command }).Code
+        } else { Show-Plan }
+        if ($StartProblems -and $code -eq 0) { 1 } else { $code }
     } finally { $lock.Dispose() }
 }
 

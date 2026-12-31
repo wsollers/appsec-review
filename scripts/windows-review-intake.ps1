@@ -154,7 +154,10 @@ if (-not $upkeepTask) {
     Add-StepRecord 'run-upkeep' 'SKIPPED' "$whyNot; outstanding upkeep will be done after this review"
 } else {
     $projects = $WslCheckout -replace '/[^/]+/?$', ''
-    & (Join-Path $PSScriptRoot 'run-upkeep.ps1') -Apply -Unattended -Distro $WslDistro -Projects $projects
+    $restarted = if ($RunId) { @{ Except = $RunId } } else { @{} }
+    Write-Host ('[windows-review-intake] WAITING FOR SPACE: the disk is nearly full, so finished runs are archived and ' +
+        'the WSL disk is compacted first. This can take hours; the review starts afterwards by itself.')
+    & (Join-Path $PSScriptRoot 'run-upkeep.ps1') -Apply -Unattended -Distro $WslDistro -Projects $projects @restarted
     # A refusal or failure leaves the host usable, so the review may still start.
     $upkeepStatus = switch ($LASTEXITCODE) { 0 { 'OK' } 3 { 'SKIPPED' } default { 'WARNING' } }
     Add-StepRecord 'run-upkeep' $upkeepStatus "run-upkeep.ps1 ended with exit code $LASTEXITCODE"

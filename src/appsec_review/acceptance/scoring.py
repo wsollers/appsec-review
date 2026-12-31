@@ -576,7 +576,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top-list", default=DEFAULT_TOP_LIST)
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     args = parser.parse_args(argv)
-    run_root = resolve_run(args.run, repo_root)
+    try:
+        run_root = resolve_run(args.run, repo_root)
+    except FileNotFoundError as error:
+        print(f"scoring: {error}", file=sys.stderr)
+        return 2
     if not (run_root / "data").is_dir():
         print(f"scoring: no run tree at {run_root}", file=sys.stderr)
         return 2

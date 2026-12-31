@@ -191,8 +191,8 @@ the cache limit and the `.env` keys that they read.
 ### Preparing a Windows host
 
 When space is short, `windows-review-intake.ps1` first runs an outstanding
-[upkeep pass](../docs/operations/run-archive-and-disk-upkeep.md) on a host where that was scheduled. Apart from
-that, it does only what its switches ask for:
+[upkeep pass](../docs/operations/run-archive-and-disk-upkeep.md) on a host where that was scheduled, and says that
+it is waiting for space. Apart from that, it does only what its switches ask for:
 
 - `-WindowsImage` checks that the Windows build image exists.
 - `-RecycleWsl` stops the stack, ends the named distribution and refreshes the TLS context, because the

@@ -17,14 +17,15 @@ space back to Windows.
 .\scripts\run-upkeep.ps1 -Apply     # does it
 ```
 
-**It deletes nothing until you use `-Apply` or `-Schedule`.** It needs no administrator rights and no chat.
+**It deletes nothing until you use `-Apply` or `-Schedule`.** It uploads no review until you have
+[allowed its product](#set-it-up-once). It needs no administrator rights and no chat.
 
 ## What a pass does
 
 1. Pack each finished run into zip files and upload them.
 2. Download the uploaded files again and compare every file in them with the original.
 3. Delete the original. Its reports and job records stay.
-4. Remove temporary Docker images that nothing refers to.
+4. Remove temporary Docker images that [nothing refers to](#which-images-are-removed).
 5. Stop the Dagster stack, Docker and WSL.
 6. Compact the WSL disk file.
 7. Start WSL, Docker and the stack again, and check that a review could start.
@@ -39,15 +40,35 @@ Packing runs at about 45 MB/s, plus the upload and the download.
 
 ## Set it up once
 
-1. Look at the list from `.\scripts\run-upkeep.ps1`.
-2. Put a file named `KEEP` with a reason into each run that must stay:
+1. Sign in on Windows as the archive account. The sign-in inside a chat doesn't count: the scheduled task can't
+   use it.
+
+   ```powershell
+   gh auth login --hostname github.com
+   ```
+
+2. In WSL, list the products whose run data may leave this machine, one per line. A product is the name of the
+   target folder, and of the product folder if the run lies in `runs/<product>/`:
+
+   ```bash
+   mkdir -p ~/.config/appsec-review/upkeep
+   echo "my-target-1.0" >> ~/.config/appsec-review/upkeep/products
+   ```
+
+   **Run data contains copies of source code.** List a product only when its owner has said that this data may be
+   stored in the archive. Reviews of all other products stay here.
+3. If scripts or notes outside the checkouts use runs, list their folders in the same way in
+   `~/.config/appsec-review/upkeep/reference-folders`. Every run named in them, or that a link in them leads to,
+   stays.
+4. Look at the list from `.\scripts\run-upkeep.ps1`. Put a file named `KEEP` with a reason into each run that must
+   stay for another reason:
 
    ```bash
    echo "Comparison run for the next model trial" > ~/projects/appsec-review/runs/<run-id>/KEEP
    ```
 
-3. Look at the list again, then run it with `-Apply`.
-4. Let it run by itself:
+5. Look at the list again, then run it with `-Apply`.
+6. Let it run by itself:
 
    ```powershell
    .\scripts\run-upkeep.ps1 -Schedule
@@ -57,15 +78,15 @@ Packing runs at about 45 MB/s, plus the upload and the download.
    are signed in and **deletes without asking again**. Run it from the main checkout on a Windows drive.
    `Unregister-ScheduledTask AppSec-Review-Upkeep` removes it.
 
-**Don't use `-Schedule` or `-Apply` on a server that reviews somebody else's source code** until the owner of the
-archive has said that the run data of this target may be stored there. Run data contains copies of source code.
+**On a server that reviews somebody else's source code**, leave `products` empty and don't use `-Schedule` until
+the owner of the archive has decided about this target.
 
 ## First and last in a review
 
 - **Last:** the scheduled task finds a finished run within an hour of the end of the work on the machine.
 - **First:** a review start doesn't wait for a pass, except when space is short. `windows-review-intake.ps1`
-  then runs an outstanding pass before it prepares the host. Otherwise it records that the pass will be done
-  after this review.
+  then says `WAITING FOR SPACE` and runs an outstanding pass before it prepares the host. It leaves the run alone
+  that is about to be restarted. Otherwise it records that the pass will be done after this review.
 
 Space is short when the system drive or the drive with the WSL disk file has less free space than the host
 readiness check asks for (`MIN_WINDOWS_DRIVE_BYTES` in `deploy/dagster/bin/ops_readiness.py`). Both points need
@@ -79,15 +100,22 @@ A run is archived when all of this is true:
 
 - its log ends with `RUN_COMPLETED` as `SUCCEEDED` or `COMPLETED_WITH_GAPS`
 - it has published its final report, or it only fetched feed data
+- its product is listed in `products`; a run that only fetched feed data needs no entry
 - it has no `KEEP` file
 - no settings file names it in `predecessor_databases`
+- the frozen configuration of no other run on this machine names it
+- nothing in the `reference-folders` names it or links to it
 
 Every other run stays, and the list says why. Failed and canceled runs stay because they can still be
 resumed, and partial runs because they have no report that would describe them. To archive one anyway, name
-it: `-Also <checkout>/<run-id>`.
+it: `-Also <checkout>/<run-id>`. That skips only the first two points. `-Except <run-id>` leaves a run alone for
+this pass.
 
 This is checked again before each run and once more right before its originals are deleted. A `KEEP` file or a
-restart during a long upload therefore still saves the run; its uploaded copy stays in the archive.
+restart during a long upload therefore still saves the run; its uploaded copy stays in the archive. If the run
+has changed since, the next pass stores it again as a second release with the name of the checkout at the end.
+
+The pass stops when it can't look everywhere, for example because a `runs` folder is a link or can't be read.
 
 The script looks in `runs/` of every `appsec-review*` folder under `~/projects`. It never touches
 `runs/metadata`, feed data, targets, worktrees, Git data or Docker volumes. Settings and host pins that still
@@ -101,7 +129,17 @@ These parts stay on the machine, because later comparisons and the finding histo
 - status, claim and gap records of all jobs
 - the results of the review, report, proof, remediation and target catalog jobs
 
-An archived run can't be resumed. The application says so and names this page.
+An archived run can't be resumed. Commands that evaluate a run refuse it too and name this page, because what is
+left would look like a review that found nothing.
+
+## Which images are removed
+
+Only untagged images, replaced copies (`<tag>-replaced-<ID>`) and images that a review built for its target. Such
+an image stays when a container, an image catalog, the host pins, `data/local-exclusions.toml` or an unarchived run
+names it. This includes settings files that `APPSEC_REVIEW_HOST_PINS` or `APPSEC_REVIEW_EXCLUSIONS_FILE` points to.
+Always kept are the newest replaced copy of each image, so that you can go back to it, and every `-candidate`.
+
+The script talks only to the Docker engine inside this WSL distribution, whatever Docker context is selected.
 
 ## Where the archive is
 
@@ -125,15 +163,18 @@ the next run. It doesn't look inside compressed files.
 
 A pass refuses, says why and changes nothing while
 
-- a program of an ordinary user runs in WSL
+- a program runs in WSL that is neither part of the system nor of this pass; that includes background programs of
+  the same terminal and a pipe such as `| tee`
 - a container outside the Dagster stack runs
-- a Dagster run is active, or the stack can't be checked
+- a Dagster run is active
 - another WSL distribution runs (this blocks only the compaction)
 - somebody placed a hold
+- one of these points can't be checked
 
-The scheduled pass also waits for 15 quiet minutes before each deletion and before it stops WSL. It can't see a
-chat that thinks longer than that between two commands. **If your work must not be interrupted, or Docker must
-stay off, place a hold:**
+It also waits for 15 quiet minutes before each deletion and before the disk pass, and checks once more right before
+it shuts down WSL. When you start it by hand and know that nobody works in WSL, `-QuietMinutes 0` skips the wait,
+but not the checks. The script can't see a chat that thinks longer than that between two commands. **If your work
+must not be interrupted, or Docker must stay off, place a hold:**
 
 ```bash
 mkdir -p ~/.config/appsec-review/upkeep/holds
@@ -145,11 +186,17 @@ before.
 
 ## After a failure
 
-WSL, Docker and the stack are started again after every failure. If the PC itself stopped in between, the next
-pass starts them first. The disk file is never attached, so nothing has to be detached.
+WSL, Docker and the stack are started again after every failure. The disk file is never attached, so nothing has
+to be detached.
 
-The next pass continues an interrupted upload, unless the run has changed since, and finishes an interrupted
-deletion.
+**After a power cut or restart during a compaction, WSL and Docker stay off until this script runs again.** The
+scheduled task does that within an hour after you sign in. Without the task, call `.\scripts\run-upkeep.ps1`; every
+call starts them first, even one that only shows the list.
+
+The next pass continues an interrupted upload, unless the run has changed since. It also finishes an interrupted
+deletion, unless the run has a `KEEP` file by now. It then deletes only files that are in the archive with the
+same content. Everything else stays; the output, the receipt and `not_archived` in `ARCHIVED.json` name it.
+
 After a failed compaction the scheduled pass doesn't try again by itself; run `-Apply` by hand.
 
 Receipts are in `%LOCALAPPDATA%\AppSecReview\upkeep`. `last-check.json` is the latest pass that changed
@@ -179,14 +226,18 @@ For a single part, download its zip file from the release and open it.
 | `-Distro` | the default distribution | WSL distribution; the disk file is read from its Windows registry entry |
 | `-Projects` | `~/projects` | folder with the checkouts |
 | `-Repository` | `appsec-review-run-data` of the archive account | archive repository |
-| `$QuietMinutes` in `run-upkeep.ps1` | 15 | quiet time before a scheduled pass deletes a run or stops WSL |
+| `products` in `~/.config/appsec-review/upkeep` (WSL) | none | products whose run data may be uploaded |
+| `reference-folders` in the same folder | none | other folders that use runs |
+| `-QuietMinutes` | 15 | quiet time before a pass deletes a run or stops WSL |
 | `$ConnectPauses` in `run-upkeep.ps1` | 5, 15, 30, 60 | seconds between attempts to reach WSL |
 | `$DiskWaitSeconds` in `run-upkeep.ps1` | 120 | how long WSL may take to release its disk file |
 | `PART_BYTES` in `run-upkeep.py` | 2,000,000,000 | size at which a new zip file starts |
 | `RETRY_SECONDS` in `run-upkeep.py` | 5, 30, 120 | seconds between attempts to reach GitHub |
 | `--work-dir` of `run-upkeep.py` | the Windows drive with the most free space | folder for the zip file in transit |
 
-The upload uses the GitHub CLI sign-in of the archive account on Windows.
+The upload uses the GitHub CLI sign-in of the archive account on Windows, or `GH_TOKEN` if there is none. The
+compaction needs write access to the disk file. If the distribution was imported with administrator rights, your
+account may not have it; the pass then reports the compaction as failed.
 
 ## Single steps
 
@@ -194,7 +245,7 @@ The upload uses the GitHub CLI sign-in of the archive account on Windows.
 run alone and repeated:
 
 ```bash
-python3 scripts/run-upkeep.py archive            # list; add --apply to archive and delete, --quiet-minutes 15 to wait first
+python3 scripts/run-upkeep.py archive            # list; add --apply to archive and delete
 python3 scripts/run-upkeep.py images             # list; add --apply to remove
 python3 scripts/run-upkeep.py idle --minutes 15  # exit code 3 with the reasons while in use
 python3 scripts/run-upkeep.py stop

@@ -18,7 +18,7 @@ import sys
 from typing import Any
 
 from appsec_review.review.risk_exceptions import FROM_RUN, TrackerExceptions
-from appsec_review.storage import atomic_bytes, atomic_json, canonical_json
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, refuse_archived
 
 from ._critical_sast_tracker import CRITICAL_SAST_TRACKER_SCHEMA, build_critical_sast_tracker
 from ._hunt_blind_tracker import HUNT_BLIND_TRACKER_SCHEMA, build_hunt_blind_tracker
@@ -77,13 +77,13 @@ def _resolve_run_dir(run: str | Path, runs_root: str | Path | None = None) -> Pa
             raise ValueError(f"run path escapes runs root: {raw!r}")
         if not target.is_dir():
             raise FileNotFoundError(f"run directory not found: {target}")
-        return target
+        return refuse_archived(target)
     if candidate.is_dir():
-        return candidate.resolve()
+        return refuse_archived(candidate.resolve())
     if runs_root is not None:
         fallback = (Path(runs_root) / candidate).resolve()
         if fallback.is_dir():
-            return fallback
+            return refuse_archived(fallback)
     raise FileNotFoundError(f"run directory not found: {raw}")
 
 

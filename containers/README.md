@@ -98,6 +98,8 @@ another one runs with. Therefore every image that has a tag already is built as 
 - If it is another image, the tag moves only if the [host pins](../docs/operations/image-pin-verification.md)
   exist and don't pin that tag, or if `--replace-pinned <id>` names the image. The old image first gets
   the tag `<tag>-replaced-<12 digits of its ID>`, because Docker drops an image that loses its last tag.
+  The [upkeep pass](../docs/operations/run-archive-and-disk-upkeep.md#which-images-are-removed) removes older
+  replaced copies, but never the newest one of an image.
 - Otherwise the build of this image counts as failed. The tag stays where it was, and the new image
   stays available as `<tag>-candidate`.
 

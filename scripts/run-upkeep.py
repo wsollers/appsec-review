@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
+from functools import cache
 import hashlib
 import http.client
 import json
@@ -48,6 +49,7 @@ PART_BYTES = 2_000_000_000                  # GitHub accepts release files below
 CHUNK = 1 << 20
 RETRY_SECONDS = (5, 30, 120)
 IDLE_CHECK_SECONDS = 10
+QUIET_MINUTES = 15                          # nothing is deleted before the machine was unused for this long
 MARKER_SCHEMA = "appsec-review/run-archive/1"
 MARKER, KEEP = "ARCHIVED.json", "KEEP"
 SUMS, MANIFEST = "SHA256SUMS.txt", "manifest.json"
@@ -57,6 +59,9 @@ FINISHED = {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
 REPORT_JOB = "job_final_report_publication"
 FEED_JOB = "job_third_party_data_sync"
 STATE = Path("~/.config/appsec-review/upkeep").expanduser()
+PRODUCTS = "products"                       # in STATE: what may be uploaded, one name per line
+REFERENCE_FOLDERS = "reference-folders"     # in STATE: other folders that use runs, one path per line
+DOCKER_SOCKET = "/var/run/docker.sock"
 
 # What stays on this machine after a run was archived: its reports, verdicts and job records. Later
 # comparisons and the finding history read exactly these (reporting/suite, model_comparison_report).
@@ -107,8 +112,18 @@ def load(path: Path) -> dict[str, Any]:
 
 def write_atomic(path: Path, text: str) -> None:
     temporary = path.with_name(path.name + ".new")
-    temporary.write_text(text, encoding="utf-8")
+    with temporary.open("w", encoding="utf-8") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+
+
+def host_list(name: str) -> list[str]:
+    """A list the operator keeps on this machine; '#' starts a comment."""
+    path = STATE / name
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    return [item for line in lines if (item := line.partition("#")[0].strip())]
 
 
 def file_sha256(path: Path) -> str:
@@ -144,6 +159,13 @@ class Run:
         else:
             name = Path(str(load(self.path / "run.json").get("target_root") or "feed-sync")).name
         return re.sub(r"[^A-Za-z0-9._-]+", "-", name) or "unknown"
+
+    @property
+    def products(self) -> list[str]:
+        """What the run reviewed: its product folder and the name of its target."""
+        folder = self.path.parent.name if self.path.parent.name != "runs" else ""
+        target = Path(str(load(self.path / "run.json").get("target_root") or "")).name
+        return [name for name in dict.fromkeys((folder, target)) if name]
 
 
 @dataclass(frozen=True)
@@ -188,20 +210,37 @@ def find_runs(projects: Path) -> list[Run]:
 
 
 def runs_of(checkouts: Iterable[Path]) -> list[Run]:
+    """All runs of these checkouts. A folder that can't be looked into may hide a run that is needed."""
+    folders = sorted(checkouts)
+    own = {folder for folder in folders if not folder.is_symlink()}
     runs: list[Run] = []
-    for checkout in sorted(checkouts):
+    for checkout in folders:
         root = checkout / "runs"
-        if checkout.is_symlink() or root.is_symlink() or not root.is_dir():
+        if checkout.is_symlink():
+            if checkout.is_dir() and checkout.resolve() not in own and root.is_dir():
+                raise UpkeepError(f"{checkout} is a link to a folder with runs outside the projects folder")
             continue
-        for entry in sorted(root.iterdir()):
-            if entry.is_symlink() or entry.name in RESERVED or entry.name.startswith(".") or not entry.is_dir():
-                continue
-            if RUN_ID.fullmatch(entry.name):
-                runs.append(Run(checkout, entry))
-            elif os.access(entry, os.R_OK | os.X_OK):
-                runs += [Run(checkout, child) for child in sorted(entry.iterdir())
-                         if RUN_ID.fullmatch(child.name) and not child.is_symlink() and child.is_dir()]
+        for folder in run_folders(root):
+            if RUN_ID.fullmatch(folder.name):
+                runs.append(Run(checkout, folder))
+            else:
+                runs += [Run(checkout, child) for child in run_folders(folder) if RUN_ID.fullmatch(child.name)]
     return runs
+
+
+def run_folders(root: Path) -> list[Path]:
+    if root.is_symlink():
+        raise UpkeepError(f"{root} is a link; its runs can't be checked")
+    if not root.exists():
+        return []
+    found = []
+    for entry in sorted(root.iterdir()):
+        if entry.name in RESERVED or entry.name.startswith(".") or not entry.is_dir():
+            continue
+        if entry.is_symlink():
+            raise UpkeepError(f"{entry} is a link; its runs can't be checked")
+        found.append(entry)
+    return found
 
 
 def scan(root: Path) -> list[Entry]:
@@ -302,22 +341,100 @@ def completion(run: Run) -> tuple[bool, str, bool]:
     return True, f"{status} on {str(event.get('timestamp'))[:10]}", review
 
 
-def named_in_settings(checkouts: Iterable[Path]) -> set[str]:
+def named_in_settings(checkout: Path) -> Iterator[tuple[str, str]]:
     """Runs a settings file names as a source of earlier databases (review_policy.predecessor_databases)."""
     skipped = {".git", ".venv", "runs", "old", "data", "test", "tests", "node_modules"}
-    named: set[str] = set()
+    for folder, folders, files in os.walk(checkout):
+        folders[:] = [name for name in folders if name not in skipped]
+        for name in files:
+            if name.endswith(".toml"):
+                path = Path(folder, name)
+                text = path.read_text(encoding="utf-8", errors="replace")
+                if "predecessor_databases" in text:
+                    yield from ((found, f"{path} names it in predecessor_databases") for found in RUN_ID.findall(text))
+
+
+@cache
+def run_ids_in(path: Path, size: int, mtime_ns: int) -> frozenset[str]:
+    """The run IDs in a file; size and time are only there to read a changed file again."""
+    found: set[bytes] = set()
+    tail = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(CHUNK):
+            window = tail + chunk
+            found |= set(re.findall(RUN_ID.pattern.encode(), window))
+            tail = window[-14:]
+    return frozenset(item.decode() for item in found)
+
+
+def everything_below(root: Path) -> Iterator[Path]:
+    """Everything below a folder. A part that can't be read may name something that is still needed."""
+    folders = [root]
+    while folders:
+        folder = folders.pop()
+        try:
+            items = sorted(folder.iterdir())
+        except FileNotFoundError:
+            continue
+        except PermissionError as error:
+            # The kernel keeps this empty folder of an overlay mount closed.
+            if folder.name == folder.parent.name == "work" and stat.S_IMODE(folder.lstat().st_mode) == 0:
+                continue
+            raise UpkeepError(f"{folder} can't be read, so it is unknown what it refers to") from error
+        for item in items:
+            if item.is_dir() and not item.is_symlink():
+                folders.append(item)
+            yield item
+
+
+def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
+    """Run IDs in the names, contents and link targets below a folder, each with its place."""
+    for path in everything_below(root):
+        text = path.name
+        try:
+            if path.is_symlink():
+                text += f" {os.readlink(path)} {os.path.realpath(path)}"
+            elif path.is_file():
+                info = path.stat()
+                yield from ((found, path) for found in run_ids_in(path, info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            continue
+        except PermissionError as error:
+            raise UpkeepError(f"{path} can't be read, so it is unknown what it refers to") from error
+        yield from ((found, path) for found in RUN_ID.findall(text))
+
+
+def used_runs(projects: Path) -> dict[str, str]:
+    """Run IDs that something on this machine still refers to, each with the reason."""
+    used: dict[str, str] = {}
+    checkouts = all_checkouts(projects)
     for checkout in checkouts:
-        for folder, folders, files in os.walk(checkout):
-            folders[:] = [name for name in folders if name not in skipped]
-            for name in files:
-                if name.endswith(".toml"):
-                    text = Path(folder, name).read_text(encoding="utf-8", errors="replace")
-                    if "predecessor_databases" in text:
-                        named |= set(RUN_ID.findall(text))
-    return named
+        for run_id, reason in named_in_settings(checkout):
+            used.setdefault(run_id, reason)
+    for run in runs_of(checkouts):
+        if load(run.path / MARKER):
+            continue
+        for run_id, _ in run_ids_below(run.path / "data/configuration"):
+            if run_id != run.run_id:
+                used.setdefault(run_id, f"the configuration of {run.label} names it")
+    for name in host_list(REFERENCE_FOLDERS):
+        folder = Path(name).expanduser()
+        if not folder.is_dir():
+            raise UpkeepError(f"{STATE / REFERENCE_FOLDERS} lists {name}, which is no folder")
+        for run_id, place in run_ids_below(folder.resolve()):
+            used.setdefault(run_id, f"{place} refers to it")
+    return used
 
 
-def choose(projects: Path, also: Iterable[str]) -> tuple[list[Choice], list[Choice]]:
+def not_allowed(run: Run, review: bool, allowed: Iterable[str]) -> str | None:
+    """Why the run may not leave this machine: it holds copies of the source code it reviewed."""
+    if review and not run.products:
+        return "it does not record what it reviewed, so it can't be uploaded"
+    missing = [name for name in run.products if name not in allowed]
+    return f"not allowed to be uploaded: {', '.join(missing)} is not listed in {STATE / PRODUCTS}" if missing else None
+
+
+def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> tuple[list[Choice], list[Choice]]:
     """Runs to archive and runs that stay, each with the reason."""
     runs = find_runs(projects)
     wanted: set[Run] = set()
@@ -327,36 +444,47 @@ def choose(projects: Path, also: Iterable[str]) -> tuple[list[Choice], list[Choi
             shown = ", ".join(run.label for run in found) or "none"
             raise UpkeepError(f"--also {name} must name exactly one run; found: {shown}")
         wanted.add(found[0])
+    allowed = host_list(PRODUCTS)
     todo: list[Choice] = []
     kept: list[Choice] = []
-    named: set[str] | None = None
+    used: dict[str, str] | None = None
     for run in runs:
         marker = load(run.path / MARKER)
-        if marker:
-            if not marker.get("complete"):
-                todo.append(Choice(run, "archived; deletion was interrupted", bool(marker.get("review"))))
+        if marker.get("complete"):
             continue
+        cut_off = "; archived, but its deletion was interrupted" if marker else ""
         keep = run.path / KEEP
         if keep.exists():
             reason = " ".join(keep.read_text(encoding="utf-8", errors="replace").split())
-            kept.append(Choice(run, f"{KEEP}: {reason or 'no reason given'}"))
+            kept.append(Choice(run, f"{KEEP}: {reason or 'no reason given'}{cut_off}"))
             continue
-        finished, note, review = completion(run)
-        if not finished and run not in wanted:
+        if {run.run_id, run.label} & set(spared):
+            kept.append(Choice(run, f"it is about to be restarted{cut_off}"))
+            continue
+        if marker:
+            finished, note, review = True, "archived; its deletion was interrupted", bool(marker.get("review"))
+        elif (run.path / MARKER).exists():
+            finished, note, review = False, f"its {MARKER} can't be read", True
+        else:
+            finished, note, review = completion(run)
+        if not finished and (run not in wanted or (run.path / MARKER).exists()):
             kept.append(Choice(run, note, review))
             continue
-        if named is None:
-            named = named_in_settings(all_checkouts(projects))
-        if run.run_id in named:
-            kept.append(Choice(run, "a settings file names it in predecessor_databases", review))
+        if refusal := not_allowed(run, review, allowed):
+            kept.append(Choice(run, f"{refusal}{cut_off}", review))
+            continue
+        if used is None:
+            used = used_runs(projects)
+        if run.run_id in used:
+            kept.append(Choice(run, f"{used[run.run_id]}{cut_off}", review))
             continue
         todo.append(Choice(run, note if finished else f"{note}; named with --also", review))
     return todo, kept
 
 
-def require_chosen(projects: Path, also: Iterable[str], run: Run) -> None:
+def require_chosen(args: argparse.Namespace, run: Run) -> None:
     """Uploading takes hours; a run that somebody needs by now stays."""
-    todo, kept = choose(projects, also)
+    todo, kept = choose(Path(args.projects).expanduser(), args.also, args.spared)
     if not any(choice.run == run for choice in todo):
         raise NotChosen(next((choice.note for choice in kept if choice.run == run), "it is no longer there"))
 
@@ -377,7 +505,9 @@ def measure(choice: Choice) -> None:
 IDLE_PROGRAMS = {"systemd", "(sd-pam)", "sshd", "sshd-session", "login", "sleep", "dbus-daemon", "ssh-agent", "gpg-agent",
                  "copilotd", "copilot"}
 SHELLS = {"bash", "sh", "zsh", "dash", "fish"}
+WSL_PROGRAMS = {"init", "plan9"}            # WSL's own, run by root
 IN_CONTAINER = re.compile(r"docker-[0-9a-f]{64}|/docker/[0-9a-f]{64}")
+SYSTEM_SERVICE = re.compile(r":/(system\.slice|init\.scope)(/|$)", re.MULTILINE)
 
 
 def holds() -> list[str]:
@@ -398,7 +528,10 @@ def program(arguments: list[str], comm: str) -> str | None:
 
 
 def working_processes(proc: Path = Path("/proc")) -> list[str]:
-    """Programs of ordinary users outside containers, other than this one and those that only wait."""
+    """Programs outside containers and system services, other than this one and those that only wait.
+
+    Only this process and the ones that started it are left out; what can't be checked counts as working.
+    """
     own = {os.getpid()}
     parent = os.getppid()
     while parent > 1:
@@ -407,41 +540,88 @@ def working_processes(proc: Path = Path("/proc")) -> list[str]:
             parent = int((proc / str(parent) / "stat").read_text().rpartition(")")[2].split()[1])
         except (OSError, ValueError, IndexError):
             break
-    session = os.getsid(0)
     found: list[str] = []
+    if not (proc / "1").is_dir():
+        found.append("the processes of other users are hidden here")
     for folder in sorted((item for item in proc.iterdir() if item.name.isdigit()), key=lambda item: int(item.name)):
-        try:
-            if int(folder.name) in own or folder.stat().st_uid < 1000:
-                continue
-            if int((folder / "stat").read_text().rpartition(")")[2].split()[3]) == session:
-                continue
-            if IN_CONTAINER.search((folder / "cgroup").read_text()):
-                continue
-            arguments = [part.decode(errors="replace") for part in (folder / "cmdline").read_bytes().split(b"\0") if part]
-            name = program(arguments, (folder / "comm").read_text().strip())
-        except (OSError, ValueError, IndexError):
+        if int(folder.name) in own:
             continue
-        if name:
+        try:
+            state = (folder / "stat").read_text().rpartition(")")[2].split()[0]
+            group = (folder / "cgroup").read_text()
+            arguments = [part.decode(errors="replace") for part in (folder / "cmdline").read_bytes().split(b"\0") if part]
+            comm = (folder / "comm").read_text().strip()
+            ordinary = folder.stat().st_uid >= 1000
+        except (FileNotFoundError, ProcessLookupError):
+            continue                            # it ended meanwhile
+        except (OSError, IndexError) as error:
+            found.append(f"process {folder.name} can't be checked: {error}")
+            continue
+        if state == "Z" or IN_CONTAINER.search(group):
+            continue
+        if not ordinary and (not arguments or SYSTEM_SERVICE.search(group)):
+            continue                            # the kernel or a service of the system
+        name = program(arguments, comm)
+        if name and (ordinary or name.split()[0] not in WSL_PROGRAMS):
             found.append(f"process {folder.name}: {name}")
     return found
 
 
 def docker_is_on() -> bool:
-    """Looks for the daemon itself: asking the client could start Docker through its socket."""
+    """Whether a Docker engine answers here; asked last, because asking could start Docker through its socket."""
     for comm in Path("/proc").glob("[0-9]*/comm"):
         try:
             if comm.read_text().strip() == "dockerd":
                 return True
         except OSError:
             continue
-    return False
+    if Path("/run/systemd/system").is_dir():
+        answer = subprocess.run(["systemctl", "is-active", "docker.service", "docker.socket"], text=True,
+                                capture_output=True, check=False)
+        off = {"inactive", "failed", "unknown"}
+        states = answer.stdout.split()
+        if len(states) != 2 or not set(states) <= off | {"active", "reloading", "activating", "deactivating"}:
+            raise UpkeepError(f"it is unknown whether Docker is running: {answer.stderr.strip() or answer.stdout.strip()}")
+        if states[0] not in off:
+            return True
+        if states[1] not in off:
+            return False
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(30)
+            probe.connect(DOCKER_SOCKET)
+        return True
+    except (FileNotFoundError, ConnectionRefusedError):
+        return False
+    except OSError as error:
+        raise UpkeepError(f"it is unknown whether Docker is running: {error}") from error
 
 
-def docker(*arguments: str) -> str:
-    result = subprocess.run(["docker", *arguments], text=True, capture_output=True, check=False)
+def docker_environment() -> dict[str, str]:
+    """For Docker's client: this machine's own engine, whatever context somebody selected."""
+    chosen = {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}
+    kept = {name: value for name, value in os.environ.items() if name not in chosen}
+    return {**kept, "DOCKER_HOST": f"unix://{DOCKER_SOCKET}"}
+
+
+def ask_docker(*arguments: str) -> str:
+    result = subprocess.run(["docker", "--host", f"unix://{DOCKER_SOCKET}", *arguments], text=True, capture_output=True,
+                            env=docker_environment(), check=False)
     if result.returncode != 0:
         raise UpkeepError(f"docker {arguments[0]} failed: {result.stderr.strip()}")
     return result.stdout
+
+
+@cache
+def require_own_engine() -> None:
+    engine = json.loads(ask_docker("info", "--format", "{{json .}}"))
+    if (engine.get("OSType"), engine.get("Name")) != ("linux", socket.gethostname()):
+        raise Refused(f"{DOCKER_SOCKET} leads to another Docker engine ({engine.get('Name')}, {engine.get('OSType')})")
+
+
+def docker(*arguments: str) -> str:
+    require_own_engine()
+    return ask_docker(*arguments)
 
 
 def containers(everything: bool) -> list[dict[str, str]]:
@@ -464,7 +644,7 @@ def stack_checkout(everything: bool) -> Path | None:
 
 def stack_script(checkout: Path, *command: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["bash", str(checkout / "scripts" / command[0]), *command[1:]], cwd=checkout, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=docker_environment(), check=False)
 
 
 def last_line(text: str) -> str:
@@ -473,8 +653,8 @@ def last_line(text: str) -> str:
 
 def busy_reasons() -> list[str]:
     reasons = holds() + working_processes()
-    if docker_is_on():
-        try:
+    try:
+        if docker_is_on():
             running = containers(False)
             reasons += [f"container {item['name']} is running" for item in running if not is_stack(item)]
             checkout = stack_checkout(False)
@@ -483,8 +663,8 @@ def busy_reasons() -> list[str]:
                 guard = stack_script(checkout, "stack-stop.sh", "--dry-run")
                 if guard.returncode != 0:
                     reasons.append(f"Dagster: {last_line(guard.stdout)}")
-        except UpkeepError as error:
-            reasons.append(f"Docker can't be checked: {error}")
+    except (UpkeepError, OSError, ValueError) as error:
+        reasons.append(f"Docker can't be checked: {error}")
     return reasons
 
 
@@ -497,6 +677,8 @@ def require_idle() -> None:
 def stay_idle(minutes: float) -> None:
     until = time.monotonic() + minutes * 60
     require_idle()
+    if minutes:
+        say(f"  waiting until nothing was running here for {minutes:g} minutes")
     while time.monotonic() < until:
         time.sleep(min(IDLE_CHECK_SECONDS, max(0.0, until - time.monotonic())))
         require_idle()
@@ -518,14 +700,20 @@ TOKEN_STARTS = (b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_", b"github_pat_")
 TOKEN = re.compile(rb"gh[opusr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60}")
 
 
+def dotenv(checkout: Path) -> dict[str, str]:
+    path = checkout / "deploy/dagster/.env"
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+    pairs = (line.partition("=") for line in lines if "=" in line and not line.lstrip().startswith("#"))
+    return {name.removeprefix("export ").strip(): value.strip("\"' ") for name, _, value in pairs}
+
+
 def own_secrets(projects: Path) -> list[bytes]:
     """The secret values stored on this machine; they are searched for, never shown."""
     values = {os.environ.get("GH_TOKEN", "")}
-    for path in (checkout / "deploy/dagster/.env" for checkout in all_checkouts(projects)):
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else ():
-            name, _, value = line.partition("=")
-            if re.search(r"PASSWORD|TOKEN|SECRET|KEY", name) and not value.strip("\"' ").startswith(("/", "~")):
-                values.add(value.strip("\"' "))
+    for checkout in all_checkouts(projects):
+        for name, value in dotenv(checkout).items():
+            if re.search(r"PASSWORD|TOKEN|SECRET|KEY", name) and not value.startswith(("/", "~")):
+                values.add(value)
     hosts = Path("~/.config/gh/hosts.yml").expanduser()
     if hosts.is_file():
         values |= set(re.findall(r"oauth_token:\s*(\S+)", hosts.read_text(encoding="utf-8", errors="replace")))
@@ -798,7 +986,8 @@ class GitHub:
 def github_for(repository: str) -> GitHub:
     token = os.environ.get("GH_TOKEN", "")
     if not token:
-        raise UpkeepError("GH_TOKEN is not set; run-upkeep.ps1 sets it from the Windows sign-in of gh")
+        raise UpkeepError(f"no sign-in for GitHub: run 'gh auth login --hostname github.com' on Windows as {ALLOWED_OWNER}, "
+                          "or set GH_TOKEN")
     if repository.split("/")[0] != ALLOWED_OWNER:
         raise Refused(f"run data may only go to {ALLOWED_OWNER}, not to {repository}")
     return GitHub(repository, token)
@@ -1022,24 +1211,33 @@ def new_release(github: GitHub, run: Run, mark: str, progress: Progress) -> dict
     return release
 
 
+def archive_lists(github: GitHub, release: dict[str, Any], work: Path) -> tuple[dict[str, Any], dict[str, str]] | None:
+    """The manifest and the checksums of a release, if all of its zips are still there."""
+    assets = github.assets(release)
+    if MANIFEST not in assets or SUMS not in assets:
+        return None
+    for name in (MANIFEST, SUMS):
+        github.download(assets[name], work / name)
+    manifest = load(work / MANIFEST)
+    if any(assets.get(part["name"], {}).get("size") != part["size"] for part in manifest["parts"]):
+        return None
+    return manifest, read_sums(work / SUMS)
+
+
 def stored_before(github: GitHub, run: Run, entries: list[Entry], work: Path) -> dict[str, Any] | None:
     """The archive of a restored run, if every local file is still the archived one."""
     note = f"<!-- source: {run.source} -->"
+    links = {entry.rel: entry.target for entry in entries if entry.kind == "link"}
     local: dict[str, str] | None = None
     for release in github.releases():
         if release["draft"] or note not in (release.get("body") or ""):
             continue
-        assets = github.assets(release)
-        if MANIFEST not in assets or SUMS not in assets:
-            continue
-        for name in (MANIFEST, SUMS):
-            github.download(assets[name], work / name)
-        manifest = load(work / MANIFEST)
-        if any(assets.get(part["name"], {}).get("size") != part["size"] for part in manifest["parts"]):
+        lists = archive_lists(github, release, work)
+        if lists is None or lists[0].get("links", links) != links:
             continue
         local = local or {entry.rel: file_sha256(run.path / entry.rel) for entry in entries if entry.kind == "file"}
-        if read_sums(work / SUMS) == local:
-            return manifest
+        if lists[1] == local:
+            return lists[0]
     return None
 
 
@@ -1098,6 +1296,7 @@ def store(github: GitHub, run: Run, entries: list[Entry], work: Path, secrets: l
         "files": len(sums), "bytes": sum(entry.size for entry in entries),
         "parts": [part for item in done for part in item["parts"]],
         "continued": {name: pieces for item in done for name, pieces in item["continued"].items()},
+        "links": {entry.rel: entry.target for entry in entries if entry.kind == "link"},
     }
     (work / SUMS).write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())), encoding="utf-8")
     (work / MANIFEST).write_text(json.dumps(archive, indent=1) + "\n", encoding="utf-8")
@@ -1119,25 +1318,53 @@ def store(github: GitHub, run: Run, entries: list[Entry], work: Path, secrets: l
     return archive
 
 
-def delete_original(run: Path) -> int:
-    """Removes everything but the part that stays; safe to repeat after an interruption."""
+def is_archived(path: Path, entry: Entry | None) -> bool:
+    """Whether this is still what was read when the run was archived."""
+    info = path.lstat()
+    if entry is None:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return entry.kind == "link" and os.readlink(path) == entry.target
+    return (stat.S_ISREG(info.st_mode) and entry.kind == "file"
+            and (info.st_size, info.st_mtime_ns) == (entry.size, entry.mtime_ns))
+
+
+def is_in_archive(path: Path, digest: str | None, target: str | None) -> bool:
+    """The same after an interruption, with nothing left to compare with but the lists in the archive."""
+    if path.is_symlink():
+        return os.readlink(path) == target
+    return digest is not None and stat.S_ISREG(path.lstat().st_mode) and file_sha256(path) == digest
+
+
+def delete_original(run: Path, archived: Callable[[Path, str], bool]) -> tuple[int, list[str]]:
+    """Removes what the archive holds, except the part that stays; safe to repeat after an interruption.
+
+    Returns the freed bytes and the files that were kept because the archive doesn't have them like this.
+    """
+    def unreadable(error: OSError) -> None:
+        raise error
+
     summary = (run / "data/telemetry/summary.json").is_file()
-    freed = 0
-    for folder, folders, files in os.walk(run, topdown=False):
+    freed, others = 0, []
+    for folder, folders, files in os.walk(run, topdown=False, onerror=unreadable):
         here = Path(folder)
-        gone = [name for name in files + [name for name in folders if (here / name).is_symlink()]
-                if not stays_here(os.path.relpath(here / name, run), summary)]
-        if gone and not os.access(here, os.W_OK):
-            here.chmod(here.stat().st_mode | stat.S_IWUSR)
-        for name in gone:
-            info = (here / name).lstat()
+        for path in [here / name for name in files] + [here / name for name in folders if (here / name).is_symlink()]:
+            rel = os.path.relpath(path, run)
+            if stays_here(rel, summary):
+                continue
+            if not archived(path, rel):
+                others.append(rel)
+                continue
+            if not os.access(here, os.W_OK):
+                here.chmod(here.stat().st_mode | stat.S_IWUSR)
+            info = path.lstat()
             freed += info.st_size if info.st_nlink == 1 else 0
-            (here / name).unlink()
+            path.unlink()
         if here != run and not any(os.scandir(here)):
             if not os.access(here.parent, os.W_OK):
                 here.parent.chmod(here.parent.stat().st_mode | stat.S_IWUSR)
             here.rmdir()
-    return freed
+    return freed, sorted(others)
 
 
 def archive_run(choice: Choice, github: GitHub, work: Path, secrets: list[bytes],
@@ -1149,20 +1376,30 @@ def archive_run(choice: Choice, github: GitHub, work: Path, secrets: list[bytes]
     interrupted = bool(note)
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", run.label)
     folder, progress = work / slug, Progress(STATE / f"{slug}.progress.jsonl")
-    if not interrupted:
-        entries = scan(run.path)
-        foreign = [entry.rel for entry in entries if entry.kind == "dir" and (run.path / entry.rel).stat().st_uid != os.geteuid()]
-        if foreign:
-            raise UpkeepError(f"{foreign[0]} belongs to another user, so it could not be deleted afterwards")
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir()
-        try:
+    entries = [] if interrupted else scan(run.path)
+    foreign = [entry.rel for entry in entries if entry.kind == "dir" and (run.path / entry.rel).stat().st_uid != os.geteuid()]
+    if foreign:
+        raise UpkeepError(f"{foreign[0]} belongs to another user, so it could not be deleted afterwards")
+    archived: Callable[[Path, str], bool]
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    try:
+        if interrupted:
+            release = next((item for item in github.releases() if item["tag_name"] == note["tag"] and not item["draft"]), None)
+            lists = archive_lists(github, release, folder) if release else None
+            if lists is None:
+                raise UpkeepError(f"{github.repository} no longer has all of {note['tag']}; nothing more was deleted")
+            sums, links = lists[1], lists[0].get("links", {})
+            archived = lambda path, rel: is_in_archive(path, sums.get(rel), links.get(rel))
+        else:
             note = store(github, run, entries, folder, secrets, progress)
-        except SecretFound as error:
-            (run.path / KEEP).write_text(f"Not archived: {error}. Delete this file after checking.\n", encoding="utf-8")
-            raise
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            known = {entry.rel: entry for entry in entries}
+            archived = lambda path, rel: is_archived(path, known.get(rel))
+    except SecretFound as error:
+        (run.path / KEEP).write_text(f"Not archived: {error}. Delete this file after checking.\n", encoding="utf-8")
+        raise
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
     stay_idle(quiet_minutes)
     still_chosen(run)
     if not interrupted:
@@ -1172,12 +1409,17 @@ def archive_run(choice: Choice, github: GitHub, work: Path, secrets: list[bytes]
         write_atomic(marker, json.dumps(note, indent=1) + "\n")
     if choice.review:
         (STATE / "compaction-due").touch()
-    freed = delete_original(run.path)
-    write_atomic(marker, json.dumps({**note, "complete": True}, indent=1) + "\n")
+    freed, others = delete_original(run.path, archived)
+    write_atomic(marker, json.dumps({**note, "not_archived": others, "complete": True}, indent=1) + "\n")
     progress.path.unlink(missing_ok=True)
     say(f"  archived and compared: {note['page']}")
     say(f"  deleted {gib(freed)}; reports and job records stay in {run.path}")
-    return {"run": run.label, "archive": note["url"], "page": note["page"], "bytes": note["bytes"], "deleted_bytes": freed}
+    if others:
+        say(f"  also kept, because the archive does not have them like this: {len(others)} files")
+        for name in others:
+            say(f"    {name}")
+    return {"run": run.label, "archive": note["url"], "page": note["page"], "bytes": note["bytes"], "deleted_bytes": freed,
+            "not_archived": others}
 
 
 # -- commands ---------------------------------------------------------------------------------------
@@ -1194,7 +1436,7 @@ def write_result(args: argparse.Namespace, result: dict[str, Any]) -> None:
 def command_archive(args: argparse.Namespace) -> int:
     projects = Path(args.projects).expanduser()
     if not args.apply:
-        todo, kept = choose(projects, args.also)
+        todo, kept = choose(projects, args.also, args.spared)
         for choice in todo + kept:
             measure(choice)
         freed = sum(choice.size - choice.stays for choice in todo)
@@ -1209,7 +1451,10 @@ def command_archive(args: argparse.Namespace) -> int:
     archived: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     with one_at_a_time():
-        todo, _ = choose(projects, args.also)
+        todo, kept = choose(projects, args.also, args.spared)
+        for choice in kept:
+            if {choice.run.run_id, choice.run.label} & set(args.also):
+                say(f"{choice.run.label} stays: {choice.note}")
         if todo:
             require_idle()
             github = github_for(args.repository)
@@ -1218,8 +1463,8 @@ def command_archive(args: argparse.Namespace) -> int:
         for choice in todo:
             say(f"{choice.run.label}: {choice.note}")
             try:
-                archived.append(archive_run(choice, github, work, secrets,
-                                            lambda run: require_chosen(projects, args.also, run), args.quiet_minutes))
+                archived.append(archive_run(choice, github, work, secrets, lambda run: require_chosen(args, run),
+                                            args.quiet_minutes))
             except NotChosen as reason:
                 say(f"  kept: {reason}")
             except Refused as error:
@@ -1234,30 +1479,65 @@ def command_archive(args: argparse.Namespace) -> int:
     return FAILED if failed else OK
 
 
-TEMPORARY_IMAGE = re.compile(r"<none>:<none>|.+-candidate|.+-replaced-[0-9a-f]{12}|appsec-review-project-[^:]+:[^<]+")
+REPLACED_IMAGE = re.compile(r"(.+)-replaced-[0-9a-f]{12}")
+TEMPORARY_IMAGE = re.compile(rf"<none>:<none>|{REPLACED_IMAGE.pattern}|appsec-review-project-[^:]+:[^<]+")
 IMAGE_JOBS = ("job_image_pin_verification", "job_project_build", "job_language_build", "job_codeql_analysis")
+IMAGE_SETTINGS = ("APPSEC_REVIEW_HOST_PINS", "APPSEC_REVIEW_EXCLUSIONS_FILE")
+
+
+def image_settings(checkout: Path) -> Iterator[Path]:
+    """The files of a checkout that may name an image."""
+    deployment = checkout / "deploy/dagster"
+    yield from (path for path in (checkout / "containers/catalog.toml", deployment / ".env") if path.exists())
+    for folder in (deployment, checkout / "data"):
+        if folder.is_dir():
+            yield from (path for path in sorted(folder.iterdir()) if path.suffix in {".toml", ".yaml", ".yml"})
+
+
+def named_settings(checkouts: list[Path]) -> Iterator[Path]:
+    """The settings files that an environment names, wherever they are."""
+    sources = [(str(checkout), dotenv(checkout), [checkout]) for checkout in checkouts]
+    for owner, values, places in [*sources, ("this environment", dict(os.environ), checkouts)]:
+        for name in IMAGE_SETTINGS:
+            if value := values.get(name):
+                found = {folder / value for place in places for folder in (place, place / "deploy/dagster")
+                         if (folder / value).is_file()}
+                if not found:
+                    raise UpkeepError(f"{name} of {owner} names {value}, which was not found")
+                yield from sorted(found)
 
 
 def image_references(projects: Path, gone: set[Path]) -> Iterator[str]:
     """Every text that may name an image which is still needed."""
     checkouts = all_checkouts(projects)
-    for checkout in checkouts:
-        deployment = checkout / "deploy/dagster"
-        for path in (checkout / "containers/catalog.toml", *deployment.glob("*.toml"), *deployment.glob("*.y*ml"),
-                     deployment / ".env"):
-            if path.is_file():
-                yield path.read_text(encoding="utf-8", errors="replace")
+    for path in [path for checkout in checkouts for path in image_settings(checkout)] + list(named_settings(checkouts)):
+        yield path.read_text(encoding="utf-8", errors="replace")
     for run in runs_of(checkouts):
         if run.path in gone or load(run.path / MARKER):
             continue
         places = [run.path / "data/configuration", run.path / "data/orchestration",
                   *(run.path / "jobs" / job for job in IMAGE_JOBS)]
-        for path in (run.path / "run.json", *(path for place in places for path in place.rglob("*.json"))):
-            if path.is_file():
+        for path in (run.path / "run.json", *(path for place in places for path in everything_below(place))):
+            if path.suffix in {".json", ".toml"} and path.is_file():
                 yield path.read_text(encoding="utf-8", errors="replace")
     listed = docker("ps", "-aq", "--no-trunc").split()
     if listed:
         yield docker("inspect", "--format", "{{.Image}} {{.Config.Image}}", *listed)
+
+
+def rollback_copies(names: dict[str, list[str]]) -> set[str]:
+    """The newest replaced copy of each image, which containers/README.md promises for going back."""
+    copies: dict[str, set[str]] = {}
+    for image, tags in names.items():
+        for match in filter(None, map(REPLACED_IMAGE.fullmatch, tags)):
+            copies.setdefault(match[1], set()).add(image)
+    replaced = sorted(set().union(*copies.values()))
+    if not replaced:
+        return set()
+    listed = docker("image", "inspect", "--format", "{{.Id}} {{.Created}}", *replaced).splitlines()
+    created = {image: time_text[:19] for image, _, time_text in (line.partition(" ") for line in listed)}
+    return {image for images in copies.values() for image in images
+            if created[image] == max(created[other] for other in images)}
 
 
 def unneeded_images(projects: Path, gone: set[Path]) -> list[dict[str, str]]:
@@ -1267,6 +1547,8 @@ def unneeded_images(projects: Path, gone: set[Path]) -> list[dict[str, str]]:
         names.setdefault(item["ID"], []).append(f"{item['Repository']}:{item['Tag']}")
     # An image that also has a lasting name would free nothing.
     images = {image: tags for image, tags in names.items() if all(TEMPORARY_IMAGE.fullmatch(tag) for tag in tags)}
+    for image in rollback_copies(names) & set(images):
+        del images[image]
     for text in image_references(projects, gone) if images else ():
         for image, tags in list(images.items()):
             if image.removeprefix("sha256:") in text or any(tag in text for tag in tags if tag != "<none>:<none>"):
@@ -1281,7 +1563,7 @@ def command_images(args: argparse.Namespace) -> int:
         write_result(args, {"images": [], "checked": False})
         return OK
     projects = Path(args.projects).expanduser()
-    gone = set() if args.apply else {choice.run.path for choice in choose(projects, args.also)[0]}
+    gone = set() if args.apply else {choice.run.path for choice in choose(projects, args.also, args.spared)[0]}
     with one_at_a_time():
         if args.apply:
             require_idle()
@@ -1451,12 +1733,14 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--apply", action="store_true", help="really do it; without this only the list is shown")
             command.add_argument("--also", action="append", default=[], metavar="RUN",
                                  help="archive this unfinished run too (run ID or CHECKOUT/RUN)")
+            command.add_argument("--except", action="append", default=[], metavar="RUN", dest="spared",
+                                 help="leave this run alone, because it is about to be restarted")
         if name in {"archive", "restore"}:
             command.add_argument("--repository", default=DEFAULT_REPOSITORY, help="archive repository")
             command.add_argument("--work-dir", help="folder for the zip in transit (default: the roomiest Windows drive)")
         if name == "archive":
-            command.add_argument("--quiet-minutes", type=float, default=0,
-                                 help="delete a run only after nothing was running for this long")
+            command.add_argument("--quiet-minutes", type=float, default=QUIET_MINUTES,
+                                 help="delete a run only after nothing was running for this long (default: %(default)s)")
         if name == "idle":
             command.add_argument("--minutes", type=float, default=0, help="keep looking for this long")
         if name == "restore":

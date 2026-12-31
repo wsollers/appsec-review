@@ -14,7 +14,7 @@ captured commands, workers, Docker builds, or models.
 
 ## Minimal rerun workflow
 
-A run with a file `ARCHIVED.json` has only its reports and job records left.
+A run with a file `ARCHIVED.json` has only its reports and job records left. Commands refuse it.
 [Restore it](run-archive-and-disk-upkeep.md#restore-a-run) before you plan anything with it.
 
 Prefer topological recovery of the existing application run (`runs/<run_id>/run.json`,
