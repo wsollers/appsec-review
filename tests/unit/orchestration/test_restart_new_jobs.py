@@ -154,6 +154,47 @@ def test_only_a_job_that_is_new_to_the_run_can_be_left_out(tmp_path: Path, monke
             reexecute_run.left_out_graph(config, tmp_path, left_out, roots, dispatched)
 
 
+LINKED = "job_linked_binary_index"
+READER = "job_program_reachability"
+
+
+def real_jobs(host: Path | None = None) -> set[str]:
+    from appsec_review.runtime.selection import job_is_enabled
+
+    config = load_config(REPOSITORY / "appsec-review.toml", **({"exclusions": host} if host else {}))
+    return {job for job in graph_edges() if job_is_enabled(config, job)}
+
+
+def test_the_job_for_linked_binaries_changes_no_graph_while_it_is_off() -> None:
+    edges, enabled = graph_edges(), real_jobs()
+    before = {job: tuple(item for item in needs if item != LINKED) for job, needs in edges.items() if job != LINKED}
+    assert LINKED in edges[READER] and LINKED not in enabled
+    assert steps(edges, enabled) == steps(before, enabled)
+
+
+def test_an_old_run_keeps_its_stores_when_the_job_for_linked_binaries_is_switched_on(tmp_path: Path) -> None:
+    host = tmp_path / "host.toml"
+    host.write_text(f'''[jobs.{LINKED}.settings]
+enabled = true
+docker_network = "offline"
+docker_image = "tool:1"
+docker_image_id = "sha256:{"a" * 64}"
+tool_sha256 = "{"b" * 64}"
+''', encoding="utf-8")
+    edges, enabled = graph_edges(), real_jobs(host)
+    assert enabled - real_jobs() == {LINKED}
+    kept = tuple(sorted(enabled - {LINKED, "job_inference_security_review"}))
+    plan = planned(facts((LINKED,), edges, tuple(enabled)), kept)
+    assert plan.left_out == (LINKED,) and plan.roots == ("job_inference_security_review",)
+    parent, current = steps(edges, enabled - {LINKED}), steps(edges, enabled)
+    reexecute_run.changed_steps(parent, current, select(current, "job_inference_security_review"), left_out=plan.left_out,
+                                without_left_out=restart_graph.without(edges, enabled, plan.left_out))
+
+    named = planned(facts((LINKED,), edges, tuple(enabled)), kept, LINKED)
+    assert named.new == (LINKED,) and named.roots == (LINKED,) and READER in named.sealed_rerun
+    assert {"job_language_build", "job_codeql_analysis"} <= set(named.kept)
+
+
 def test_the_graph_is_read_again_when_anything_it_came_from_changed(tmp_path: Path) -> None:
     from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 
