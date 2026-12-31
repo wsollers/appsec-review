@@ -2,7 +2,8 @@
 
 If a released pointer has another owner is not in the function that releases it: it is in the declaration of the member,
 in what copies its object, and in every line that sets the member or gives its value away. Those are lines to look for,
-which an answer can't do. Nothing here says that a pointer has one owner.
+which an answer can't do. Nothing here says that a pointer has one owner: a copy of the whole object has the pointer too, and
+neither the compiler's copy nor one of its bytes names the member.
 """
 from __future__ import annotations
 
@@ -30,8 +31,10 @@ side_context.register(MEMBER_USES, (
     "and assignments that the class writes out, and where else the source uses the member, each use with its path and line. "
     "`plain_uses` counts the lines that surely keep no copy of its value: they compare or test it, or set or compare what it "
     "points to. A class that writes out no copy constructor or assignment has those of the compiler, unless a base or member "
-    "forbids it. With `all_uses` true the source has no use of this member but these and releases of it. With false another "
-    "use is listed or can be missing, so that the pointer can have another owner: that is no proof of a single one."))
+    "forbids it. `all_uses` is always false: the lines in brackets at the end name what was not looked for, so that the pointer "
+    "can have another owner. That no other use is listed is no proof of a single one."))
+_NOT_LOOKED_FOR = ("[not looked for: copies of a whole object, which have the pointer too, by its bytes, by a structured binding or by "
+                   "a constructor or assignment of the compiler]")
 
 _RELEASED = re.compile(
     r"\bdelete\b\s*(?:\[\s*\]\s*)?\(?\s*(?:this\s*->\s*)?([A-Za-z_]\w*)(?!\w|\s*(?:->|\.|::|\())"
@@ -120,25 +123,24 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
     word = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
     lines: dict[int, list[str]] = {_RELEASED_TOO: [], _OTHER: []}
     reads: dict[str, list[int]] = {}
-    plain, complete, read, more = 0, True, 0, 0
+    plain, searched, read, more = 0, True, 0, 0
     beside = {path for path, *_ in whole.holding(name)} - {path for path, *_ in whole.holding(name, holder)}
     files = sorted(whole.holding(name, holder), key=lambda one: (one[0] != asked.path, one[0] != member.path, one[0]))
     for path, _, own, language, text in files:
         if text is None or language != C_CPP or not own:
-            complete = complete and text is not None and not word.search(text)
+            searched = searched and text is not None and not word.search(text)
             continue
         code = blank(text)
         used = {text.count("\n", 0, define.start()) + 1: _OTHER for define in DEFINE.finditer(text) if word.search(define[3])}
         for use in word.finditer(code):
             number = code.count("\n", 0, use.start()) + 1
             if not (path == asked.path and asked.lines[0] <= number <= asked.lines[1]
-                    or path == member.path and member.lines[0] <= number <= member.lines[1]):
+                    or path == member.path and use.start() == member.at):  # the declaration, which is given
                 used[number] = max(used.get(number, 0), _what_it_does(code, use))
         if not used:
             continue
         read += 1
         if read > MAX_FILES:
-            complete = False
             continue
         shown, clean = code.split("\n"), hide(text).split("\n")
         same = len(clean) == len(shown)
@@ -151,20 +153,23 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
                 lines[what].append(f"{path}:{number}: {(clean if same else shown)[number - 1].strip()[:_WIDTH]}")
             else:
                 more += 1
-    declared, access, copies = _class(whole, member, holder, hide)
+    declared, access, copies, deleted = _class(whole, member, holder, hide)
     if len(copies) > MAX_MADE:
-        complete, copies = False, [*copies[:MAX_MADE], f"[{len(copies) - MAX_MADE} more of them are not shown]"]
+        copies = [*copies[:MAX_MADE], f"[{len(copies) - MAX_MADE} more of them are not shown]"]
     left = [*([f"[{more} more such lines are not shown]"] if more else []),
-            *([f"[{read - MAX_FILES} more files with the member were not searched]"] if read > MAX_FILES else [])]
+            *([f"[{read - MAX_FILES} more files with the member were not searched]"] if read > MAX_FILES else []),
+            *([] if searched else ["[not searched: files with the name that can't be read, are other code or are in another language]"]),
+            *(["[a macro can put this name together with `##`, and such a use is not found]"] if whole.is_pasted(name) else []),
+            *([] if deleted else ["[the class itself does not delete both its copy constructor and its copy assignment]"]), _NOT_LOOKED_FOR]
     others = [*lines[_OTHER], *(f"{path}:{', '.join(map(str, numbers))}: reads a field or an element, which can again point into it"
                                 for path, numbers in reads.items())]
     text = "\n".join([*declared, *(["[constructors and assignments that the class writes out]", *copies] if copies else
                                    ["[the class writes out no constructor and no assignment]"]),
                       *(["[other releases of the member]", *lines[_RELEASED_TOO]] if lines[_RELEASED_TOO] else []),
                       *(["[other uses, which can set the member or keep its value]", *others] if others else
-                        ["[no other use that can set the member or keep its value was found]"]), *left])
+                        ["[no other use that can set the member or keep its value was found outside the asked function]"]), *left])
     return {"kind": MEMBER_USES, "name": member.name, "path": member.path, "lines": list(member.lines), "access": access,
-            "all_uses": complete and not (beside or others or left), "plain_uses": plain,
+            "all_uses": False, "plain_uses": plain,
             **({"files_with_the_name_but_not_the_class": len(beside)} if beside else {}), "text": text}
 
 
@@ -182,8 +187,9 @@ def _what_it_does(code: str, use: re.Match[str]) -> int:
     return _READ if path and not after.startswith(("(", ".", "->", "::", "<"), path.end()) else _OTHER
 
 
-def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str], str]) -> tuple[list[str], str, list[str]]:
-    """The head of the class with the declaration, who may use the member, and how objects of the class are made."""
+def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str], str]) -> tuple[list[str], str, list[str], bool]:
+    """The head of the class with the declaration, who may use the member, how objects of the class are made, and if it deletes
+    both ways to copy one."""
     code = whole.code(member.identity)
     written = hide("\n".join(code.source.lines)).split("\n")
     if len(written) != len(code.source.lines):
@@ -200,4 +206,8 @@ def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str],
     made = re.compile(rf"(?<![\w~:]){re.escape(holder)}\s*\(|\boperator\s*=\s*\(|\b[A-Z][A-Z0-9_]*COPY\w*\b|\b\w*(?:[Nn]on|[Nn]o)[Cc]opy\w*")
     numbers = dict.fromkeys(code.line(found.start()) for found in made.finditer(code.text, brace, end)
                             if code.around(found.start())[:1] == [brace])
-    return list(dict.fromkeys(head)), access, [f"{member.path}:{number}: {written[number - 1].strip()[:_WIDTH]}" for number in numbers]
+    own = rf"\(\s*(?:const\s+)?{re.escape(holder)}\s*(?:const\s*)?&(?!&)[^()]*\)\s*=\s*delete\b"
+    deleted = all(any(code.around(found.start())[:1] == [brace] for found in re.compile(what + own).finditer(code.text, brace, end))
+                  for what in (rf"(?<![\w~:]){re.escape(holder)}\s*", r"\boperator\s*=\s*"))
+    return (list(dict.fromkeys(head)), access,
+            [f"{member.path}:{number}: {written[number - 1].strip()[:_WIDTH]}" for number in numbers], deleted)

@@ -48,11 +48,18 @@ def test_the_declaration_the_copying_and_every_line_that_sets_the_member_are_giv
         "[other uses, which can set the member or keep its value]",
         "table.cpp:7: if (pRows) pRows->Clear();", "table.cpp:8: ASSERT(pRows, \"no rows\");",
         "table.h:3: explicit Table(int size) : pRows(new Row[size]) {}",
-        "table.h:5: reads a field or an element, which can again point into it"]
+        "table.h:5: reads a field or an element, which can again point into it", NOT_LOOKED_FOR]
 
 
 BARE = HEADER.replace(" : pRows(new Row[size]) {}", ";").replace("return pRows->size;", "return 1;")
 ONLY_RELEASED = "Table::~Table() {\n    delete[] pRows;\n}\n"
+
+
+NOT_LOOKED_FOR = ("[not looked for: copies of a whole object, which have the pointer too, by its bytes, by a structured binding or by "
+                  "a constructor or assignment of the compiler]")
+NO_OTHER = "[no other use that can set the member or keep its value was found outside the asked function]"
+NOT_DELETED = "[the class itself does not delete both its copy constructor and its copy assignment]"
+PASTED = "[a macro can put this name together with `##`, and such a use is not found]"
 
 
 def used_in(code):
@@ -79,13 +86,13 @@ def test_every_use_that_is_not_surely_harmless_is_shown_with_its_place(code):
     "while (i && pRows) Next();", "pRows->size = 0;", "pRows[i].size += 4;", "if (pRows->size == 0) return;", "if (i) pRows[i] = 0;"])
 def test_uses_that_keep_nothing_are_only_counted(code):
     entry = used_in(code)
-    assert entry["all_uses"] is True and entry["plain_uses"] == 1 and "more.cpp" not in entry["text"]
+    assert entry["plain_uses"] == 1 and "more.cpp" not in entry["text"] and NO_OTHER in entry["text"].split("\n")
 
 
 @pytest.mark.parametrize("code", ["delete pRows;", "delete[] this->pRows;", "std::free(pRows);"])
 def test_another_release_is_shown_but_gives_nothing_away(code):
     entry = used_in(code)
-    assert entry["all_uses"] is True and f"more.cpp:2: {code}" in entry["text"].split("\n")
+    assert f"more.cpp:2: {code}" in entry["text"].split("\n") and NO_OTHER in entry["text"].split("\n")
 
 
 def test_a_macro_that_uses_the_member_is_shown():
@@ -108,7 +115,43 @@ def test_a_call_that_puts_a_pointer_into_a_member_is_shown():
 ], ids=["class-not-named", "unparsed-language", "unreadable", "too-many-lines"])
 def test_uses_that_are_not_shown_are_said_to_be_missing(files, broken):
     entry, = found(files, broken=broken)
-    assert entry["all_uses"] is False
+    assert entry["all_uses"] is False and ("files_with_the_name_but_not_the_class" in entry or "more" in entry["text"]
+                                           or "[not searched: " in entry["text"])
+
+
+@pytest.mark.parametrize("header, more", [
+    ("struct Table { ~Table(); Row* pRows; };\n", ""), (BARE, "Table* Copy(Table& t) { return new Table(t); }"),
+    (BARE, "void Table::Keep() { memcpy(&g_copy, this, sizeof(*this)); }"), (BARE, "void Tell(Table& t) { auto& [r] = t; g = r; }"),
+    (BARE, "")], ids=["compiler-copy", "new", "bytes", "binding", "nothing-found"])
+def test_a_copy_of_the_whole_object_is_never_ruled_out(header, more):
+    entry, = found({"more.cpp": f"{more}\n"}, ONLY_RELEASED, header=header, lines=(1, 3))
+    text = entry["text"].split("\n")
+    assert entry["all_uses"] is False and text[-1] == NOT_LOOKED_FOR
+    assert (NOT_DELETED in text) is (header != BARE)
+
+
+@pytest.mark.parametrize("copies, deleted", [
+    ("Table(const Table&) = delete; Table& operator=(const Table&) = delete;", True),
+    ("Table(Table const& t) = delete; void operator = (Table const& t) = delete;", True), ("Table(const Table&) = delete;", False),
+    ("Table(Table&&) = delete; Table& operator=(Table&&) = delete;", False), ("Table(const Table&) = default; void operator=(const Table&) = delete;", False),
+    ("struct Row { Table(const Table&) = delete; void operator=(const Table&) = delete; };", False)])
+def test_only_deleted_copies_of_the_class_itself_count(copies, deleted):
+    entry, = found(header=f"struct Table {{\n    {copies}\n    ~Table();\n    Row* pRows;\n}};\n", release=ONLY_RELEASED, lines=(1, 3))
+    assert (NOT_DELETED not in entry["text"]) is deleted
+
+
+@pytest.mark.parametrize("macro, pasted", [
+    ("#define P(t) g = (t).p##Rows", True), ("#define P(t, x) g = (t).p##x", True), ("#define P(t, a, b) g = (t).a##b", True),
+    ("#define P(t, x) g = (t).p##x##Rows", True), ("#define P(t, x) g = (t).m_##x", False), ("#define P(x) g = q##x##s", False)])
+def test_a_macro_that_can_put_the_name_together_is_said(macro, pasted):
+    entry, = found({"more.cpp": f"{macro}\nint p, Rows;\n"}, ONLY_RELEASED, header=BARE, lines=(1, 3))
+    assert (PASTED in entry["text"].split("\n")) is pasted
+
+
+def test_a_use_on_the_line_of_the_declaration_is_given():
+    line = "Row* pRows; Row* Get() { return pRows; }"
+    entry, = found(header=f"struct Table {{\n    ~Table();\n    {line}\n}};\n", release=ONLY_RELEASED, lines=(1, 3))
+    assert f"table.h:3: {line}" in entry["text"].split("[other uses, which can set the member or keep its value]")[1].split("\n")
 
 
 def test_constructors_and_members_that_are_left_out_are_named():

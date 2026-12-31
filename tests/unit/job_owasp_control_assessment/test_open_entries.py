@@ -17,7 +17,7 @@ SURE = {"match": "exact", "found_as": "only_definition"}
 
 
 @pytest.mark.parametrize("entry, sure, rationales", [
-    (USES, {"all_uses": True}, [
+    (USES, None, [
         "No remaining pointers to the buffer exist after the release.", "Every pointer to the rows dies with the table.",
         "pRows does not outlive the table.", "The pointer is released once."]),
     (LATER, None, [

@@ -57,7 +57,7 @@ def _reason(entry: Mapping[str, Any], as_shipped: Sequence[str]) -> str:
     if kind == QUEUED_WORK:
         return LATER_WORK
     if kind == MEMBER_USES:
-        return "" if entry.get("all_uses") and _is_whole(entry) else OTHER_USES
+        return OTHER_USES
     if kind == SWITCH:
         return "" if any(fits(entry["name"], name) for name in as_shipped) else SWITCH_NOT_SAID
     if kind == NAMED_CODE and entry.get("match") == "possible" or entry.get("ambiguous"):

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 import re
 import threading
@@ -269,7 +269,7 @@ class WholeSource:
         self._found: dict[tuple[str, str], Found] = {}
         self._codes: dict[str, Code] = {}
         self._index: tuple[dict[bytes, array[int]], set[int], list[int]] | None = None
-        self._pasting: list[tuple[str, str, frozenset[int]]] | None = None
+        self._pasting: list[tuple[tuple[str | None, ...], frozenset[int]]] | None = None
         self._unclear: dict[tuple[str, str], bool] = {}
         self._lock = threading.RLock()
 
@@ -517,6 +517,17 @@ class WholeSource:
 
     def _is_pasted(self, name: str) -> bool:
         """If a macro of the source can put this name together from words that are in the files that use it."""
+        having, *_ = self._indexed()
+        return any(_pasted(name, parts, lambda word: not files.isdisjoint(having.get(word.encode(), ())))
+                   for parts, files in self._pastings())
+
+    def is_pasted(self, name: str) -> bool:
+        """The same with words from anywhere: a macro can get them from another one."""
+        having, *_ = self._indexed()
+        return any(_pasted(name, parts, lambda word: word.encode() in having, least=1) for parts, _ in self._pastings())
+
+    def _pastings(self) -> list[tuple[tuple[str | None, ...], frozenset[int]]]:
+        """What the macros paste together, with ``None`` for a parameter, and the files that use the macro."""
         having, _, pasting = self._indexed()
         if self._pasting is None:
             defines = [(found[1], found[2] or "", found[3]) for number in pasting
@@ -526,19 +537,9 @@ class WholeSource:
             for macro, parameters, body in defines:
                 given = set(re.findall(r"\w+", parameters)) | ({"__VA_ARGS__"} if "..." in parameters else set())
                 files = frozenset(having.get(macro.encode(), ()))
-                for found in re.finditer(r"(\w*)\s*##\s*(?=(\w*))", body):
-                    self._pasting.append((*("" if part in given else part for part in found.groups()), files))
-
-        def used(word: str, files: frozenset[int]) -> bool:
-            return not files.isdisjoint(having.get(word.encode(), ()))
-        for before, after, files in self._pasting:
-            middle = name[len(before):len(name) - len(after)]
-            if not (name.startswith(before) and name.endswith(after) and len(name) > len(before) + len(after)):
-                continue
-            if used(middle, files) if before or after else any(
-                    used(name[:at], files) and used(name[at:], files) for at in range(2, len(name) - 1)):
-                return True
-        return False
+                for found in re.finditer(r"\w+(?:\s*##\s*\w+)+", body.replace("\\\n", " ")):
+                    self._pasting.append((tuple(None if part in given else part for part in re.split(r"\s*##\s*", found[0])), files))
+        return self._pasting
 
     def nowhere(self, name: str) -> bool:
         """If no file defines this name, of which every place where it could be is known."""
@@ -560,6 +561,25 @@ class WholeSource:
                     place.kind == VALUE for place in outer.places):
                 return False  # Another class or another name for one can have it.
         return True
+
+
+def _pasted(name: str, parts: Sequence[str | None], used: Callable[[str], bool], *, least: int = 2) -> bool:
+    """If these parts can make the name, with a word that is ``used`` or nothing for each parameter.
+
+    With parameters alone, words shorter than ``least`` are left out, and one that has the whole name shows it where it is used.
+    """
+    fixed = any(part is not None for part in parts)
+    least = 1 if fixed else least
+
+    def made(at: int, number: int) -> bool:
+        if number == len(parts):
+            return at == len(name)
+        part = parts[number]
+        if part is not None:
+            return name.startswith(part, at) and made(at + len(part), number + 1)
+        return made(at, number + 1) or any(
+            used(name[at:end]) and made(end, number + 1) for end in range(at + least, len(name) + 1) if fixed or end - at < len(name))
+    return made(0, 0)
 
 
 DEFINE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)(\([^()\n]*\))?((?:\\\n|[^\n])*)")
