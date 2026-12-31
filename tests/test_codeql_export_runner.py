@@ -575,6 +575,8 @@ def _classify(kind: str, row: dict) -> str:
 
 @pytest.mark.parametrize("kind, row, expected", [
     ("sinks", {"api": "Pool_Alloc", "argument_index": 0, "model": "HeuristicAllocationFunction"}, "allocation_size"),
+    ("sinks", {"api": "Pool_AllocSlot", "argument_index": -1,
+               "model": "HeuristicAllocationFunction.size_unknown"}, "allocation_size"),
     ("sinks", {"api": "", "argument_index": -1, "model": "NewArrayExpr"}, "allocation_size"),
     # A file read is local input even where CodeQL's own model only says "external".
     ("sources", {"api": "ReadFile", "index": 1, "model": "LocalFlowSource", "source_type": "external",
@@ -586,6 +588,42 @@ def _classify(kind: str, row: dict) -> str:
 ])
 def test_project_allocators_and_modeled_reads_are_classified(kind: str, row: dict, expected: str) -> None:
     assert _classify(kind, row) == expected
+
+
+def _allocator_parameter(name: str) -> str:
+    """The meaning GraphExport.qll gives an allocator's parameter name, from the patterns in its text."""
+    library = (PACK_ROOT / "cpp" / "GraphExport.qll").read_text(encoding="utf-8")
+    words = library.split("private string words(int i) {", 1)[1].split("\n    }\n", 1)[0]
+    split, prefix = re.findall(r'regexpReplaceAll\("(.*?)", "', words)
+    name = re.sub(prefix, "", re.sub(split, r"\1_\2", name).lower())
+    body = library.split("private string meaning(int i) {", 1)[1].split("\n    }\n", 1)[0]
+    branches = re.findall(r'((?:name\.regexpMatch\(".*?"\)(?: or)?\s+)+)then result = "(\w+)"', body)
+    assert [meaning for _patterns, meaning in branches] == ["companion", "other", "size", "count"]
+    return next((meaning for patterns, meaning in branches
+                 if any(re.fullmatch(pattern, name) for pattern in re.findall(r'"(.*?)"', patterns))), "unclear")
+
+
+@pytest.mark.parametrize("meaning, names", [
+    ("size", ["size", "_Size", "uSize", "in_uNewSize", "numBytes", "cb", "cbData", "blocksize", "nLength", "sz"]),
+    ("count", ["count", "nCount", "numItems", "new_count", "capacity", "n", "nelems"]),
+    ("companion", ["align", "in_uAlignment", "alignSize", "dwFlags", "memTag", "heapType", "in_poolId", "in_uLine"]),
+    ("other", ["oldSize", "oldsize", "in_uOldSize", "cur_count", "sizeClass", "memoryTypeBits", "sizeLog2",
+               "refCount", "slotIndex", "entityId", "shadowKey"]),
+    ("unclear", ["req", "x", "amount", "shadowMip"]),
+])
+def test_allocator_parameter_names_tell_a_size_from_everything_beside_it(meaning: str, names: list[str]) -> None:
+    assert {name: _allocator_parameter(name) for name in names} == dict.fromkeys(names, meaning)
+
+
+def test_only_the_words_dealloc_and_unalloc_keep_a_function_from_being_an_allocator() -> None:
+    library = (PACK_ROOT / "cpp" / "GraphExport.qll").read_text(encoding="utf-8")
+    body = library.split("private class ProjectAllocator extends Function {", 1)[1].split("\n    }\n", 1)[0]
+    included, excluded = re.findall(r'regexpMatch\("(.*?)"\)', body)
+    allocators = ["Alloc", "NodeAlloc", "CodeAlloc", "DecodeAlloc", "RunAllocator", "node_alloc", "NODEALLOC", "nodealloc"]
+    others = ["dealloc", "Pool_Dealloc", "pool_dealloc", "poolDealloc", "DeAllocate", "deAlloc", "Pool_DEALLOC",
+              "DEALLOC", "unalloc", "UnAlloc", "NodeDealloc"]
+    assert {name for name in allocators + others
+            if re.fullmatch(included, name) and not re.fullmatch(excluded, name)} == set(allocators)
 
 
 # --------------------------------------------------------------------------- recordings

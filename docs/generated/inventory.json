@@ -12613,7 +12613,7 @@
       "page": "docs/operations/job_codeql_analysis.md",
       "schedule": null,
       "settings": {
-        "asset_lock_sha256": "7db17029d2cad3ae629b9a90e38f3c581775afaa32327281813aa034b1574ae7",
+        "asset_lock_sha256": "44ee70e421d50ab7c082d5c83442b0d423991971959bb915c4a556d5ccd9c8b8",
         "cli_sha256": "5c905275695b4efcaa02ea380f6e60b01310fa3dff0fa8c442bf0638bb46055a",
         "commit": "b47b3e59262c95aff4eeb84ac72d09e25a9c37e9",
         "concurrency": 4,
@@ -12689,7 +12689,7 @@
                 "query_suite": "graph-export.qls",
                 "query_suite_sha256": "c0120cc191ba3f7378f8e759c08b21e85c7cf32cf40426b1e15256775f8040e6",
                 "source_path": "rules/codeql-graph-export/cpp",
-                "tree_sha256": "53ada0babaf7195e1379a413bb02a162a6777c825dc18f0bfd652f320595f2f3"
+                "tree_sha256": "ce46885650864adc1fb9d9a291f179fbdc7c23ef7c444ca546055ac89e271655"
               }
             ],
             "extractor_file_count": 322,
@@ -55369,7 +55369,7 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "68979ecfbf2753095e87b80e6c4d3f6b52bd70394002c7dd656ce4a679eeb8d0",
+    "appsec-review.toml": "6b264839afbf52dc5830d544b1e13eef76163f0531c79255307be929d4d7e908",
     "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
     "docs/intelligence-buckets.json": "e5a68f957dcd1fc1ff6848ca2444fec53ccc4c74c079a0b6fc4a63436cf12e1d",
     "pipeline/guidance/registry.json": "cd50ebe46d803b99c4048a76b4fc7f1b6bd40de9dfa050153a0703aacd7986e3",
@@ -55538,7 +55538,7 @@
     "src/appsec_review/graph/correlate.py": "e647bb2312a136b7653386003ea3774b63a1a696fee0c70bc016e9192fac450e",
     "src/appsec_review/graph/crosscheck.py": "00daf156b626a97178008aee21040ab30abf939aa32fc90f7f975c75771906ff",
     "src/appsec_review/graph/declared_definitions.py": "1e70f873931b7a8ee7e5efd2c5d341e6c5627340c87bc5ef0e29b43850f6c8ed",
-    "src/appsec_review/graph/normalize.py": "b3568419c30ac704eaec96ca2c624c2663c1fa46d887496c47ee49da08165ec5",
+    "src/appsec_review/graph/normalize.py": "71818a174169679f884c97100902c03c9a294b0ea1c924fe86ebfd6e10048a40",
     "src/appsec_review/graph/scorecard.py": "ae22a2a816966d3b873a4548cadd6ac74ae57ce94ad11731ea287d751b61750f",
     "src/appsec_review/graph/settings.py": "304f2a5772eadf4ed8d155f78da0553b009ea149ed833a331485eca2cd19cbc1",
     "src/appsec_review/graph/svf_crosscheck.py": "7df745a37071db87d1a0875a2dde93c116c2fcb58e46172fadc2dd3b8cc1f71d",
