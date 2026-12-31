@@ -14,6 +14,8 @@ from appsec_review.reachability.identity import BinaryEvidence, converter_identi
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import file_sha256
 
+from .container import captured_database
+
 NOT_LISTED = "binaries.txt of the evidence folder doesn't list it"
 
 
@@ -70,14 +72,13 @@ def _placed_by_hand(evidence: BinaryEvidence) -> set[str]:
     return found
 
 
-def linked_binaries(run_root: Path, external_database_id: str | None, evidence: BinaryEvidence) -> LinkedBinaries:
-    """The recordings of the build with this captured database. A file that was placed by hand counts more than a recording."""
-    if external_database_id is None:
-        return LinkedBinaries()
+def linked_binaries(run_root: Path, scope_id: str, evidence: BinaryEvidence) -> LinkedBinaries:
+    """The recordings of the build whose captured database the scope uses. A file placed by hand counts more than a recording."""
     try:
-        summary = _summary(run_root)
-        rows = [row for row in (summary or {}).get("binaries") or () if row["database"] == external_database_id and row["recording"]]
-        if not rows:
+        recorded = [row for row in (_summary(run_root) or {}).get("binaries") or () if row["recording"]]
+        database = captured_database(run_root, scope_id) if recorded else None
+        rows = [row for row in recorded if row["database"] == database]
+        if not rows or database is None:
             return LinkedBinaries()
         published = {item.path.name: item.path for item in resolve_artifact_inputs(run_root, LINKED_BINARY_RECORDINGS)}
         known, usable, unused = _placed_by_hand(evidence), [], []

@@ -133,6 +133,13 @@ def test_a_run_without_recordings_has_the_same_identity_as_before(tmp_path, monk
     assert not any(UNUSED in gap for gap in run.gaps())
 
 
+def test_without_recordings_the_plan_of_codeql_is_not_asked(tmp_path, monkeypatch):
+    run = reviewed(tmp_path, monkeypatch, binaries=())
+    monkeypatch.setattr(linked_binaries, "captured_database", no_scope)
+    run.go()
+    assert not any(UNUSED in gap for gap in run.gaps())
+
+
 def failing(monkeypatch, *outcomes: object) -> list[int]:
     """What the process that adds the evidence does, one after the other."""
     waiting, real, tries = list(outcomes), subprocess.run, []
@@ -149,7 +156,11 @@ def failing(monkeypatch, *outcomes: object) -> list[int]:
     return tries
 
 
-PROBLEMS = {"damaged", "changed", "crash", "timeout", "disk", "killed", "summary"}
+def no_scope(*_args):
+    raise ValueError("the CodeQL job's plan has no scope")
+
+
+PROBLEMS = {"damaged", "changed", "crash", "timeout", "disk", "killed", "summary", "plan"}
 
 
 @pytest.mark.parametrize("problem, reason, retried, retryable", [
@@ -160,6 +171,7 @@ PROBLEMS = {"damaged", "changed", "crash", "timeout", "disk", "killed", "summary
     ("disk", "No space left", 2, True),
     ("killed", "error: why", 2, True),
     ("summary", "linked binary of this build .* schema", 0, False),
+    ("plan", "linked binary of this build .* no scope", 0, False),
 ], ids=lambda value: value if value in PROBLEMS else "")
 def test_a_failure_gives_the_store_without_it_and_a_named_gap(tmp_path, monkeypatch, problem, reason, retried, retryable):
     run = reviewed(tmp_path, monkeypatch)
@@ -171,6 +183,8 @@ def test_a_failure_gives_the_store_without_it_and_a_named_gap(tmp_path, monkeypa
         file_of(run).write_bytes(b"other")
     elif problem == "summary":
         next(run.root.rglob("linked-binaries.json")).write_text('{"schema": "other/9", "binaries": []}')
+    elif problem == "plan":
+        monkeypatch.setattr(linked_binaries, "captured_database", no_scope)
     tries = failing(monkeypatch, *outcomes)
     (database,) = run.go()["databases"]
     assert run.answers(PLUGIN) == {PLUGIN: "not_reachable"} and "linked_binaries" not in database and len(tries) == retried

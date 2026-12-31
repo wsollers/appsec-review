@@ -14,7 +14,7 @@ from appsec_review.reachability.pack import FOLDER as PACK_FOLDER, read_pack
 from appsec_review.reachability.published import FOLDER, cpp_databases, database_lock, matching_stores, named_stores, publish_stores
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
-from .container import captured_database, codeql_settings
+from .container import codeql_settings
 from .linked_binaries import linked_binaries
 
 JOB = "job_program_reachability"
@@ -43,7 +43,7 @@ def import_stores(source: Path, *, run_root: Path, metadata_root: Path, reposito
         pack_sha256=read_pack(repository_root / PACK_FOLDER).sha256, release=f"{codeql.version} {codeql.commit}",
         source_fingerprint=_source_fingerprint(run_root),
         declared=parse_declared_entry_points(declared).entries if declared else (),
-        evidence=evidence, linked=linked_binaries(run_root, captured_database(run_root, databases[identity]), evidence).identity(),
+        evidence=evidence, linked=linked_binaries(run_root, databases[identity], evidence).identity(),
         accepted_empty=[entry.partition(":")[2] for entry in accepted if entry.partition(":")[0] == identity],
         clean_full_build=identity in settings.get("clean_full_builds", ()))
     if source.resolve() == (metadata_root / FOLDER / identity).resolve():

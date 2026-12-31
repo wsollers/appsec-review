@@ -52,7 +52,7 @@ from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.storage import canonical_json
 
 from . import add_evidence, build
-from .container import Database, captured_database, codeql_settings, open_database
+from .container import Database, codeql_settings, open_database
 from .linked_binaries import LinkedBinaries, linked_binaries
 from .pack_runner import LEAST_MB
 from .queries import Limits, Outcome, Page, ResultCache, run_pack
@@ -292,7 +292,7 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
     declared = tuple(job.config.declared_entry_points.entries) if job.config.declared_entry_points else ()
     evidence = binary_evidence(job.metadata_root, identity)
     codeql, _raw = codeql_settings(job.run_root)
-    linked = linked_binaries(job.run_root, captured_database(job.run_root, scope_id), evidence)
+    linked = linked_binaries(job.run_root, scope_id, evidence)
 
     def made_with(linked: LinkedBinaries) -> dict[str, Any]:
         return producer(pack_sha256=pack.sha256, release=f"{codeql.version} {codeql.commit}",
