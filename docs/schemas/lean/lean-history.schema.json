@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-history.schema.json",
+  "title": "Lean declaration metadata history",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "run_id", "authority", "baseline", "assumptions", "declarations"],
+  "properties": {
+    "schema": {"const": "appsec-review/lean-history/1"},
+    "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+    "authority": {"const": "metadata_only"},
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary_sha256", "coverage_sha256", "summary_status", "coverage_status", "axiom_audit"],
+      "properties": {
+        "summary_sha256": {"$ref": "#/$defs/digest"},
+        "coverage_sha256": {"$ref": "#/$defs/digest"},
+        "summary_status": {"enum": ["verified", "degraded", "not_applicable", null]},
+        "coverage_status": {"enum": ["available", "degraded", "not_applicable", null]},
+        "axiom_audit": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["checked", "passed", "forbidden_axioms_found", "declarations_audited"],
+          "properties": {
+            "checked": {"type": "boolean"},
+            "passed": {"type": "boolean"},
+            "forbidden_axioms_found": {
+              "type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 256}
+            },
+            "declarations_audited": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "assumptions": {
+      "type": "array", "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "scope", "owner", "revision", "evidence_status", "evidence_ref"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "scope": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "owner": {"$ref": "#/$defs/id"},
+          "revision": {"$ref": "#/$defs/id"},
+          "evidence_status": {"enum": ["provided", "missing", "unknown"]},
+          "evidence_ref": {"type": ["string", "null"], "minLength": 1, "maxLength": 512}
+        }
+      }
+    },
+    "declarations": {
+      "type": "array", "minItems": 1, "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision", "law_id", "module", "assumptions", "depends_on", "previous_sha256", "sha256", "state", "reasons"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "revision": {"$ref": "#/$defs/id"},
+          "law_id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "module": {"$ref": "#/$defs/id"},
+          "assumptions": {"$ref": "#/$defs/refs"},
+          "depends_on": {"$ref": "#/$defs/refs"},
+          "previous_sha256": {"$ref": "#/$defs/digest"},
+          "sha256": {"$ref": "#/$defs/digest"},
+          "state": {"enum": ["current", "stale", "unknown", "missing"]},
+          "reasons": {"type": "array", "maxItems": 514, "items": {"type": "string", "maxLength": 160}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "refs": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+  }
+}

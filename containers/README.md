@@ -9,8 +9,8 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 51
-images: 36 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 52
+images: 37 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
@@ -33,13 +33,19 @@ consumer is enabled or provides complete coverage. For example, `tool-report-lat
 [`job_cbmc_analysis`](../docs/operations/job_cbmc_analysis.md) consumes it for automatic,
 bounded analysis of eligible accepted scanner seeds; this does not change the Lean proof lane.
 
+[`tool-esbmc`](tools/esbmc/README.md) is a second bounded model checker with a Clang front end, for
+the C++11 to C++20 sources CBMC rejects. [`job_esbmc_analysis`](../docs/operations/job_esbmc_analysis.md)
+uses it if a run switches that job on. The image is marked `manual = true`, so `job_image_pin_verification`
+does not block a host that has not built it; the job records a gap there instead.
+
 [`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
 and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build
 replay, axiom auditing, and bounded finding-obligation verification. It is marked `manual = true`
 so unprovisioned hosts are not blocked by `job_image_pin_verification` (`containers/build.py build tool-lean`
 and `appsec-review update-image-pins --include-manual --write` provision and pin it on a host),
 and `LeanContainerRunner` overrides per-invocation memory to `4g` (`--memory-swap 4g`) alongside
-`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`.
+`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`. The jobs that model the target's code and
+decide findings run Lean only on a fleet of servers; see [Where Lean runs](tools/lean/README.md#where-lean-runs).
 
 [`tool-exe-viewer`](tools/exe-viewer/README.md) packages `peelf_viewer` v1.1.0 from
 `https://github.com/wsollers/exe_viewer` (release archive pinned in
@@ -139,13 +145,13 @@ once per host, the first time the image is built there, and again after a re-loc
 files that no longer match first (the helpers produce what is missing and keep what exists), then
 verifies the result; bytes that no
 longer match mean the upstream moved, and re-locking is a reviewed edit, not something the launcher
-does. Six images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-lean` and `tool-svf` (`.deb` closures
+does. Seven images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-esbmc`, `tool-lean` and `tool-svf` (`.deb` closures
 resolved against the Ubuntu **snapshot** service inside a pinned image by their `acquire_assets.sh`,
 with the host's CA bundle lent read-only; the lock URL is the archive root, which marks the artifact
 as not fetchable) and `tool-tree-sitter` (`acquire_assets.sh` downloads the two
 hash-locked wheels and runs `acquire_assets.py` in the pinned base for the grammar libraries; its lock
 has no `artifacts` list, the wheels and grammars themselves are the local files). The helpers may use
-the network; these six tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
+the network; these seven tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
 
 ## Rule and query packs
 

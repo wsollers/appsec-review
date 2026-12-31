@@ -107,7 +107,11 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     models = configured_models(resolved)
     req_models, not_req_models = required_models(resolved)
 
-    assert {(m["job_id"], m["reason"]) for m in not_req_models} == {("inference", "used only after a refusal")}
+    # Opt-in jobs. Every other configured model is needed.
+    assert {(m["job_id"], m["reason"]) for m in not_req_models} == {
+        (job_id, "job disabled")
+        for job_id in ("job_lean_proposition_freeze", "job_lean_statement_check", "job_lean_determination")
+    } | {("inference", "used only after a refusal")}
     assert {m["provider"] for m in models} == {"copilot-sdk"}
     # claude-haiku-5.5 only takes the first check.
     assert [m["setting"] for m in models if m["model"] == "claude-haiku-5.5"] == ["settings.models.first_check"]
@@ -119,6 +123,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     ) == [
         ("job_inference_security_review", "settings.models.fallback"),
         ("job_inference_security_review", "settings.models.verifier"),
+        ("job_lean_statement_check", "settings.models.default"),
         ("job_owasp_control_assessment", "settings.models.reviewer"),
     ]
 

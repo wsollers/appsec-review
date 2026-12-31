@@ -63,6 +63,18 @@ SPECIALIZED_WORKERS = {
     "lean_obligation": Worker("job_lean_finding_verification", "lean_obligation_writer",
         "formulate_lean_obligation", "appsec-review/lean-obligation-proposal/1", "modeled_symbol",
         skill="lean-finding-verification"),
+    "lean_statement_check": Worker("job_lean_statement_check", "lean_statement_checker",
+        "check_lean_statement", "appsec-review/statement-check-answer/1", "checked_source",
+        skill="lean-statement-check"),
+    "lean_failure_classes": Worker("job_lean_statement_check", "lean_failure_reader",
+        "name_reported_failures", "appsec-review/failure-classes-answer/1", "finding_text",
+        skill="lean-failure-classes"),
+    "lean_statement_author": Worker("job_lean_proposition_freeze", "lean_statement_author",
+        "choose_lean_statement", "appsec-review/lean-statement-choice/1", "modeled_function",
+        skill="lean-statement-choice"),
+    "lean_proof_writer": Worker("job_lean_determination", "lean_proof_writer",
+        "write_lean_proof", "appsec-review/lean-proof-answer/2", "modeled_function",
+        skill="lean-proof-search"),
 }
 BUILD_FAMILIES = ("native", "rust", "go", "java", "node", "dotnet", "python", "php", "wasm")
 REVIEW_DISPATCHED = frozenset({
@@ -180,8 +192,12 @@ def worker_bundle(repository_root: Path, worker_id: str, *, family: str | None =
 def publish_worker_guidance(repository_root: Path, run_root: Path, worker_id: str, *,
                             family: str | None = None, model: Mapping[str, Any] | None = None,
                             texts: Mapping[str, str] | None = None,
-                            build_system: str | None = None) -> tuple[str, str]:
+                            build_system: str | None = None, given: str = "") -> tuple[str, str]:
+    """The guidance for a request and the digest of the published bundle.
+
+    ``given`` is text that the request has elsewhere. The guidance does not repeat it; the bundle does.
+    """
     bundle = worker_bundle(repository_root, worker_id, family=family, model=model, texts=texts,
                            build_system=build_system)
     pinned = pin_bundle(run_root, bundle)
-    return render_prompt(bundle), pinned["bundle_sha256"]
+    return render_prompt(bundle, given=given), pinned["bundle_sha256"]

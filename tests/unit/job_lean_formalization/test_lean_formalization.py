@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, ImageUnavailableError
 from appsec_review.jobs.artifacts import (
     LEAN_BUILD_CACHE,
     LEAN_FORMALIZATION_COVERAGE,
@@ -32,6 +33,7 @@ from appsec_review.jobs.job_lean_formalization.excerpts import (
     verify_source_excerpts,
 )
 from appsec_review.lean.contracts import validate_lean_document
+from appsec_review.lean.fleet import LEAN_FLEET_ENV
 from appsec_review.lean.runner import LeanCommandOutcome
 from appsec_review.runtime import JobRunner
 from appsec_review.runtime.artifacts import (
@@ -565,6 +567,53 @@ def test_job_runner_verified_formalization_publishes_olean_cache_and_valid_schem
         "laws_count": 5,
         "gaps_count": 0,
     }
+
+
+class _LostAfterBuildRunner(_FakeLeanRunner):
+    """The build answers; then the servers stop answering."""
+
+    def execute(self, argv: Sequence[str], **options: Any) -> LeanCommandOutcome:
+        if self.calls:
+            self.calls.append((tuple(argv), options["working_directory"]))
+            return LeanCommandOutcome(ok=False, status="execution_error", exit_code=None, stdout="", stderr="",
+                                      receipt_path=None, error_detail="LeanFleetError: no server")
+        return super().execute(argv, **options)
+
+
+def test_a_fleet_lost_after_the_build_publishes_no_verified_cache(tmp_path: Path) -> None:
+    target = _create_formalization_target(tmp_path / "target")
+    job = build_job(runner_factory=_LostAfterBuildRunner, repository_root=REPO_ROOT)
+    cfg = load_config(_write_test_config(tmp_path / "ws"))
+
+    outcome = JobRunner(cfg).run(job, target_root=target, source_fingerprint="b" * 64)
+
+    assert outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    current = current_link_path(cfg.runtime.runs_dir / outcome["run_id"], JOB_ID)
+    summary = json.loads(
+        (current / "out" / LEAN_FORMALIZATION_SUMMARY.name / "lean-formalization-summary.json").read_text("utf-8"))
+    assert summary["build_verified"] is True and summary["leanchecker_verified"] is False
+    assert summary["axiom_audit"]["passed"] is False and summary["cache_published"] is False
+    assert not [control for control in summary["negative_controls"] if control["passed"]]
+    assert len(summary["gaps"]) >= 3
+
+
+def test_without_a_fleet_the_build_uses_the_plain_local_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    used: list[type] = []
+
+    def execute(self: ContainerExecutor, request: ExecutionRequest) -> Any:
+        used.append(type(self))
+        raise ImageUnavailableError(request.tool_id)
+
+    monkeypatch.delenv(LEAN_FLEET_ENV, raising=False)
+    monkeypatch.setattr(ContainerExecutor, "execute", execute)
+    cfg = load_config(_write_test_config(tmp_path / "ws"))
+
+    JobRunner(cfg).run(build_job(repository_root=REPO_ROOT), source_fingerprint="b" * 64,
+                       target_root=_create_formalization_target(tmp_path / "target"))
+
+    assert set(used) == {ContainerExecutor}
 
 
 @pytest.mark.parametrize("bad_axiom", ["sorryAx", "Lean.ofReduceBool"])

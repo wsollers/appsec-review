@@ -21,7 +21,7 @@ from appsec_review.runtime import execution_safety as safety
 from .claude_cli import ModelOutputError, parse_model_payload, storable_text
 from .conversation import Conversation, HistoryCut, SessionNotContinued, current_conversation
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
-from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
+from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import (
     PROCESS_LIMIT, WORKER_DIED, CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError,
@@ -522,12 +522,12 @@ def _classify_session_error(
     )
 
 
-def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
+def _wire_texts(request: ModelRequest | ReviewModelRequest) -> tuple[str | None, str]:
     sanitized, _ = sanitize_transport_request(request)
     if not isinstance(sanitized, ReviewModelRequest):
-        return json.dumps(plan_prompt(sanitized), sort_keys=True)
+        return plan_wire(sanitized)
 
-    return review_user_text(sanitized)
+    return None, review_user_text(sanitized)
 
 
 def _is_unrequested_model_error(exc: ProviderError) -> bool:
@@ -725,7 +725,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                              f"effort {request.reasoning}")
         from .wire_codec import encode_request_for_wire
         wire_request, wire_codec = encode_request_for_wire(request)
-        prompt = _prompt_text(wire_request)
+        system_text, prompt = _wire_texts(wire_request)
         # Above its own maximum a model may reject the request, so without a known maximum send no output limit.
         output_maximum = _model_output_maximum(model)
         output_limit = min(request.max_output_tokens, output_maximum) if limit_output and output_maximum else None
@@ -824,6 +824,9 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         context_tier = _context_tier_for_request(model, request.max_input_tokens)
         if context_tier is not None:
             session_kwargs["context_tier"] = context_tier
+        if system_text is not None:
+            # Copilot caches only its system text across sessions, never the start of a message.
+            session_kwargs["system_message"] = {"mode": "append", "content": system_text}
         options: dict[str, Any] = dict(
             model=request.model, reasoning_effort=request.reasoning,
             working_directory=working, config_directory=working,
@@ -1096,18 +1099,25 @@ def models(names: Sequence[str], *, timeout_seconds: int) -> dict[str, Any]:
 
 
 def verify(profile: str | None = None) -> dict[str, Any]:
-    """Check the selected profile's account/model catalog without running a review or inference."""
+    """Check the selected profile's account/model catalog without running a review or inference.
+
+    A model that only disabled jobs name isn't needed for a run, so its absence isn't a failure.
+    """
     from appsec_review.config import load_config
     from appsec_review.jobs.job_review_intake.job import configured_models
+    from appsec_review.runtime.selection import resolved_job_is_enabled
 
     config = load_config(os.environ.get("APPSEC_REVIEW_CONFIG") or "appsec-review.toml", profile=profile)
-    required = configured_models(json.loads(config.resolved_json))
-    if not required or any(item["provider"] != "copilot-sdk" for item in required):
+    document = json.loads(config.resolved_json)
+    configured = configured_models(document)
+    if not configured or any(item["provider"] != "copilot-sdk" for item in configured):
         raise RuntimeError(
             "Copilot worker authentication requires every configured model to use copilot-sdk; "
             f"profile {config.profile!r} contains non-Copilot models or no configured models"
         )
-    names = sorted({item["model"] for item in required})
+    jobs = document["jobs"]
+    names = sorted({item["model"] for item in configured
+                    if resolved_job_is_enabled(item["job_id"], jobs[item["job_id"]])})
     try:
         report = models(names, timeout_seconds=120)
     finally:

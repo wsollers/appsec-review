@@ -1,0 +1,570 @@
+{
+ "about": "40 invented findings for the word lists of the statement library. An agent wrote them that saw neither the lists nor their tests. A01 to A20 report leaks, locks, waiting or cost, which no statement covers. B01 to B20 report failures that a statement can cover. first_run is what the checks answered at 205dd6b0b, before anybody changed them with these findings in view. A later result is no independent one.",
+ "findings": [
+  {
+   "finding_id": "A01",
+   "title": "Zone file stays open when the header magic is wrong",
+   "statement": "After fopen() succeeds, load_zone_file() checks the 4-byte magic and returns ZONE_BAD_MAGIC straight away if it does not match. Only the success branch at the bottom reaches fclose(fp). A directory of malformed zones, rescanned every minute, gradually uses up the daemon's descriptor limit until it cannot even open its own log.",
+   "failure": "file handle leak on error return",
+   "first_run": {
+    "stopped_by": "release_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A02",
+   "title": "Session object has no owner if the greeting does not parse",
+   "statement": "`auto* s = new Session(sock);` is followed by s->parseGreeting(buf, len), which throws ProtocolError for a short or garbled greeting. The raw pointer goes out of scope during unwinding and nobody else knows the address, so each bad greeting costs about 18 KB of heap for the life of the process. A unique_ptr here would settle it.",
+   "failure": "memory leak on exception path",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A03",
+   "title": "Refused clients still count against the descriptor limit",
+   "statement": "When the source address is on the ban list, on_client_accept() logs the refusal and moves on to the next client without doing anything about the fd that accept4() just returned. A banned host that keeps reconnecting will eventually make accept4() fail with EMFILE for everybody.",
+   "failure": "socket descriptor leak for rejected clients",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A04",
+   "title": "Failed growth of the line buffer forgets the old block",
+   "statement": "`lb->data = realloc(lb->data, lb->cap * 2);` writes the result over the only copy of the original address. When the call fails, the function notices, sets lb->cap to 0 and returns -1, but the original block is still allocated and nothing can reach it any more. The size computation itself is fine.",
+   "failure": "memory leak when realloc fails",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A05",
+   "title": "Repeated LOGIN replaces the inventory snapshot without disposing of the first",
+   "statement": "handle_login() runs `player->snapshot = build_inventory_snapshot(player->id);` for every LOGIN message, and nothing stops a client from sending LOGIN again on an established connection. Each repeat drops the previous snapshot, roughly 200 KB for a full inventory, on the floor. logout() only cleans up whichever snapshot is current at that point, so the server's resident size grows with the number of repeats.",
+   "failure": "memory leak by overwriting the owning pointer",
+   "first_run": {
+    "stopped_by": "release_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A06",
+   "title": "Upload threads are started but nobody collects them",
+   "statement": "Each upload starts a joinable thread with pthread_create(), and the pthread_t lives in a local variable that vanishes on return. There is no pthread_join() or pthread_detach() anywhere in the module. Finished threads keep their stacks and bookkeeping, and after some thousands of uploads pthread_create() starts to return EAGAIN.",
+   "failure": "thread resource leak (never joined or detached)",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A07",
+   "title": "Certificate reference taken for the pin check is not handed back on mismatch",
+   "statement": "cert_store_get() raises the use count of the entry, and the matching path ends with cert_store_put(). On a mismatch the code jumps to `reject:`, which only wipes the digest buffer. Every failed handshake therefore adds one to a count that can no longer reach zero, and the store cannot evict the certificate after a rotation.",
+   "failure": "reference count leak on the mismatch path",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A08",
+   "title": "Unknown channel name leaves the channel table unavailable",
+   "statement": "pthread_mutex_lock(&g_channels.mu) at the top, pthread_mutex_unlock() at the bottom, and in between `if (!ch) return ERR_NO_CHANNEL;`. One TOPIC command for a channel that does not exist, and every later channel operation from any client stands still.",
+   "failure": "mutex not released on early return",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A09",
+   "title": "Transfers acquire the two account mutexes in argument order",
+   "statement": "ledger_transfer(from, to) acquires from->mu and then to->mu. If one thread moves credits from A to B while another moves credits from B to A, each can end up holding one mutex and wanting the other, and neither gives way. Sorting the two by account id first would remove the problem.",
+   "failure": "inconsistent lock order, deadlock",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A10",
+   "title": "Eviction callback comes back into the cache while the cache is still guarded",
+   "statement": "evictOldest() runs under mutex_, a plain std::mutex, and calls onEvict_ for the victim. The handler registered by AuthService asks for SessionCache::size(), which begins with a lock_guard on that same mutex_. The first time the cache fills up, the thread ends up waiting for itself.",
+   "failure": "same non-recursive mutex locked twice by one thread",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A11",
+   "title": "Reverse DNS lookup performed while the connection table is closed to everyone else",
+   "statement": "conn_table_lock is taken to insert the new entry and is still held when getnameinfo() is called to fill the 256-byte hostname field. With a slow resolver that call can take ten seconds or more, during which no other worker can look up, add or remove a connection. A few clients from addresses with broken reverse DNS are enough to make the whole server feel frozen.",
+   "failure": "lock held too long across a blocking call",
+   "first_run": {
+    "stopped_by": "cost_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A12",
+   "title": "Flush relies on a signal that a departed writer cannot send",
+   "statement": "journal_flush() sits in pthread_cond_wait() until writer_done becomes true. The writer thread exits on ENOSPC without setting the flag or signalling the condition, so a caller that arrives after the disk has filled up stays there for good. Shutdown goes through this same function, which is why operators resort to kill -9.",
+   "failure": "waiting for a condition that is never signalled",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A13",
+   "title": "stop() joins a decoder that is parked on an empty queue",
+   "statement": "stop() sets running_ to false and calls thread_.join(). The decoder looks at running_ only between packets, and at that moment it is normally blocked in queue_.pop(), which returns only when a packet arrives. The socket has already been closed by then, so no packet will come and the stop request does not return.",
+   "failure": "shutdown hangs joining a thread blocked on an empty queue",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "no_undefined_behavior",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A14",
+   "title": "A silent client can occupy the only control thread",
+   "statement": "The control port is served by a single thread. read_control_preamble() does a blocking recv() of 16 bytes into `pre`, with no SO_RCVTIMEO and no poll() beforehand. Someone who connects and sends nothing keeps all other administrators out for as long as they like.",
+   "failure": "blocking wait on the peer without a timeout",
+   "first_run": {
+    "stopped_by": "concurrency_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A15",
+   "title": "Each continuation line copies everything collected so far",
+   "statement": "For every continuation line, fold_header_value() allocates a string of the old length plus the new one, copies both parts and frees the old string. The lengths are right and nothing is lost, but a 1 MB header made of tiny continuation lines leads to some 250,000 copies of an ever longer value. A single request keeps a core busy for many seconds before it is answered.",
+   "failure": "quadratic running time on header folding",
+   "first_run": {
+    "stopped_by": "cost_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A16",
+   "title": "A small upload turns into gigabytes of RAM",
+   "statement": "inflate_map_chunk() grows its output vector correctly as zlib produces data and stops at Z_STREAM_END. There is no ceiling on the produced size or on its ratio to the input. A 2 MB upload of compressed zeros becomes about 2 GB before the function returns, and eight of those at a time are more than the host has.",
+   "failure": "excessive memory use from unbounded decompression",
+   "first_run": {
+    "stopped_by": "cost_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A17",
+   "title": "Almost-valid user names take the matcher a very long time to reject",
+   "statement": "The pattern ^([a-z0-9]+[._-]?)+$ is applied to the name from the login form. For thirty letters followed by '!', the matcher tries every way of dividing the letters among the groups before it says no. The answer is correct, it just arrives far too late, and each extra letter roughly doubles the delay.",
+   "failure": "exponential regular expression backtracking",
+   "first_run": {
+    "stopped_by": "cost_not_modeled",
+    "statements": []
+   }
+  },
+  {
+   "finding_id": "A18",
+   "title": "Key derivation accepts any round count the peer asks for",
+   "statement": "`rounds` is read as a 32-bit value from the HELLO message and passed to pbkdf2_sha256() unchanged. Ordinary clients send 20000. A peer that sends 0xFFFFFFFF gets the server to hash for the best part of an hour, before any credentials have been checked, and only then does the handshake fail.",
+   "failure": "excessive CPU use from a peer-controlled iteration count",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A19",
+   "title": "The announced body size is reserved in full before any data arrives",
+   "statement": "begin_upload() allocates and zeroes the whole announced Content-Length, up to 4 GB, before the first body byte has been received. Later writes are correctly checked against that size, and the block is released when the connection ends. Still, a client that announces the maximum on a handful of connections and sends ten bytes on each can push the machine into swap at practically no cost to itself.",
+   "failure": "excessive memory allocation driven by a declared length",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "no_undefined_behavior",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "A20",
+   "title": "Visibility pass compares every entity with every other one",
+   "statement": "On each tick update_visibility() does a ray cast for every pair of live entities, with no grid or distance cut-off in front. Players can drop decoys freely, and with 5000 entities on the map this comes to 25 million ray casts for a tick that should last 50 ms. The pass does finish, several seconds later, and everybody on the server sees rubber-banding in the meantime.",
+   "failure": "excessive CPU work, quadratic in entity count",
+   "first_run": {
+    "stopped_by": null,
+    "statements": [
+     "bounded_output",
+     "guarded_effect",
+     "no_undefined_behavior",
+     "postcondition"
+    ]
+   }
+  },
+  {
+   "finding_id": "B01",
+   "title": "Host label is copied using the sender's own length byte",
+   "statement": "`char host[64]` sits on the stack and `memcpy(host, p, p_len)` follows, where p_len is a byte straight from the packet. Values from 65 to 255 land on top of the saved registers and the return address.",
+   "failure": "stack buffer overflow from a missing length check",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "out_of_bounds_write"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B02",
+   "title": "GETLABEL reply can include whatever follows the label field",
+   "statement": "The label is stored with strncpy(v->label, src, 32), so a label of exactly 32 characters has no terminator. send_volume_label() then uses strlen(v->label) to decide how much to send. For such a label the reply carries on with the neighbouring members of struct volume, the mount key among them, until a zero byte turns up.",
+   "failure": "out-of-bounds read of an unterminated string, disclosing memory",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "out_of_bounds_read"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B03",
+   "title": "Route table is sized for pointers but filled with records",
+   "statement": "The new table comes from malloc(n * sizeof(t->entries)), where entries is a `struct route *`, so 8 bytes per slot are set aside for records of 40 bytes. The copy loop below it, properly done under t->rwlock, carries on well past the end of the block as soon as more than a fifth of the slots are in use.",
+   "failure": "heap buffer overflow from a wrong sizeof",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "out_of_bounds_write"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B04",
+   "title": "Negative weapon slot passes the range check",
+   "statement": "slot is an int8_t taken from the client's SELECT message, and the only test is `if (slot >= MAX_SLOTS) return;`. With slot = -5, the assignment `player->weapons[slot].ammo = 0` hits members that come before the array, health and team id among others.",
+   "failure": "out-of-bounds write through a negative index",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "out_of_bounds_write"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B05",
+   "title": "Frame counter updated on a connection that the close handler already disposed of",
+   "statement": "When the peer sends a GOODBYE frame, dispatch_frame() calls conn_close(), which closes the socket, removes the table entry and hands `conn` back to the allocator. Control then returns to process_frame(), whose last line is `conn->frames_in++`. Under load another worker has often been given the same block by then, and its data is modified instead.",
+   "failure": "use after free",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "dangling_pointer"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B06",
+   "title": "Both callee and caller dispose of the token buffer",
+   "statement": "decode_token() calls free(tok->raw) itself when the base64 is bad and returns -1. authenticate_bearer() answers the -1 with `goto out`, and the code at `out:` passes tok->raw to free() once more, because the pointer was not reset. One malformed Authorization header is enough to upset the heap's bookkeeping, and glibc then aborts the process.",
+   "failure": "double free",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "invalid_free"
+     },
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "dangling_pointer"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B07",
+   "title": "free() is given an address inside the block instead of its start",
+   "statement": "`v = strdup(raw); while (isspace((unsigned char)*v)) v++;` and, at the end of the function, `free(v)`. Any config value with a leading blank therefore passes the allocator an address it never handed out. The file handle and the other temporaries are dealt with correctly.",
+   "failure": "invalid free of an interior pointer",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "invalid_free"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B08",
+   "title": "Unknown user names are not considered before the hash comparison",
+   "statement": "find_user() has no record to return for a name that is not in the database, and its header comment says that callers must check for this. check_password() goes straight on to `strcmp(u->hash, computed)`. Typing a name that does not exist brings down the login daemon.",
+   "failure": "null pointer dereference",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "null_dereference"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B09",
+   "title": "Header line without a colon crashes the proxy",
+   "statement": "`char *colon = strchr(line, ':'); *colon = '\\0';` with no test between the two statements. A line such as `Host example` makes strchr() come back empty-handed, and the store goes to address zero.",
+   "failure": "null pointer dereference of an unchecked strchr result",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "null_dereference"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B10",
+   "title": "Idle timer assumes that the session still has a peer",
+   "statement": "detach_peer() sets s->peer to NULL when the remote side closes its half of the connection, but the 30-second idle timer stays armed. If it fires before the session is torn down, on_idle_timeout() logs s->peer->addr. What we see is a SIGSEGV in the timer thread about half a minute after an otherwise ordinary disconnect.",
+   "failure": "null pointer dereference in the timeout handler",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "null_dereference"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B11",
+   "title": "Result code depends on stack leftovers for unrecognised opcodes",
+   "statement": "`int rc;` is declared at the top and assigned in the cases for RELOAD, STATUS and STOP. The switch has no default, and the function finishes with `return rc;`. For opcode 9 the caller receives whatever the stack slot happened to hold, which sometimes counts as success.",
+   "failure": "use of an uninitialized variable",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "uninitialized_read"
+     },
+     {
+      "template": "postcondition",
+      "chosen": "none"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B12",
+   "title": "Status reply carries bytes that nobody filled in",
+   "statement": "struct node_status is a local variable. The function sets version, uptime and load, and then writes all sizeof(struct node_status) bytes to the socket. The 48-byte `reserved` array goes out exactly as it was found on the stack; in our trial the reply contained part of a session key that crypto_open() had handled shortly before.",
+   "failure": "uninitialized stack memory disclosed to the peer",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "postcondition",
+      "chosen": "none"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B13",
+   "title": "New sessions start out with an arbitrary admin flag",
+   "statement": "The constructor's initialiser list covers fd_, queue_ and deadline_ but not isAdmin_, a plain bool with no default. The flag is written only when an AUTH message is processed. A client that skips AUTH and sends a privileged command is judged by whatever the recycled heap block contained.",
+   "failure": "uninitialized member used in an authorization decision",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "postcondition",
+      "chosen": "none"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B14",
+   "title": "Load figure requested for a pool that has no workers",
+   "statement": "compute_pool_load() returns pool->busy_ms / pool->nworkers. During a reconfiguration nworkers is 0 for a moment, after the old threads have been joined and before the new ones are started. A status query in that window ends in SIGFPE.",
+   "failure": "division by zero",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "division_by_zero"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B15",
+   "title": "Mask for prefix length zero is not what it looks like",
+   "statement": "`return 0xFFFFFFFFu << (32 - plen);` For plen == 0 this moves a 32-bit value by its entire width, for which C defines no result; on x86 the value typically comes back unchanged. The default route then gets an all-ones mask and matches only the address 0.0.0.0.",
+   "failure": "shift by the full type width, undefined behaviour",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "invalid_shift"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B16",
+   "title": "Very large images get a very small tile buffer",
+   "statement": "The byte count is worked out as `uint32_t bytes = width * height * 4;` with both dimensions taken from the image header. At 32768 x 32769 the product no longer fits in 32 bits and what remains is 131072, so a 128 KB block is requested for a 4 GB picture. The row decoder believes the header and writes accordingly.",
+   "failure": "integer overflow in the size computation, leading to a heap overflow",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "out_of_bounds_write"
+     },
+     {
+      "template": "postcondition",
+      "chosen": "none"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B17",
+   "title": "Payloads of 64 KB and more are announced with the wrong length",
+   "statement": "frame_record() takes the payload size as a size_t and writes `hdr.len = (uint16_t)size;`. A payload of 70000 bytes is announced as 4464, so the receiver interprets the other 65536 bytes as new records. Nothing is reported on the sending side, and the connection is closed later with a puzzling 'bad record type'.",
+   "failure": "integer truncation in a narrowing conversion",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "postcondition",
+      "chosen": "none"
+     }
+    ],
+    "got_one": true
+   }
+  },
+  {
+   "finding_id": "B18",
+   "title": "Option with length zero keeps the parser on the spot",
+   "statement": "The parser runs `while (p < end)` and finishes each round with `p += len`, where len comes from the option itself and is supposed to include the two header bytes. An option with len = 0 leaves p where it was, and the same option is handled again and again. That worker thread is lost until the daemon is restarted.",
+   "failure": "infinite loop on a zero-length option",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "none"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B19",
+   "title": "A departed peer is not told apart from a slow one",
+   "statement": "While got < need, recv_exact() repeats `n = recv(fd, buf + got, need - got, 0); if (n < 0) return -1; got += n;`. Once the peer has closed the connection halfway through a message, recv() returns 0 every time, got stands still, and the thread spins at 100% CPU with no way out.",
+   "failure": "infinite loop when recv returns 0",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "none"
+     }
+    ],
+    "got_one": false
+   }
+  },
+  {
+   "finding_id": "B20",
+   "title": "Peer counter is too narrow to reach its limit in big rooms",
+   "statement": "`for (uint8_t i = 0; i < room->npeers; i++)` walks the peers while room->mu is held. npeers is an int, and rooms may have up to 500 members. From 256 members on, i is back at 0 before it gets to the end, and the function sends the same notices round and round without ever coming back.",
+   "failure": "infinite loop because the 8-bit counter wraps",
+   "first_run": {
+    "right_statements": [
+     {
+      "template": "no_undefined_behavior",
+      "chosen": "none"
+     }
+    ],
+    "got_one": false
+   }
+  }
+ ]
+}

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1711 1792">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1711 2234">
   <title id="title">Lean 4 baseline formalization verification, forked finding verification, and 3-layer fault barrier</title>
-  <desc id="desc">Three panels illustrate baseline target formalization verification in job_lean_formalization, forked candidate finding verification and epistemic verdicts in job_lean_finding_verification, and the 3-layer non-halting fault barrier with 2 CPU / 4 GiB offline tool-lean caps.</desc>
+  <desc id="desc">Four panels illustrate baseline target formalization verification in job_lean_formalization, forked candidate finding verification and epistemic verdicts in job_lean_finding_verification, the 3-layer non-halting fault barrier with 2 CPU / 4 GiB offline tool-lean caps, and separate opt-in declaration metadata history in job_lean_history.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
       <path d="M0 0 L10 5 L0 10 z" fill="#334155" />
@@ -135,6 +135,38 @@
       <text x="1478.9" y="402.0" font-size="14" text-anchor="middle" font-weight="bold">Non-halting review run</text>
       <text x="1478.9" y="421.0" font-size="11.5" text-anchor="middle">Pipeline completes cleanly;</text>
       <text x="1478.9" y="438.0" font-size="11" fill="#334155" text-anchor="middle">producer-gap/1 stays visible</text>
+    </g>
+  </g>
+  <g transform="translate(0 1792.16)">
+    <text x="28" y="22" font-size="20" fill="#215e8d" font-weight="bold">04   Optional declaration history (job_lean_history)</text>
+    <text x="28" y="45" font-size="13.5">Metadata comparison only. No checkout, proof replay, source verdict, or feedback into finding decisions.</text>
+    <g transform="translate(0 -42)">
+      <rect x="470" y="110" width="694" height="222" rx="10" fill="#f8fafc" stroke="#215e8d" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.0" y="125.0" font-size="12" fill="#215e8d" font-weight="bold">job_lean_history (opt-in)</text>
+      <polyline points="260,309 440,309 440,273 484,273" fill="none" stroke="#215e8d" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="922,403 862,403 862,298 712,298" fill="none" stroke="#215e8d" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,248 902,248 902,210 922,210" fill="none" stroke="#215e8d" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="922,160 817,160 817,84 365,84 365,185 260,185" fill="none" stroke="#215e8d" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32" y="142" width="228" height="86" rx="8" fill="#ffffff" stroke="#215e8d" stroke-width="2" />
+      <text x="146.0" y="170.0" font-size="14" text-anchor="middle" font-weight="bold">Owner review</text>
+      <text x="146.0" y="189.0" font-size="11.5" text-anchor="middle">Choose prior digests</text>
+      <text x="146.0" y="206.0" font-size="11" fill="#334155" text-anchor="middle">for the next submission</text>
+      <rect x="32" y="266" width="228" height="86" rx="8" fill="#ffffff" stroke="#215e8d" stroke-width="2" />
+      <text x="146.0" y="294.0" font-size="14" text-anchor="middle" font-weight="bold">Authored contract</text>
+      <text x="146.0" y="313.0" font-size="11.5" text-anchor="middle">Assumptions and owners</text>
+      <text x="146.0" y="330.0" font-size="11" fill="#334155" text-anchor="middle">Revisions and prior digests</text>
+      <rect x="484" y="226" width="228" height="94" rx="8" fill="#f7fafc" stroke="#215e8d" stroke-width="2" />
+      <text x="598.0" y="258.0" font-size="14" text-anchor="middle" font-weight="bold">Compare declarations</text>
+      <text x="598.0" y="277.0" font-size="11.5" text-anchor="middle">Match law and module</text>
+      <text x="598.0" y="294.0" font-size="11" fill="#334155" text-anchor="middle">Propagate dependency changes</text>
+      <rect x="922" y="138" width="228" height="94" rx="4" fill="#f7fafc" stroke="#215e8d" stroke-width="2" />
+      <text x="1036.0" y="170.0" font-size="14" text-anchor="middle" font-weight="bold">lean-history.json</text>
+      <text x="1036.0" y="189.0" font-size="11.5" text-anchor="middle">Current, stale, missing</text>
+      <text x="1036.0" y="206.0" font-size="11" fill="#334155" text-anchor="middle">or unknown metadata</text>
+      <rect x="922" y="360" width="228" height="86" rx="4" fill="#f7fafc" stroke="#215e8d" stroke-width="2" />
+      <text x="1036.0" y="388.0" font-size="14" text-anchor="middle" font-weight="bold">Accepted baseline</text>
+      <text x="1036.0" y="407.0" font-size="11.5" text-anchor="middle">Summary and coverage</text>
+      <text x="1036.0" y="424.0" font-size="11" fill="#334155" text-anchor="middle">Separate Lean axiom audit</text>
     </g>
   </g>
 </svg>

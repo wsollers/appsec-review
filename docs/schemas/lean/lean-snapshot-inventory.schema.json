@@ -1,0 +1,458 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-snapshot-inventory.schema.json",
+  "title": "Per-Function Fingerprints of One Snapshot",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (inventory).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "inventory_id",
+    "snapshot",
+    "build_profile",
+    "representation",
+    "normalization",
+    "extractor",
+    "functions",
+    "incomplete_units"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-snapshot-inventory/1"
+    },
+    "inventory_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/snapshot"
+    },
+    "build_profile": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "representation": {
+      "type": "string",
+      "enum": [
+        "llvm_ir",
+        "clang_ast",
+        "goto_program"
+      ]
+    },
+    "normalization": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "extractor": {
+      "$ref": "#/$defs/tool"
+    },
+    "functions": {
+      "type": "array",
+      "maxItems": 1000000,
+      "items": {
+        "$ref": "#/$defs/function_fingerprint"
+      }
+    },
+    "incomplete_units": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/incomplete_unit"
+      }
+    },
+    "unit_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "How many files the build compiles, with the incomplete ones. Each entry of `file_versions` counts as one. Absent in older inventories.",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "generated_sources": {
+      "type": "array",
+      "description": "The files that the build wrote and compiled or included. The checkout does not have them. Absent when there are none, and in older inventories.",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "before_main": {
+      "type": "array",
+      "description": "The keys of the functions that the program loader starts before main, by priority. Most of them give global variables their first value. Absent in older inventories, which does not mean that there are none.",
+      "maxItems": 1000000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 5000
+      }
+    },
+    "file_versions": {
+      "type": "array",
+      "description": "The versions of each file from which the build makes different code for different programs. Each version is a unit of its own. Absent when there are none, and in older inventories.",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/file_version"
+      }
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "snapshot_id"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "git_sha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+        }
+      }
+    },
+    "outside_source": {
+      "type": "object",
+      "description": "Where compiled code that is not part of the target came from, such as the build image. source_path beside it is relative to the root of this source.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "description": "A program pinned by the digest of what actually ran.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "function_fingerprint": {
+      "type": "object",
+      "description": "Digests leave out paths, line numbers and debug data. start_line and end_line may be missing only when compiler_generated is true, and source_path only when they are missing too. A row with outside set is never target code. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit. interface_sha256 covers the types of the parameters, the result and the variables that the function uses, following pointers once; a missing one is unknown, never equal. code_elsewhere lists lines of the target that are compiled into the function and stand outside its own, such as the initial values of members in a constructor; an older inventory does not have it. receives_object says whether a member function gets its object as this: false only for a static one, and missing if it is no member or this is unknown. values_elsewhere_sha256 covers the initial values of changeable variables that the function names and another file defines; only the digests of callers and of the program include it, and it is missing if there is no such variable or in an older inventory.",
+      "additionalProperties": false,
+      "required": [
+        "linkage_name",
+        "qualified_name",
+        "compiler_generated",
+        "representation_sha256",
+        "types_sha256",
+        "build_sha256",
+        "callees",
+        "external_callees",
+        "address_taken",
+        "has_indirect_calls"
+      ],
+      "properties": {
+        "linkage_name": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "qualified_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "start_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "end_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "compiler_generated": {
+          "type": "boolean"
+        },
+        "outside": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/outside_source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "representation_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "types_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "build_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_text_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "callees": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "external_callees": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "address_taken": {
+          "type": "boolean"
+        },
+        "has_indirect_calls": {
+          "type": "boolean"
+        },
+        "interface_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "code_elsewhere": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source_path",
+              "start_line",
+              "end_line"
+            ],
+            "properties": {
+              "source_path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+              },
+              "start_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "receives_object": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "values_elsewhere_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "incomplete_unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "source_path",
+        "objects",
+        "programs"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "description": "The source path, with `+` and eight hexadecimal digits for every version but the first."
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "objects": {
+          "type": "array",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "description": "The object files with this version, as paths in the build's folder."
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "description": "The programs that these object files can be part of. Empty if the build did not record what it linked."
+        }
+      }
+    }
+  }
+}

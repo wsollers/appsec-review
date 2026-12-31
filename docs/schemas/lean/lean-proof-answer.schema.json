@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-proof-answer.schema.json",
+  "title": "Lean Proof Answer",
+  "description": "Part of a proof of one fixed Lean statement. Two proof checkers decide whether the finished proof holds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "answer", "definitions", "lemmas", "more", "needs", "missing", "rationale"],
+  "properties": {
+    "schema": {"const": "appsec-review/lean-proof-answer/2"},
+    "answer": {
+      "enum": ["lemmas", "needs", "gave_up"],
+      "x_enum_descriptions": {
+        "lemmas": "Lemmas to compile, and at the end the theorem. A proof may leave goals open to see what Lean reports about them.",
+        "needs": "Lemmas about called functions that have to be proved first.",
+        "gave_up": "The statement or the wanted lemma is false, or it needs something that is not stated. missing says which."
+      }
+    },
+    "definitions": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 20000,
+      "description": "Lean commands that come before the lemmas, such as open and def."
+    },
+    "lemmas": {
+      "type": "array",
+      "maxItems": 60,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "statement", "proof", "offered"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_']{0,79}$"
+          },
+          "statement": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 10000,
+            "description": "What stands between the name and `:=`. It is null for statement_holds, whose type is fixed."
+          },
+          "proof": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60000,
+            "description": "What follows `:=`."
+          },
+          "offered": {
+            "type": "boolean",
+            "description": "Later proofs may use this lemma. The others only help within this answer."
+          }
+        }
+      }
+    },
+    "more": {
+      "type": "boolean",
+      "description": "Another answer has to follow before the wanted lemmas are proved."
+    },
+    "needs": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["function", "lemma"],
+        "properties": {
+          "function": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "A module listed in called."
+          },
+          "lemma": {"type": "string", "minLength": 1, "maxLength": 4000}
+        }
+      }
+    },
+    "missing": {"type": ["string", "null"], "minLength": 1, "maxLength": 4000},
+    "rationale": {"type": "string", "minLength": 1, "maxLength": 2000}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"answer": {"const": "lemmas"}}},
+      "then": {"properties": {"lemmas": {"minItems": 1}, "needs": {"maxItems": 0}, "missing": {"type": "null"}}},
+      "else": {"properties": {"definitions": {"type": "null"}, "lemmas": {"maxItems": 0}, "more": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"answer": {"const": "needs"}}},
+      "then": {"properties": {"needs": {"minItems": 1}, "missing": {"type": "null"}}}
+    },
+    {
+      "if": {"properties": {"answer": {"const": "gave_up"}}},
+      "then": {"properties": {"needs": {"maxItems": 0}, "missing": {"type": "string"}}}
+    }
+  ]
+}

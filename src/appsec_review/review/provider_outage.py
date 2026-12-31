@@ -32,12 +32,11 @@ from appsec_review.inference.errors import is_provider_outage, is_system_fault
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT, answers_to_reuse, unrecorded
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.review.cells import CellNotLaunched, CellOutcome
-from appsec_review.review.lead_first_check import MAX_OUTAGE
+from appsec_review.review.cell_outcome import CellNotLaunched, CellOutcome
 from appsec_review.review.models import CellStatus, GapClass
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import idle_worker
-from appsec_review.stall import provider_refusing
+from appsec_review.stall import MAX_OUTAGE, provider_refusing
 
 if TYPE_CHECKING:
     from appsec_review.runtime.units import UnitContext

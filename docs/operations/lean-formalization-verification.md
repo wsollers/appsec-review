@@ -3,7 +3,7 @@ title: "Lean formalization verification operations"
 kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_finding_verification", "job_lean_formalization"]
+jobs: ["job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Lean formalization verification operations
@@ -27,6 +27,9 @@ Ubuntu 24.04 runtime base. In [`containers/catalog.toml`](../../containers/catal
   supplied, so hosts without `tool-lean` pass [`job_image_pin_verification`](image-pin-verification.md)
   without error and degrade cleanly to `COMPLETED_WITH_GAPS` only if a target actually contains a
   `formalization/` Lake package.
+- The two jobs run Lean in a container on the review host. If `APPSEC_REVIEW_LEAN_FLEET` names the folder
+  that holds the fleet client, they run it on the server fleet instead, and the servers must hold the same
+  image ID; see [Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs).
 - On hosts that run Lean formalization verification, build, smoke-test, pin, and (when image
   signing enforcement is enabled) sign `tool-lean` from the Linux/WSL checkout:
 
@@ -70,6 +73,13 @@ Both jobs are enabled by default in `appsec-review.toml` and parsed fail-closed 
 | `max_source_excerpt_files` | `512` | `1..10000` | Maximum `check-sources.sh` excerpt entries verified in Python. |
 | `max_negative_controls` | `32` | `1..512` | Maximum negative-control Lean modules checked. Each one must compile without a forbidden axiom or tactic; a control that does not is a `negative_control_failed` gap. |
 | `require_leanchecker` | `true` | `bool` | Requires fresh `leanchecker` kernel environment replay on built `.olean` outputs. |
+
+### `[jobs.job_lean_history.settings]`
+
+Off by default. Keep baseline formalization enabled and submit explicit `assumptions` and
+`declarations` in the central configuration. See the [history guide](job_lean_history.md) for
+the contract, prior digest workflow and gap meanings. This job uses no Lean container and
+cannot substitute external evidence for the package axiom audit.
 
 ### `[jobs.job_lean_finding_verification.settings]`
 
@@ -178,6 +188,7 @@ Because of the 3-layer non-halting fault barrier, neither Lean job ever halts a 
 | --- | --- | --- |
 | `NOT_APPLICABLE` (`status: "not_applicable"`) | Target checkout has no `formalization/` Lake directory (normal for targets without a Lean study). | None required; downstream jobs proceed cleanly with zero gaps. |
 | `COMPLETED_WITH_GAPS` with `ImageUnavailableError` / `SignatureVerificationError` | Target has `formalization/`, but `tool-lean` is not built, pinned in `host-pins.toml`, or signed on this host. | Build, smoke, pin (`update-image-pins --include-manual --write`), and sign `tool-lean`, then run a targeted restart from `job_lean_formalization`. |
+| `COMPLETED_WITH_GAPS` with "server fleet" in the gap text | `APPSEC_REVIEW_LEAN_FLEET` is set, but the check never ran: the fleet is down, no server has the pinned image, or a server did not apply the requested limits. The gap text names which. This says nothing about the proof. | Run `python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" status`, fix the named cause, then run a targeted restart from the affected Lean job. |
 | `COMPLETED_WITH_GAPS` with `excerpt_checks.mismatched > 0` | Target C++/source file moved relative to `formalization/check-sources.sh` SHA-256 digests. | Drifted files automatically downgrade from `EXCERPT_SHA256_VERIFIED` to `EXCERPT_MISMATCH` (`MODEL_PROVEN` at most, never `SOURCE_PROPERTY_PROVEN`). Refresh the target's formalization study if correspondence is expected. |
 | `COMPLETED_WITH_GAPS` with `forbidden_axioms_found` | A theorem depended on `sorryAx`, `Lean.ofReduceBool` (`bv_decide`), or `Lean.trustCompiler` (`native_decide`). | Replace `sorry`/`bv_decide`/`native_decide` with kernel-checked tactics (`simp`, `omega`, `bv_omega`, `decide`). |
 | `COMPLETED_WITH_GAPS` with `oom` (`exit 137`) or `timeout` (`exit 124`) | Elaboration or tactic search exceeded `-M 3072` / `4g` memory or `-T 200000` / wall-clock timeout. | Inspect `out/lean_formalization_tool_io/` or `out/lean_verification_cells/` receipts; tune `lean_max_heartbeats` within typed bounds if justified; `command_timeout_seconds` helps only `job_lean_finding_verification`. |

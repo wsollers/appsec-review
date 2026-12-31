@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-model-disagreement.schema.json",
+  "title": "An Input on Which a Model Is Wrong",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (model).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "disagreement_id",
+    "snapshot",
+    "kind",
+    "contract_id",
+    "code_sha256",
+    "test_sha256",
+    "functions",
+    "traced",
+    "claim",
+    "case",
+    "seen",
+    "log_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-model-disagreement/1"
+    },
+    "disagreement_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/snapshot"
+    },
+    "kind": {
+      "enum": [
+        "differs",
+        "no_matching_run"
+      ],
+      "description": "differs: the compiled code did something else than its model. no_matching_run: the language leaves the result open, and none of the runs of the model that were tried had the result of the compiled code."
+    },
+    "contract_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "code_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Digest of the compiled code of the function that was run and of everything it calls."
+    },
+    "test_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The test program around the native code, as the comparisons name it."
+    },
+    "functions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32768,
+      "items": {
+        "$ref": "#/$defs/ran_function"
+      },
+      "description": "The function that was run comes first. Each has a model."
+    },
+    "traced": {
+      "type": "boolean",
+      "description": "True when the other functions are the modeled ones that ran for the input. Otherwise nobody recorded them, and they are all modeled ones that the first can reach."
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/reference"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The claim whose search found it. Null when a comparison found it."
+    },
+    "case": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304,
+          "pattern": "\\S"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The input as the test program of the native code reads it. Null when it was not kept, and then nobody can run it again."
+    },
+    "seen": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000,
+      "pattern": "\\S",
+      "description": "What differed."
+    },
+    "log_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "snapshot_id"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "git_sha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ran_function": {
+      "type": "object",
+      "description": "A modeled function, with what its code and its model were then.",
+      "additionalProperties": false,
+      "required": [
+        "function_id",
+        "linkage_name",
+        "unit",
+        "body_sha256",
+        "model_sha256"
+      ],
+      "properties": {
+        "function_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "linkage_name": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Set only for a function that is not exported: the file that can call it. Models and assumptions then name it symbol@unit. Nothing can take its place when the native code is linked, so a comparison cannot run the model's assumption in place of its code.",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "body_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of its own compiled code."
+        },
+        "model_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

@@ -547,14 +547,25 @@ def verify_bundle(bundle: Mapping[str, Any]) -> str:
     return identity
 
 
-def render_prompt(bundle: Mapping[str, Any]) -> str:
-    """Render an inference bundle as delimited sections; the receipt stays structured JSON."""
+def _said_in(given: str, section: Mapping[str, Any]) -> bool:
+    texts = [row.get("text", "").strip() for row in section.get("items", [section])]
+    return section["name"] != "task" and all(text and text in given for text in texts)
+
+
+def render_prompt(bundle: Mapping[str, Any], *, given: str = "") -> str:
+    """Render an inference bundle as delimited sections; the receipt stays structured JSON.
+
+    ``given`` is what the same request says elsewhere. A section that it contains word for word is left
+    out, but never the task.
+    """
     verify_bundle(bundle)
     _require(bundle.get("schema") in {BUNDLE_SCHEMA, LEGACY_BUNDLE_SCHEMA, SELECTED_BUNDLE_SCHEMA,
                                     TRIAGE_BUNDLE_SCHEMA},
              "only inference guidance bundles render")
     parts: list[str] = []
     for section in bundle["sections"]:
+        if given and _said_in(given, section):
+            continue
         if section["name"] in {"persona", "stack"} and "sections" in section:
             body = "\n\n".join(f"## {item['heading']}\n{item['text']}" for item in section["sections"])
         elif section["name"] == "task" and "input" in section:

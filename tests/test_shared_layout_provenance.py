@@ -205,6 +205,7 @@ def test_runtime_executors_cannot_drop_publication_scope():
         "start_refusal.py",  # the base class of the publication pool
         "library_reachability/fix_commit_refresh.py",  # a maintainer's refresh tool, outside a run
         "storage/validation_snapshot.py",  # only probes and hashes files, publishes nothing
+        "lean/extract/harness/native_driver.py",  # runs inside the tool container, without this package
     }
     violations = []
     for path in sorted(root.rglob("*.py")):

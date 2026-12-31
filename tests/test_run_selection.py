@@ -131,8 +131,9 @@ def test_comparison_run_tags_keep_the_copilot_family_and_capacity_overlay(checko
     selected = configs.for_tags(tags)
     assert selected.profile == profile and selected.selection_source == "run_tags"
     assert selected.dagster.pool_limits["inference_teams"] == 1
-    assert {(item["provider"], item["model"]) for item in configured_models(json.loads(selected.resolved_json))} == {
-        ("copilot-sdk", model)}
+    # The opt-in statement check is left out: it must use another model than the one that writes the statements.
+    assert {(item["provider"], item["model"]) for item in configured_models(json.loads(selected.resolved_json))
+            if item["job_id"] != "job_lean_statement_check"} == {("copilot-sdk", model)}
     assert configs.for_tags(tags) is selected
     assert base.profile == "copilot-dev" and selected.resolved_sha256 != base.resolved_sha256
     with pytest.raises(ValueError, match="provider is fixed"):

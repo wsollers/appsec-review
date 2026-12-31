@@ -67,6 +67,20 @@ Platform: the review host runs Linux Docker in WSL. The stack and review twins t
 `apply-risk-exceptions.ps1` and `library-reachability.ps1` run natively, and with `-Wsl` for a run made by the
 Linux stack.
 
+## Lean model coverage
+
+`scripts/lean-blocked-functions.py` counts which C++ features stop a target's own functions from getting a
+Lean model, for one saved capture. A function that calls one without a model is counted under what stops
+the callee. `--list` takes a function list such as `data/lean/ddnet/udp-functions-20.2.1.json`; `--under`
+takes a source path instead. `--json` names the function that contains each blocker. It compiles nothing.
+
+`scripts/lean-answerable-findings.py` reads the contracts and model manifests that the job
+`lean_model_generation` wrote, from one or more folders. For each contract it counts the functions with a
+model, those for which "no undefined behavior" can be stated, and those where a proof of that could refute a
+finding: one about a read outside an array, one about a write outside an array, and one about something else. Below the table it lists the most common reasons. `--contract`
+selects contracts by name and `--json` writes one row for each function. It proves nothing and starts no
+container.
+
 ## Dagster stack
 
 Logic: `deploy/dagster/bin/ops.py`. Details:

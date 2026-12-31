@@ -253,7 +253,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{55}{Registered semantic jobs\\(49 enabled in review graph)}{evidence-accent}\hfill
+\statcard{68}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 base, 11 build, 36 tool)}{result-accent}\hfill
 \statcard{31}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
 \statcard{18}{Shipped model profiles\\(4 Claude CLI, 14 Copilot SDK)}{feedback-accent}
@@ -393,7 +393,7 @@ Engineering and security teams face two opposite failure modes when reviewing la
     \midrule
     \textbf{5. Named coverage gaps---never ``clean'' from silence} & Missing tool images, uncompiled modules, disabled scanners, expired deadlines, or rejected model routes emit structured \code{appsec-review/producer-gap/1} records to streaming \code{gaps.jsonl} and mark the instance \code{COMPLETED\_WITH\_GAPS}. Unmeasured posture axes remain \code{null} (\textbf{N/A}), never fabricated zero. & \code{job-interchange.md}, \code{runtime-\allowbreak interchange.md} \\
     \midrule
-    \textbf{6. Write-once provenance, 3-retry response contracts \& truth-audited HTML} & Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data---never instructions. Every structured LLM call across all 13 model-calling jobs embeds an up-front \code{appsec-review/llm-response-contract/1} specification (\code{response\_contract.py} + \code{enum\_meanings.py} closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop. Worker prompts hash-pin under \code{runs/<run-id>/data/guidance/<bundle-sha256>/}, published job directories seal read-only (\code{chmod a-w}) via atomic \code{current -> attempt\_<NNNN>}, and \code{reporting/suite/truth\_audit.py} verifies zero placeholder/redaction drift and exact metrics parity across HTML deliverables. & \code{worker-prompt-\allowbreak contracts.md}, \code{llm-response-\allowbreak remediation.md}, \code{operations/signing.md} \\
+    \textbf{6. Write-once provenance, 3-retry response contracts \& truth-audited HTML} & Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data---never instructions. Every structured LLM call across all 17 model-calling jobs embeds an up-front \code{appsec-review/llm-response-contract/1} specification (\code{response\_contract.py} + \code{enum\_meanings.py} closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop. Worker prompts hash-pin under \code{runs/<run-id>/data/guidance/<bundle-sha256>/}, published job directories seal read-only (\code{chmod a-w}) via atomic \code{current -> attempt\_<NNNN>}, and \code{reporting/suite/truth\_audit.py} verifies zero placeholder/redaction drift and exact metrics parity across HTML deliverables. & \code{worker-prompt-\allowbreak contracts.md}, \code{llm-response-\allowbreak remediation.md}, \code{operations/signing.md} \\
     \bottomrule
   \end{tabularx}
   \caption{Six architectural guarantees enforced across the \code{appsec-review} pipeline.}
@@ -408,10 +408,10 @@ Engineering and security teams face two opposite failure modes when reviewing la
 
 \subsection{Registered Job Inventory and Dispatch Boundaries}
 
-The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{55 semantic jobs} across three dispatch classes:
+The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{68 semantic jobs} across three dispatch classes:
 
 \begin{itemize}
-  \item \textbf{\code{review\_graph} (53 jobs; 49 enabled by default, 4 opt-in):} Projected directly from each job's Python \code{Artifact} \code{PRODUCES}/\code{CONSUMES} declarations and \code{schedule\_after} barriers into the composite \code{wave1\_review} DAG (\code{src/appsec\_review/orchestration/topology.py}), including asynchronous baseline \code{job\_lean\_formalization} and forked post-review \code{job\_lean\_finding\_verification}, and \code{job\_source\_only\_judgment}. Two legacy C/C++ graph producers---\code{job\_cpg\_analysis} (Joern CPG) and \code{job\_svf\_alias\_analysis} (SVF pointer-alias sets)---ship with \code{enabled = false} because universal \code{job\_tree\_sitter\_ast} CFGs and \code{job\_code\_graph\_index} Alternate CPG synthesis cover the default graph; both remain available for opt-in seeded C/C++ runs. Note that \code{job\_cbmc\_analysis} also ships disabled by default (\code{settings.enabled = false}) and opts in via \code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}. \code{job\_results\_repository\_push}, also off by default, sends the finished reports to a repository you configure (\code{docs/operations/job\_results\_repository\_push.md}).
+  \item \textbf{\code{review\_graph} (66 jobs; 50 enabled by default, 16 opt-in):} Projected directly from each job's Python \code{Artifact} \code{PRODUCES}/\code{CONSUMES} declarations and \code{schedule\_after} barriers into the composite \code{wave1\_review} DAG (\code{src/appsec\_review/orchestration/topology.py}), including asynchronous baseline \code{job\_lean\_formalization} and forked post-review \code{job\_lean\_finding\_verification}, and \code{job\_source\_only\_judgment}. Two legacy C/C++ graph producers---\code{job\_cpg\_analysis} (Joern CPG) and \code{job\_svf\_alias\_analysis} (SVF pointer-alias sets)---ship with \code{enabled = false} because universal \code{job\_tree\_sitter\_ast} CFGs and \code{job\_code\_graph\_index} Alternate CPG synthesis cover the default graph; both remain available for opt-in seeded C/C++ runs. Note that \code{job\_cbmc\_analysis} also ships disabled by default (\code{settings.enabled = false}) and opts in via \code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}. \code{job\_results\_repository\_push}, also off by default, sends the finished reports to a repository you configure (\code{docs/operations/job\_results\_repository\_push.md}).
   \item \textbf{\code{internal\_transaction} (1 job):} \code{job\_build\_iteration} executes bounded internal build-probe iterations on behalf of project build discovery rather than as a standalone top-level review node.
   \item \textbf{\code{maintenance} (1 job):} \code{job\_third\_party\_data\_sync} refreshes offline NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype, and \code{cve-bin-tool} snapshots (nightly at \code{00:00 UTC} under Dagster or on demand via \code{appsec-review run job\_third\_party\_data\_sync --trigger manual}).
 \end{itemize}
@@ -425,7 +425,7 @@ In Dagster (\code{src/appsec\_review/orchestration/dagster/adapter.py}), the sam
     \toprule
     \rowcolor{panel} \textbf{\color{brand}Composite Dagster Job} & \textbf{\color{brand}Scope} & \textbf{\color{brand}When to Use} \\
     \midrule
-    \code{wave1\_review} & All 49 enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
+    \code{wave1\_review} & All 50 enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
     \code{wave1\_collection} & Deterministic collection prefix ending at \code{job\_review\_data\_indexing} (\code{collection\_only}) & Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without AI inference or post-review reporting \\
     \code{project\_build\_review} & Gates + intake, catalog, build-env, planning, project/language builds, artifact \& debug-symbol indexing, artifact security & Validating target build capture and binary artifact extraction before launching a full review \\
     \code{ci\_configuration\_review} & Gates + intake, catalog, and \code{job\_ci\_configuration\_analysis} & Fast standalone CI/CD workflow and pipeline posture review \\
@@ -463,7 +463,7 @@ Figure~\ref{fig:pipeline-flow} shows the six sequential pipeline stages from con
 
     \node[sbox=result-accent] (s3) at (-4.3, -2.95) {
       {\fontsize{8.0}{9.8}\selectfont\bfseries\color{result-accent}Stage 3: Analyze \& Formalize}\\[2pt]
-      \code{tree\_sitter\_ast} (AST+CFG) $\to$ \code{change\_context}; \code{lean\_formalization} (async SHA-256 excerpt check + \code{coverage.md} + \code{tool-lean} \code{.olean} cache); \code{evidence\_collection}; \code{artifact\_security}; \code{binary\_evidence}; \code{cpp\_compiled} $\to$ \code{clang\_static}, \code{cpp\_symbol\_index}, \code{post\_build\_security}; \code{codeql\_analysis} $\to$ opt-in \code{cbmc\_analysis}; \code{dependency\_intelligence}
+      \code{tree\_sitter\_ast} (AST+CFG) $\to$ \code{change\_context}; \code{lean\_formalization} (async SHA-256 excerpt check + \code{coverage.md} + \code{tool-lean} \code{.olean} cache); \code{evidence\_collection}; \code{artifact\_security}; \code{binary\_evidence}; \code{cpp\_compiled} $\to$ \code{clang\_static}, \code{cpp\_symbol\_index}, \code{post\_build\_security}; \code{codeql\_analysis} $\to$ \code{esbmc\_analysis}, opt-in \code{cbmc\_analysis}; \code{dependency\_intelligence}
     };
 
     \node[sbox=evidence-accent] (s4) at (4.3, -2.95) {
@@ -551,7 +551,7 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
     % Cohort 2 & 3
     \node[box=result-accent, text width=7.55cm] (c2) at (-4.1, -2.55) {
       \textbf{\color{result-accent}Cohort 2: Lane A (\code{lead\_review})}\\[2pt]
-      Corroborated SAST, CodeQL, CSA, Infer, CBMC, SCA reachability, CI + med/low exploration reserve $\to$ \code{red\_team\_analyst}
+      Corroborated SAST, CodeQL, CSA, Infer, ESBMC/CBMC, SCA reachability, CI + med/low exploration reserve $\to$ \code{red\_team\_analyst}
     };
     \node[box=feedback-accent, text width=7.55cm] (c3) at (4.1, -2.55) {
       \textbf{\color{feedback-accent}Cohort 3: Lane B (\code{hunt\_review})}\\[2pt]
@@ -602,6 +602,12 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
 
 \subsection{Lean 4 Formalization, Forked Finding Verification, Non-Executing PoC, and Remediation (Stage 6)}
 
+For external assumptions, opt into \code{job\_lean\_history} alongside baseline formalization.
+Submit owners, scope, evidence status, revisions and declaration dependencies as shown in
+\code{docs/operations/job\_lean\_history.md}. Review the \code{lean-history.json} rows before
+carrying their digests into the next submission as \code{previous\_sha256}. Current, stale,
+missing and unknown describe metadata only, not proof or source equivalence.
+
 \begin{itemize}
   \item \textbf{Lean 4 Formalization \& Forked Finding Verification (\code{job\_lean\_formalization}, \code{job\_lean\_finding\_verification}):} Targets carrying a \code{formalization/} Lake study are verified asynchronously off the indexing critical path by \code{job\_lean\_formalization}, which checks \code{check-sources.sh} SHA-256 source-excerpt digests in Python (never executing target shell scripts), parses \code{coverage.md} (\code{Partial}/\code{Excluded}/\code{Unsupported} and \code{whole\_value\_model} vs.\ \code{projection} boundaries), replays \code{lake build} + \code{leanchecker} + \code{\#print axioms} inside offline \code{tool-lean} (\code{2 CPU / 4 GiB}, \code{-M 3072}, \code{-T 200000}, pre-compiled stdlib + Mathlib \code{.olean} cache), and seals \code{lean\_build\_cache} (\code{NOT\_APPLICABLE} when absent). Post-review \code{job\_lean\_finding\_verification} forks candidate and adjudicated findings through \code{lean\_obligation\_writer} (under the global 3-retry \code{compile\_request\_response\_contract} + \code{enum\_meanings.py} contract) and \code{tool-lean} under a 3-layer non-halting \code{COMPLETED\_WITH\_GAPS} fault barrier, producing \code{COUNTEREXAMPLE\_CHECKED} concrete witnesses (\code{lean\_finding\_witnesses}) and distinguishing \code{SOURCE\_PROPERTY\_PROVEN} (\code{EXCERPT\_SHA256\_VERIFIED} whole-value models, zero \code{sorryAx}, no \code{native\_decide}/\code{bv\_decide}) from \code{MODEL\_PROVEN} (\code{SOURCE\_CORRESPONDENCE\_ASSUMED}) projections (\code{docs/architecture/lean-formalization-verification.md}).
   \item \textbf{Streaming Inference, Multi-Area Hunt \& Dynamic OWASP Batching:} \code{CooperatingStagePipeline} and lock-free \code{AtomicMaildirSpool} stream claims across \code{job\_independent\_review\_club}, Lane A, and multi-area Lane B Hunt units concurrently with \code{club\_verification}, paired with dynamic OWASP worker batching and per-thread warm \code{CopilotClient} SDK daemons (\code{worker\_scope()}).
@@ -617,7 +623,7 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
 
 \subsection{Container Image Catalog Overview}
 
-\code{containers/catalog.toml} declares \textbf{68 entries} (\textbf{51 enabled runtime images} across \code{base} (\code{4}), \code{buildenv} (\code{11}), and \code{tool} (\code{36}, including manual \code{tool-lean}), plus \textbf{17 non-enabled migration and deferral entries} across \code{replacement} (\code{8}), \code{redesign} (\code{4}), \code{build-asset} (\code{1}, \code{audit-doc-convert} deferred), and \code{retired} (\code{4})), built networkless (\code{--network none}) after hash-pinned asset verification via \code{containers/build.py} (Table~\ref{tab:catalog-overview}).
+\code{containers/catalog.toml} declares \textbf{69 entries} (\textbf{52 enabled runtime images} across \code{base} (\code{4}), \code{buildenv} (\code{11}), and \code{tool} (\code{37}, including manual \code{tool-lean} and \code{tool-esbmc}), plus \textbf{17 non-enabled migration and deferral entries} across \code{replacement} (\code{8}), \code{redesign} (\code{4}), \code{build-asset} (\code{1}, \code{audit-doc-convert} deferred), and \code{retired} (\code{4})), built networkless (\code{--network none}) after hash-pinned asset verification via \code{containers/build.py} (Table~\ref{tab:catalog-overview}).
 
 \begin{table}[htbp]
   \centering
@@ -628,7 +634,7 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
     \midrule
     \code{base} & 4 & \code{base-ubuntu}, \code{base-python}, \code{base-php}, \code{base-jre} --- pinned shared OS and language runtime bases \\
     \code{buildenv} & 11 & \code{buildenv-native-toolchain}, \code{audit-buildenv-cpp}, \code{audit-buildenv-msvc}, \code{audit-buildenv-rust-wasm}, \code{audit-buildenv-dotnet}, \code{audit-buildenv-go}, \code{audit-buildenv-java}, \code{audit-buildenv-php}, \code{audit-buildenv-python}, \code{audit-buildenv-typescript}, \code{audit-buildenv-android} --- isolated hermetic build and compiler-capture environments \\
-    \code{tool} & 36 & Security scanners, compilers/AST extractors, \code{tool-lean} (Lean 4.37.1 + \code{lean4checker} + Mathlib \code{.olean} cache) and \code{tool-cbmc} formal verifiers, decompilers, \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer \\
+    \code{tool} & 37 & Security scanners, compilers/AST extractors, \code{tool-lean} (Lean 4.37.1 + \code{lean4checker} + Mathlib \code{.olean} cache), \code{tool-esbmc} and \code{tool-cbmc} formal verifiers, decompilers, \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer \\
     Out-of-catalog CodeQL & Local & Built via \code{containers/tools/codeql/build-source-image.sh} on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries \\
     \bottomrule
   \end{tabularx}
@@ -668,7 +674,8 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
   \textbf{Clang Static Analyzer \& Tidy} & \code{tool-clang-static-analysis} & \code{job\_clang\_static\_analysis} & Enabled & Path-sensitive Clang Static Analyzer + \code{clang-tidy} bugprone/security/CERT diagnostics (\code{clang\_static\_observations}) \\
   \textbf{C/C++ Symbol Index} & \code{tool-clangd-indexer} & \code{job\_cpp\_symbol\_index} & Enabled & Build-accurate \code{clangd} definitions, references, call hierarchy, and macro/type relations (\code{clangd\_symbols}) \\
   \textbf{Lean 4 Formalization \& Finding Check} & \code{tool-lean} (\code{manual}, Lean 4.37.1, \code{lean4checker}, Mathlib \code{.olean}) & \code{job\_lean\_formalization}, \code{job\_lean\_finding\_verification} & Enabled (\code{NOT\_APPLICABLE} w/o \code{formalization/}) & Python \code{check-sources.sh} SHA-256 excerpt check, \code{coverage.md} scope/fidelity map, sealed \code{.olean} cache, \code{COUNTEREXAMPLE\_CHECKED} witnesses, \code{SOURCE\_PROPERTY\_PROVEN} vs.\ \code{MODEL\_PROVEN} verdicts \\
-  \textbf{Bounded Model Checking} & \code{tool-cbmc} & \code{job\_cbmc\_analysis} & \textbf{Disabled} (opt-in: \code{--cbmc}) & Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (\code{cbmc\_results}) \\
+  \textbf{Bounded Model Checking (C, modern C++)} & \code{tool-esbmc} (\code{manual}, ESBMC 8.9) & \code{job\_esbmc\_analysis} & Opt-in (\code{--esbmc}; a gap w/o the image) & Finding-seeded checks of single C and C++ functions: counterexample candidates, and bounded passes with their bounds, branches reached, stubs and known false-pass conditions (\code{esbmc\_results}) \\
+  \textbf{Bounded Model Checking (C, C++98)} & \code{tool-cbmc} & \code{job\_cbmc\_analysis} & \textbf{Disabled} (opt-in: \code{--cbmc}) & Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (\code{cbmc\_results}) \\
   \textbf{Sanitizer Build Readiness} & \code{buildenv-native-toolchain} / \code{audit-buildenv-cpp} & \code{job\_sanitizer\_build} & Enabled & Isolated \code{ASan}/\code{UBSan} native rebuild verification and ELF instrumentation inventory (\code{sanitizer\_build\_index}; never executes binaries) \\
   \textbf{Debug Symbol Indexing} & Build LLVM readers / \code{tool-native-cpp} & \code{job\_debug\_symbol\_indexing} & Enabled & Build-bound DWARF and native PDB symbol/address/inlining tables (\code{normalized\_symbols}) \\
   \textbf{Headless Binary Dissection \& Flows} & \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) & \code{job\_post\_build\_security\_assessment}, \code{job\_detailed\_finding\_report} & Enabled & Offline \code{--clr}, \code{--rtti}, \code{--trace-to} (\code{peelf\_trace/1}), and \code{--dissect} (\code{peelf\_dissection/1}) first-party \code{BINARY\_FUNCTION} indexing, \code{M*} rows, \code{PocBrief} \code{compiled\_functions}, remediation binary facts, Club \code{module\_binary\_dissection}, \code{binary-evidence} skill routing, and \code{3b}/\code{3c} diagrams \\
@@ -939,6 +946,10 @@ scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
 # Optional: enable CBMC bounded model checking (--cbmc) or skip it per run (--no-cbmc):
 scripts/stack-restart.sh --profile copilot-prod-hybrid --cbmc
 scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --cbmc
+
+# Optional: enable ESBMC, which also reads modern C++, in the same way:
+scripts/stack-restart.sh --profile copilot-prod-hybrid --esbmc
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --esbmc
 \end{lstlisting}
 \end{codepanel}
 

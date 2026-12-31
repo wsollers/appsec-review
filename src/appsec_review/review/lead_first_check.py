@@ -105,6 +105,7 @@ from appsec_review.review.references import CweReference
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog, derive
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import Slots, model_slots
+from appsec_review.stall import MAX_OUTAGE
 from appsec_review.storage.shared import SharedArtifacts
 
 if TYPE_CHECKING:
@@ -131,7 +132,6 @@ ASKED_REASON_CHARS = 240            # what the prompt asks for; the schema allow
 MAX_REASON_CHARS = 300              # what the record keeps
 SECOND_LOOK_BATCH = 4               # second-look packets are large; more leads per request dilute each answer
 MIN_TRIES = 2                       # no lead is given up after one conversation
-MAX_OUTAGE = 30                     # provider failures in a row, over all requests, that end the dispatch
 OUTAGE_LEADS = 50                   # a check with fewer unreached leads never fails the step
 UNUSABLE_LEADS = 10                 # neither do fewer issues without a usable answer, whatever their share is
 # Causes that another answer of the model wouldn't change, so a restart would only meet them again (``check_usable``). An
