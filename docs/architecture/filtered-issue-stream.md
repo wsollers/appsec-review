@@ -275,6 +275,60 @@ never holds one:
 A cited line can be mere support for the rating, such as a caller. An issue can then go on although nothing reaches the
 fault itself. The gate accepts that, because it is worse to set a real defect aside.
 
+#### The places that reports show
+
+The trackers, the dossiers, the detailed and the final report and `findings.sarif` take the places of an issue from
+[`shown_places.py`](../../src/appsec_review/review/shown_places.py), in this order:
+
+1. At most three places of the defect that a verifier or the judge cited with exact lines and whose answer confirms the
+   issue. Those at the lines of the severity rating come first. A finder's citation or one of a whole file doesn't count.
+2. The places of the gate that keep the issue open.
+3. The places at which the issue would only be held (`no_route_found`, `missing_fact`, `file_not_built`, `file_not_parsed`).
+   They stay affected locations and carry a note that says what is missing.
+4. Places that were cited by a verifier or a judge that didn't decide, with a note that says so. They need another place that
+   is still affected, or an issue without judged places, and are never shown at a place that the gate set aside.
+5. The finder's own places instead of 2 and 3, if the gate judged none.
+
+At most four places are shown in all. The rest of the gate's places are counted in a remark. One place can go before the first
+group: a verifier often cites only the start of the function. If no confirmed place is at a line of the rating, but a verifier
+that didn't decide cites such a line and the gate has it as open, that line is first.
+
+**What a verifier cited counts only as much as its answer.** `confirmed` and `supported` confirm, as does a judge's
+`red_correct`. The places of a verifier that rejected the issue (`contradicted`, `not_reachable`,
+`not_exploitable_in_observed_configuration`, a judge's `blue_correct`) aren't shown. Everything else is undecided, also an
+answer that can't be read and a verifier model that both confirmed and rejected the same claim.
+
+**Wide ranges.** A citation of 60 lines or more is left out if a confirmed or open place in it is more exact.
+
+**Reported and set aside.** If the first line shown isn't the start of one of the finder's places, the finder's is kept as
+"First reported at". Only a place that the gate really ruled out (`not_reachable`, `set_aside_by_model`) is listed as "Set aside
+for this issue" with the reason, and never as an affected location. If a verifier confirmed the issue at such a place, it is
+shown with that reason. An issue that is set aside as a whole stays at the finder's place with these remarks.
+
+**Paths.** A path is shown with `/`. One that is absolute, has a drive letter or leaves the target with `..` isn't shown, and
+neither is a negative line. A remark counts them with the reason. If one of the issue's paths is written with `\`, upper and
+lower case are the same for that issue.
+
+**Damaged data costs only the issue it belongs to.** If the gate's row or one of its places can't be used, that issue is shown
+at the finder's places. If a verifier's receipt or citations can't be read, only its places are missing and the gate's are
+shown. Both are gaps named `places_in_reports`, at most 20 one by one and the rest as a number. The publication gate and the
+dossier job record them in `gaps.jsonl`, and the trackers have them as `place_gaps` in their JSON. A fault of the machine while
+reading, such as full memory or too many open files, isn't damage: it stops the job. The publication gate still refuses a
+`records.jsonl` that it can't parse.
+
+| Report | Where the first place is | Where the remarks are |
+| --- | --- | --- |
+| Hunt and blind tracker, verifier leads tracker | Location and functions of the row | `location_remarks` and `other_locations` in the JSON, the record's details in the HTML |
+| Final report | `primary_location` and the location in the list of issues | `places` of the gate's scope view |
+| SARIF | `locations`, further places in `relatedLocations`. The dossier's place if SARIF can't hold the first one | Message of the related location |
+| Detailed finding report | First of `affected_locations` | Provenance notes |
+| Dossier | First code excerpt | None |
+
+The text of the final report (`final-report.html`) names the first place but doesn't say yet that it isn't the reported one.
+The trackers' statistics by file and area count the places shown, so they differ from those of a run without `places`. The
+tracker for critical SAST alerts shows the line that the tool reported. A run whose gate recorded no `places` is shown
+as before, at the finder's places.
+
 ### The club's propositions
 
 `job_independent_review_club` rates its propositions and checks their reachability itself, after a team has settled an area

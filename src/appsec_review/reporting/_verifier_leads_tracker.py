@@ -12,6 +12,7 @@ from typing import Any
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.independent_club import count_places
 from appsec_review.review.risk_exceptions import keep_rows
+from appsec_review.review.shown_places import locators_to_show, row_fields, symbols_to_show
 
 from ._tracker_common import (
     NOT_CHALLENGED,
@@ -573,6 +574,11 @@ def build_verifier_leads_tracker(
             rationale = None
             gaps = []
 
+        shown = downstream.places.get(claim_id)
+        if shown is not None:
+            affected_locs = locators_to_show(shown, affected_locs)
+            affected_symbols = symbols_to_show(shown, affected_symbols)
+
         finding_id = claim_dec.finding_package_id if claim_dec is not None else None
         severity = claim_dec.severity if claim_dec is not None else None
         severity_floor = claim_dec.severity_floor if claim_dec is not None else None
@@ -657,6 +663,7 @@ def build_verifier_leads_tracker(
             "requested_checks": req_checks,
             "affected_locations": affected_locs[:4],
             "affected_symbols": affected_symbols[:4],
+            **(row_fields(shown) if shown is not None else {}),
             "asvs_data": asvs_attr,
             "asvs_html": asvs_html,
             "asvs_sections": [] if asvs_attr in ("no-link", "no-cwe") else asvs_attr.split("|"),
@@ -738,6 +745,7 @@ def build_verifier_leads_tracker(
         "club_attempt_id": club_att.attempt_id,
         "club_terminal_status": club_att.terminal_status,
         "club_completed_at": club_att.completed_at,
+        **({"place_gaps": list(downstream.places.gaps)} if downstream.places.gaps else {}),
         "summary": {
             "total_leads": total_leads,
             **places,
@@ -841,6 +849,7 @@ def _render_record_details(row: Mapping[str, Any]) -> str:
     if row["affected_symbols"]:
         aff_parts.append("Symbol: <code>" + "</code>, <code>".join(esc(x) for x in row["affected_symbols"]) + "</code>")
     aff_line = ("<br>" + " &middot; ".join(aff_parts)) if aff_parts else ""
+    aff_line += "".join(f"<br>{esc(remark)}" for remark in row.get("location_remarks") or ())
 
     live_bits: list[str] = [
         f"<strong>Live status:</strong> {esc(row['status_label'])} (<code>{esc(row['live_stage'])}</code>)"
