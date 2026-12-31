@@ -16,6 +16,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, unique_by
 from .identity import DocumentRef, FileRef
+from .library_names import only_library_names
 from .vocabulary import AnswerKind, AuthorKind, ThirdPartyKind, TypeForm
 
 LIBRARY_DESCRIPTIONS_SCHEMA = "appsec-review/lean-library-descriptions/1"
@@ -55,6 +56,11 @@ def may_end(lean_expr: str | None) -> bool:
 def changes_elsewhere(lean_expr: str | None) -> bool:
     """Whether the description of a call says that it changes memory to which none of its arguments leads."""
     return any(part.split() == ["changes", "elsewhere"] for part in (lean_expr or "").split(";"))
+
+
+def keeps_variables(lean_expr: str | None) -> bool:
+    """Whether the description of a call says that it leaves every variable of the program as it is."""
+    return any(part.split() == ["keeps", "variables"] for part in (lean_expr or "").split(";"))
 
 
 def _word(read: Fields, name: str) -> str:
@@ -257,6 +263,13 @@ class LibraryFunction:
             raise read.fail("ends_by_exception", "needs an expression that starts with returns or ends")
         if changes_elsewhere(result.lean_expr):
             raise read.fail("lean_expr", "can't say 'changes elsewhere': which memory that is differs by contract")
+        if keeps_variables(result.lean_expr):
+            if not result.limits:
+                raise read.fail("lean_expr", "says 'keeps variables', so limits must name what keeps the program's own code "
+                                "out of such a call")
+            if wrong := next((row.symbol for row in result.symbols if not only_library_names(row.symbol)), None):
+                raise read.fail("symbols", f"says 'keeps variables' about {wrong}, which has a type of the program in it or "
+                                "one that cannot be told apart from it. The library would run that type's code")
         return result
 
 

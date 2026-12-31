@@ -8,7 +8,7 @@ import posixpath
 import re
 import shutil
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -432,8 +432,7 @@ class Compiled:
 
     def programs(self, outputs: Outputs) -> dict[str, tuple[str, ...]]:
         """The programs that each unit can be part of."""
-        return {unit: tuple(sorted({name for row in made for name in outputs.containing.get(row, ())}))
-                for unit, made in self.objects.items()}
+        return {unit: tuple(sorted(programs_with(made, outputs))) for unit, made in self.objects.items()}
 
     def versions(self, outputs: Outputs) -> tuple[FileVersion, ...]:
         """The units of each source file that has several."""
@@ -441,6 +440,15 @@ class Compiled:
         programs = self.programs(outputs)
         return tuple(FileVersion(unit, source_of_unit(unit), self.objects[unit], programs[unit])
                      for unit in sorted(self.objects) if source_of_unit(unit) in several)
+
+
+def programs_with(objects: Iterable[str], outputs: Outputs) -> dict[str, bool]:
+    """The programs that can have one of ``objects``, and whether they certainly do."""
+    found: dict[str, bool] = {}
+    for name in objects:
+        for program, certain in outputs.containing.get(name, {}).items():
+            found[program] = certain or found.get(program, False)
+    return found
 
 
 def _identity(command: CompileUnit, others: Collection[CompileUnit]) -> str:
@@ -491,12 +499,13 @@ def compile_versions(tools: NativeTools, project: Project, work: Path, keep: boo
     units.update({unit.path: unit for unit in project.failed})
     made = {unit: rows for found in versions.values() for unit, rows in found.items()}
     unit_of = {(source_of_unit(unit), command_key(row, project.recorded)): unit for unit, rows in made.items() for row in rows}
+    objects = {unit: tuple(sorted({name for row in rows for name in row.outputs})) for unit, rows in made.items()}
+    captured.programs = {unit: found for unit, rows in objects.items() if (found := programs_with(rows, project.outputs))}
     built: dict[str, list[BuildCommand]] = defaultdict(list)
     for path, rows in project.commands.items():
         for row in rows:
             built[unit_of.get((path, command_key(row.unit, project.recorded)), path)].append(row)
-    return Compiled(captured, {unit: tuple(rows) for unit, rows in built.items()},
-                    {unit: tuple(sorted({name for row in rows for name in row.outputs})) for unit, rows in made.items()})
+    return Compiled(captured, {unit: tuple(rows) for unit, rows in built.items()}, objects)
 
 
 def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture:

@@ -5,7 +5,8 @@ The manifest lists each of them as an assumption ``external:<symbol>`` that says
 the function does. A contract describes the function by restating that assumption, with the same ID,
 as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 
-    returns; requires C; format P; scan F, S; changes P, N; keeps variable(X); releases P; creates; ensures C
+    returns; requires C; format P; scan F, S; changes P, N; keeps variable(X); keeps variables; releases P; creates;
+    ensures C
 
 ``returns``            comes first. A covered call comes back, without undefined behaviour. Write
                        ``returns or throws`` if an exception may leave it instead, and ``returns or
@@ -53,6 +54,9 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        back. It is for what the build does not show, for example because the call goes through a
                        pointer to a function. May be repeated. X can be a variable that no model uses, if a condition
                        names it. Where no condition does, the clause changes nothing.
+``keeps variables``    the call leaves every variable of the program as it is. Only the shared description of a library
+                       can say it (``libraries.py``), because it is true of a template only if no code of the
+                       program runs in it. The library's own variables can still change.
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
@@ -171,6 +175,9 @@ _NOT_DESCRIBED = re.compile(r"(?:__isoc\d+_)?v?[fs]?w?scanf|v(?:f|s|sn|d|as)?pri
 #: The functions that ``errno`` stands for in C code. They return its address.
 ERRNO_PLACE = frozenset({"__errno_location", "__errno", "___errno", "_errno", "__error"})
 _FIRST = ("returns", "returns or throws", "returns or ends", "throws")
+KEEPS_ALL = "keeps variables"
+EVERY_VARIABLE = (f"{KEEPS_ALL}: it says that every variable of the program stays as it is, so besides it the text can have no "
+                  "'changes variables', 'changes elsewhere', 'keeps variable(X)' or change of a variable")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
 _STOPS = {"library:abort": "abort", "library:_ZSt9terminatev": TERMINATE, "library:__clang_call_terminate": TERMINATE}
@@ -354,7 +361,7 @@ class Outside:
         before = Scope(signature.parameters, variables=None, functions=functions,
                        named=tuple((row.name, row.size) for row in variables) or None)
         after = Scope(signature.parameters, signature.result, variables=None, functions=functions, named=None)
-        calls_back = elsewhere = False
+        calls_back = elsewhere = keeps_all = False
         changes: list[tuple[Term, Term, Term | None]] = []
         changed: set[str | None] = set()
         found: dict[str, str] = {}
@@ -364,11 +371,13 @@ class Outside:
                     bool(rest) == (word == "creates")):
                 raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'scan F, S', "
                                       "'changes P, N', 'changes P, N if C', 'changes variables', 'changes elsewhere', "
-                                      "'keeps variable(X)', 'releases P', 'creates' and 'ensures C'")
+                                      "'keeps variable(X)', 'keeps variables', 'releases P', 'creates' and 'ensures C'")
             if row == "changes variables":
                 calls_back = True
             elif row == "changes elsewhere":
                 elsewhere = True
+            elif row == KEEPS_ALL:
+                keeps_all = True
             elif word == "changes":
                 span, _, only = rest.partition(" if ")
                 start, size = clause(word, region, span, before)
@@ -400,10 +409,12 @@ class Outside:
         releases: Term | None = freed if release_list is None else release_list.args[0]
         start = clause("format", place, found["format"], before) if "format" in found else None
         scan = signature.scanned(*clause("scan", two_places, found["scan"], before)) if "scan" in found else None
-        if scan is not None and (first != "returns" or calls_back or elsewhere or changes or kept
+        if scan is not None and (first != "returns" or calls_back or elsewhere or changes or kept or keeps_all
                                  or found.keys() - {"scan", "requires", "ensures"}):
             raise ExpressionError(f"scan: it says that {signature.symbol} returns and all that it changes, so besides it the "
                                   "text can only have 'returns', 'requires C' and 'ensures C'")
+        if keeps_all and (calls_back or elsewhere or kept or changed - {None}):
+            raise ExpressionError(EVERY_VARIABLE)
         if both_ways := kept & changed:
             raise ExpressionError(f"keeps: the clause 'changes' says that the call may change {' and '.join(sorted(both_ways))}")
         unknown |= kept - known
@@ -450,7 +461,8 @@ class Outside:
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
         # sscanf calls nothing it is given, whatever its places are.
         data = only_data(signature, needed) if scan is None else tuple(name for name, _ in signature.parameters)
-        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data, kept=kept)
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data, kept=kept,
+                         keeps_all=keeps_all)
         return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
                    first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, scan, frame,
                    tuple(sorted(unknown)), code.returns if first == "throws" else None, release_list, elsewhere)

@@ -32,6 +32,7 @@ def made(run: Path) -> Capture:
                                       hashlib.sha256(ir.read_bytes()).hexdigest(), ir, ""),
         },
         {str(run / "build"): "/build"},
+        {"src/a.cpp": {"build/server": True, "build/tool": False}},
     )
 
 
@@ -52,6 +53,7 @@ def test_capture_is_read_back_from_its_own_copy_of_the_compiled_form(tmp_path: P
     assert back.capture.units["src/b.cpp"].error == "no such header"
     assert back.capture.source_root == tmp_path.resolve() / "source"
     assert back.capture.mounts == {str(tmp_path.resolve() / "build"): "/build"}
+    assert back.capture.programs == {"src/a.cpp": {"build/server": True, "build/tool": False}}
     assert back == SavedCapture(back.capture, INVENTORY, CLANG, IMAGE)
 
 

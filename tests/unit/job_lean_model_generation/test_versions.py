@@ -297,14 +297,15 @@ def test_a_long_list_of_uses_is_cut_with_its_length() -> None:
     assert "and 2 more" in str(unlisted_use({"uses": [use] * (SHOWN + 2)}))
 
 
-def test_the_job_models_only_code_that_does_not_depend_on_the_version(
+def test_the_job_models_code_with_the_version_that_its_program_links(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(library, "LOCK", tmp_path / "lean.lock")
-    files = {"a.c": "low and MASK\nsame and 5\n", "main.c": "first call low\nsecond call same\nmain and 1\n",
-             "tool.c": "main call second\n"}
-    programs = {"server": {"a.c": ("-DMASK=1",), "main.c": PLAIN}, "tool": {"a.c": ("-DMASK=3",), "tool.c": PLAIN}}
+    files = {"a.c": "low and MASK\nsame and 5\n", "b.c": "first call low\nsecond call same\n",
+             "main.c": "third call low\nmain and 1\n", "tool.c": "main call second\n"}
+    programs = {"server": {"a.c": ("-DMASK=1",), "b.c": PLAIN, "main.c": PLAIN},
+                "tool": {"a.c": ("-DMASK=3",), "b.c": PLAIN, "tool.c": PLAIN}}
     project, built = made(tmp_path / "draft", files, programs)
-    contract = fakes.draft(graph_of(project, built)[1], ["first", "second"])
+    contract = fakes.draft(graph_of(project, built)[1], ["first", "second", "third"])
     contract["programs"] = [{"program_id": "server", "main_path": "main.c", "callers_checked": False}]
 
     got = run_job(tmp_path, monkeypatch, identity_of(fakes.TARGET, fakes.COMMIT, None), {"packets": contract},
@@ -316,7 +317,8 @@ def test_the_job_models_only_code_that_does_not_depend_on_the_version(
 
     assert closed(inventory) == inventory and not inventory.incomplete_units
     assert [row.source_path for row in inventory.file_versions] == ["a.c", "a.c"]
-    assert status["second"] == "modeled" and status["first"] != "modeled"
+    assert (status["second"], status["third"]) == ("modeled", "modeled")
+    assert status["first"] != "modeled", "it is part of both programs"
     [use] = got.component("packets")["unlisted_programs"]["uses"]
     assert (use["name"], use["source_path"], use["programs"]) == ("main", "tool.c", ["build/tool"])
     assert "main (tool.c:1, in build/tool) uses" in got.messages

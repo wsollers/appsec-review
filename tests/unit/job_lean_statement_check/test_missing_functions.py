@@ -217,4 +217,5 @@ def test_code_of_a_function_outside_its_own_lines_is_shown_or_named(tmp_path: Pa
         excerpts, omitted, _ = for_entry(code_of(scene, tmp_path, SOURCE + more, limit), "parse")
         assert any(row.start_line <= first <= row.end_line for row in excerpts) == fits
         assert any(row.startswith("Code that parse, ") and f"({PATH}:{first}-{first}) did not fit" in row for row in omitted) != fits
-        assert not any("parse (" in row for row in omitted)
+        part = f"parse ({PATH}:6), of which only the code at {PATH}:{first}-{first} is missing"
+        assert [row for row in omitted if "parse (" in row] == ([] if fits else [f"NOT SHOWN, BUT SHOWN CODE CALLS THEM: {part}."])

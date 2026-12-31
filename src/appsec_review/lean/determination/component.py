@@ -21,6 +21,7 @@ from .libraries import (
     UnusedName,
     bundled_library,
     changes_elsewhere,
+    keeps_variables,
     limit_assumption_id,
     may_end,
     read_undefined,
@@ -298,6 +299,9 @@ class ExternalAssumption:
                 result.kind is not AssumptionKind.LIBRARY_BEHAVIOR or result.lean_expr is None):
             raise ValueError(f"{where} {result.assumption_id} has library or ends_by_exception, so it must be a "
                              "library_behavior with a formal expression")
+        if result.library is None and keeps_variables(result.lean_expr):
+            raise ValueError(f"{where} {result.assumption_id} says 'keeps variables', which only the shared description of a "
+                             "library can say. Name each variable with 'keeps variable(X)' instead")
         if result.limits and result.kind is not AssumptionKind.LIBRARY_BEHAVIOR:
             raise ValueError(f"{where} {result.assumption_id} has limits, so it must be a library_behavior")
         if result.searched != bool(result.not_used or result.not_defined):

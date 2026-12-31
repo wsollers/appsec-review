@@ -144,9 +144,9 @@ def translator_tool() -> Tool:
     names = (
         *("atomics", "capture", "contracts", "exceptions", "floats", "formats", "held", "indirect", "leanprint"),
         "library",
-        *("llir", "mir", "recursion", "ssa", "statics", "translate"),
+        *("linking", "llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
-    return tool("lean-extract", "2", [here / f"{name}.py" for name in names])
+    return tool("lean-extract", "3", [here / f"{name}.py" for name in names])
 
 
 @cache

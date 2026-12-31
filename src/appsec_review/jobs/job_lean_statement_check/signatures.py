@@ -12,6 +12,7 @@ from functools import cached_property
 from itertools import accumulate
 import re
 
+from appsec_review.jobs.job_lean_statement_check.function_lines import function_lines, places_of
 from appsec_review.lean.determination.component import split_name
 from appsec_review.lean.determination.inventory import CallGraph
 
@@ -74,7 +75,11 @@ class Signatures:
         self._starts: dict[str, list[int]] = {}
         self._clear: dict[str, bool] = {}
         self._seen: dict[str, frozenset[str]] = {}
+        self._functions: dict[str, frozenset[int]] = {}
+        places = places_of(graph.inventory)
         for path, lines in texts.items():
+            lines = tuple(lines)
+            self._functions[path] = function_lines("\n".join(lines), places.get(path, frozenset())).whole
             text = _NOT_CODE.sub(lambda found: "\n" * found[0].count("\n") or " ", "\n".join(lines))
             self._texts[path] = text = _DIRECTIVE.sub(self._directive, text)
             self._starts[path] = [0, *accumulate(len(line) + 1 for line in text.split("\n"))]
@@ -145,17 +150,10 @@ class Signatures:
     def _outside_functions(self, path: str) -> str:
         """A file without its compiled functions, whose branches of ``#if`` can leave a brace open.
 
-        The last line known of a function is often its ``return``, before the closing brace.
+        Those that share a line with something else stay.
         """
-        lines = self._texts[path].split("\n")
-        for row in self._graph.inventory.functions:
-            if row.source_path == path and row.start_line is not None and not row.compiler_generated:
-                first, last = row.start_line - 1, row.end_line or row.start_line
-                body = "".join(lines[first:last])
-                lines[first:last] = [";"] * len(lines[first:last])
-                if body.count("{") > body.count("}") and last < len(lines) and lines[last].lstrip().startswith("}"):
-                    lines[last] = lines[last].replace("}", ";", 1)
-        return "\n".join(lines)
+        return "\n".join(";" if number in self._functions[path] else line
+                         for number, line in enumerate(self._texts[path].split("\n"), 1))
 
     @cached_property
     def _namespaces(self) -> frozenset[str]:

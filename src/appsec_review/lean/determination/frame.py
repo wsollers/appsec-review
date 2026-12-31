@@ -18,6 +18,11 @@ contents may be, and the clause ``changes variables`` is for a library function 
 another way, such as through a function pointer in a structure or one that was registered earlier. The clause
 ``keeps variable(x)`` says that the call leaves x as it is, where the build does not show it. It also works for a
 variable that no model uses, as long as the contract names it in a condition.
+
+``keeps variables`` says it of every variable of the program at once. It is for a template of a library that the build
+compiles, such as ``std::regex_match``. The build then shows only that its code goes through pointers, not that nothing of
+the program runs there. The library's own variables, and those that no code of the build defines, can still change, and so
+can those that the code is known to write.
 """
 from __future__ import annotations
 
@@ -61,7 +66,8 @@ class Frame:
     ``reason`` says why there are none.
 
     ``kept`` are the variables that stay the same only because the description says so. Of those, ``doubted`` are the
-    ones that the code can write as far as its analysis can tell.
+    ones that the code can write as far as its analysis can tell. With ``keeps_all`` it says so of every variable, and
+    ``kept`` are then those of which the analysis says nothing.
     """
 
     changed: tuple[ModelVariable, ...] = ()
@@ -73,15 +79,17 @@ class Frame:
     others: bool = False
     kept: tuple[ModelVariable, ...] = ()
     doubted: tuple[ModelVariable, ...] = ()
+    keeps_all: bool = False
 
     @classmethod
     def of(cls, parameters: Iterable[tuple[str, str]], variables: Iterable[ModelVariable], code: Code | None = Code(),
-           *, calls_back: bool = False, data: Iterable[str] = (), kept: Iterable[str] = ()) -> Frame:
+           *, calls_back: bool = False, data: Iterable[str] = (), kept: Iterable[str] = (),
+           keeps_all: bool = False) -> Frame:
         """For a call with these parameters, each with its Lean type, in a model with these variables.
 
         ``calls_back`` stands for ``changes variables``. ``data`` are the parameters that are never the address of a
-        function. ``kept`` are the names of the variables that the description says the call leaves alone. Without
-        ``code`` the call changes no variable at all.
+        function. ``kept`` are the names of the variables that the description says the call leaves alone, and
+        ``keeps_all`` stands for ``keeps variables``. Without ``code`` the call changes no variable at all.
         """
         if code is None:
             return cls()
@@ -89,6 +97,12 @@ class Frame:
         said = tuple(row for row in rows if row.name in named)
         if calls_back:
             return cls(tuple(row for row in rows if row not in said), others=True, kept=said)
+        if keeps_all:
+            own = tuple(row for row in rows if code.written is not None and row.name not in code.written)
+            changed = tuple(row for row in rows if row not in own
+                            and (code.written is not None or row.name in code.outer or in_library(row)))
+            return cls(changed, own, library=code.library, reason=code.reason, keeps_all=True,
+                       kept=tuple(row for row in rows if row not in own and row not in changed))
         if code.library:
             own = tuple(row for row in rows if row.name not in code.outer and not in_library(row) and row not in said)
         else:
@@ -115,9 +129,10 @@ class Frame:
     def words(self) -> str:
         """What may change without a condition, for a reader. Empty if nothing may."""
         same = (*self.own, *self.kept)
+        whose = "" if self.keeps_all else "the library's own "
         rows = (f"every variable of the program that is not constant, also one that the statement does not name"
                 f"{f', except {_called(same)},' if same else ','}" if self.others else
-                f"the library's own {_called(self.changed)}" if self.changed else "")
+                f"{whose}{_called(self.changed)}" if self.changed else "")
         return " and ".join(filter(None, (rows, "errno" if self.errno or self.others else "")))
 
     def spared(self, name: str, ranges: bool) -> str | None:
@@ -125,6 +140,15 @@ class Frame:
 
         ``ranges`` says that the description lists memory it may change, which can be in a variable.
         """
+        if self.keeps_all:
+            return (f"The description says that {name} leaves every variable of the program as it is"
+                    f"{f', except {_called(self.changed)}' if self.changed else ''}"
+                    f"{', except in the ranges above' if ranges else ''}. The build does not show that"
+                    f"{'' if self.reason is None else f': {self.reason}'}. "
+                    "Check that nothing which the call runs is code of the program, such as its own memory functions, a class "
+                    "of its own that the library calls, or a handler registered earlier. The limits named with the "
+                    "description say what it relies on. The statement also takes it that what a pointer leads to stays the "
+                    f"same if it is a variable of the library that is not named here{'' if self.errno else ', or errno'}.")
         if not self.library:
             if not self.own:
                 return (f"It is not known which variables the compiled code of {name} can write: {self.reason}."
@@ -143,7 +167,7 @@ class Frame:
 
     def claimed(self, name: str) -> str | None:
         """What only the description says about variables, so that a reader has to check it."""
-        if not self.kept:
+        if not self.kept or self.keeps_all:
             return None
         them = "it" if len(self.kept) == 1 else "them"
         return (f"The description says that {name} does not change {_called(self.kept)}. The build does not show that. Check "

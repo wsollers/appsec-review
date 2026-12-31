@@ -660,6 +660,7 @@ class Module:
         self.globals_text: dict[str, str] = {}
         self.aliases: dict[str, str] = {}
         self.internal_aliases: set[str] = set()
+        self.alias_words: dict[str, str] = {}
         self.attributes: dict[int, str] = {}
         self.declares: dict[str, str] = {}
         self.defines: dict[str, list[str]] = {}
@@ -686,6 +687,7 @@ class Module:
                     a = re.search(r"\balias\b .*, ptr (@\S+)$", rest)
                     if a and '"' not in rest.split("alias")[0]:
                         self.aliases[name] = unquote(a.group(1))
+                        self.alias_words[name] = rest.split("alias")[0]
                         if rest.startswith(("internal ", "private ", "dso_local internal ")):
                             self.internal_aliases.add(name)
                     else:
@@ -747,6 +749,28 @@ class Module:
 
     def expand(self, ty: Type) -> Type:
         return self.named_type(ty[1]) if ty[0] == "named" else ty
+
+    def linkage(self, name: str) -> str:
+        """How the linker treats the function that this unit defines as ``name``.
+
+        ``internal`` and ``strong`` ones are never replaced. For a ``weak`` one, and for a ``copy`` of an
+        inline function, the program can run the body of another unit. Empty if the unit defines none.
+        """
+        if name in self.internal_aliases:
+            return "internal"
+        head = self.defines[name][0].split("@", 1)[0] if name in self.defines else self.alias_words.get(name)
+        if head is None:
+            return ""
+        words = {*head.split()}
+        if words & {"internal", "private"}:
+            return "internal"
+        if words & {"weak", "linkonce"}:
+            return "weak"
+        return "copy" if words & {"weak_odr", "linkonce_odr", "available_externally"} else "strong"
+
+    def replaceable(self, name: str) -> bool:
+        """Whether the linker can take another unit's function for the one that this unit defines as ``name``."""
+        return self.linkage(name) in ("weak", "copy")
 
     def defines_global(self, name: str) -> bool:
         """Whether this unit has the content of a global variable or constant."""

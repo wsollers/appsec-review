@@ -157,7 +157,7 @@ class Writing:
             for name in digests.m.aliases:
                 if digests.m.resolve(name) in digests.m.globals_text and name not in digests.m.internal_aliases:
                     return f"{unit} gives a variable the second name {name}"
-        if replaced := sorted(REPLACEABLE.intersection(program._where)):
+        if replaced := sorted(REPLACEABLE.intersection(program.project.linking.exported)):
             return f"the program has its own {replaced[0]}, which library functions call too"
         used = {name for body in program.bodies.values() for name in body.definition.calls | body.definition.addresses}
         if taken := sorted(TAKES_MORE.intersection(used)):
