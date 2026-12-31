@@ -10,10 +10,12 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import cached_property
 from pathlib import PurePosixPath
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from appsec_review.debug_symbols.contract import INDEX_NAME as DEBUG_SYMBOL_INDEX
 from appsec_review.reachability.store import short_name
 from appsec_review.review.lead_first_check_sources import FUNCTION_KINDS, TYPE_KINDS, _File
 from appsec_review.review.neighborhood import function_extent
@@ -30,8 +32,10 @@ _FEW_FILES = 12                     # a name in more files is common: its uses a
 _CUT_LINES = 12                     # lines shown in part that a row lists with the place to read on
 _CUT_BYTES = 40                     # what one of them holds
 _AROUND_USE = 200                   # characters before and after a use in a line that is too long to show whole
-_KEPT_EXTENTS = 256
+_KEPT_EXTENTS = 8192             # three values for each function of a file
+_KEPT_SHOWN = 256
 _KEPT_WORDS = 4096
+KEPT_PATHS = 2_000_000              # paths in the kept answers about words; a common word has one for most files
 _OUT_OF_TIME = frozenset({"the lookup ran out of time", "query execution-time budget exceeded"})
 
 Function = tuple[int, int, str | None]
@@ -45,17 +49,19 @@ class SourceReads(AcceptedFunctionSources):
         self._extents: OrderedDict[tuple[str, str], list[Function]] = OrderedDict()
         self._shown: OrderedDict[tuple[str, str], ShownLines] = OrderedDict()
         self._named_in: dict[str, tuple[str, ...]] = {}
+        self._named_paths = 0
         self._known_paths: frozenset[str] | None = None
         self._extents_lock = threading.Lock()
         self._late = threading.local()
+        self.kept: dict[str, Any] = {}          # what others work out from the same source, for the whole job
 
     # -- requests ---------------------------------------------------------------------------------------
     def answer(self, parameters: Mapping[str, Any], *, indexes: Iterable[str], max_lines: int,
                room: int | None = None) -> dict[str, Any]:
         """The rows for one authorized request, within ``room`` bytes; ``status`` says if a lookup ran out of time."""
-        before = self._ran_out()
+        before = self.ran_out()
         response = self._answer(parameters, indexes=indexes, max_lines=max_lines, room=room)
-        return {**response, "status": "timeout"} if self._ran_out() > before else response
+        return {**response, "status": "timeout"} if self.ran_out() > before else response
 
     def _answer(self, parameters: Mapping[str, Any], *, indexes: Iterable[str], max_lines: int,
                 room: int | None) -> dict[str, Any]:
@@ -101,7 +107,7 @@ class SourceReads(AcceptedFunctionSources):
                                focus=focus)
 
     # -- lookups that ran out of time -------------------------------------------------------------------
-    def _ran_out(self) -> int:
+    def ran_out(self) -> int:
         """How many lookups of this thread have run out of time so far."""
         return getattr(self._late, "count", 0)
 
@@ -109,21 +115,14 @@ class SourceReads(AcceptedFunctionSources):
               ) -> tuple[list[Mapping[str, Any]], str | None]:
         rows, cut = super()._rows(query, pages=pages, **parameters)
         if cut in _OUT_OF_TIME:
-            self._late.count = self._ran_out() + 1
+            self._late.count = self.ran_out() + 1
         return rows, cut
 
     def _read(self, identity: str) -> tuple[_File | None, str | None]:
         file, reason = super()._read(identity)
         if file is None and reason in _OUT_OF_TIME:
-            self._late.count = self._ran_out() + 1
+            self._late.count = self.ran_out() + 1
         return file, reason
-
-    def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
-        before = self._ran_out()
-        found = super().naming(word)
-        if self._ran_out() > before:
-            self.__dict__.pop("_long_files", None)      # it may be incomplete: the next search reads it again
-        return found
 
     # -- files and functions ----------------------------------------------------------------------------
     def file(self, path: str) -> tuple[_File | None, str | None]:
@@ -131,7 +130,7 @@ class SourceReads(AcceptedFunctionSources):
         path = path.replace("\\", "/").removeprefix("./")
         if never_shown(path):
             return None, f"{path} is not shown to reviewers"
-        before = self._ran_out()
+        before = self.ran_out()
         if (found := self._code_file(path, "")) is not None:
             return found, None
         paths = self._paths                             # read once: a list that ran out of time isn't kept
@@ -141,12 +140,12 @@ class SourceReads(AcceptedFunctionSources):
                 return found, None
             wanted = PurePosixPath(path).name.casefold()
             alike = ends or [known for known in paths if PurePosixPath(known).name.casefold() == wanted]
-            if self._ran_out() > before:
+            if self.ran_out() > before:
                 return None, f"{path} could not be looked up: the lookup ran out of time"
             return None, (f"{path} is not in the source snapshot"
                           + (f"; files with this name: {_named_places(alike)}" if alike else
                              "; a file generated during the build is not part of it"))
-        if self._ran_out() > before:
+        if self.ran_out() > before:
             return None, f"{path} is in the source snapshot, but reading it ran out of time"
         return None, f"{path} is in the source snapshot but has no readable text"
 
@@ -154,15 +153,25 @@ class SourceReads(AcceptedFunctionSources):
         """The files whose path ends like this one, among ``paths`` if the caller has read the list."""
         paths = self._paths if paths is None else paths
         path = path.replace("\\", "/").removeprefix("./").casefold()
-        return sorted(known for known in paths if known.casefold().endswith("/" + path) or known.casefold() == path)
+        name = path.rpartition("/")[2]
+        near = self._by_file_name.get(name, ()) if paths is self._known_paths else paths
+        return sorted(known for known in near if known.casefold().endswith("/" + path) or known.casefold() == path)
+
+    @cached_property
+    def _by_file_name(self) -> dict[str, list[str]]:
+        """The paths of the complete list by the name of the file."""
+        found: dict[str, list[str]] = {}
+        for path in self._known_paths or ():
+            found.setdefault(path.casefold().rpartition("/")[2], []).append(path)
+        return found
 
     @property
     def _paths(self) -> frozenset[str]:
         if self._known_paths is not None:
             return self._known_paths
-        rows, cut = self._rows(self.core.find, pages=None, kind="source_file", indexes=("source",))
-        paths = frozenset(str(row["location"]["path"]) for row in rows if (row.get("location") or {}).get("path"))
-        if cut not in _OUT_OF_TIME:
+        before = self.ran_out()
+        paths = frozenset(self._source_files[0])
+        if self.ran_out() == before:
             self._known_paths = paths
         return paths
 
@@ -186,7 +195,7 @@ class SourceReads(AcceptedFunctionSources):
         with self._extents_lock:
             kept = self._shown.pop(key, None) or ShownLines(file.path, file.lines)
             self._shown[key] = kept
-            while len(self._shown) > _KEPT_EXTENTS:
+            while len(self._shown) > _KEPT_SHOWN:
                 self._shown.popitem(last=False)
         return kept.lines(first, last)
 
@@ -198,7 +207,7 @@ class SourceReads(AcceptedFunctionSources):
     # -- names ------------------------------------------------------------------------------------------
     def _named(self, name: str, file: _File | None, indexes: Sequence[str], room: int) -> dict[str, Any]:
         """The definitions of the name in full, then the lines that use it, with the function each is in."""
-        before = self._ran_out()
+        before = self.ran_out()
         word = short_name(name)
         used = _word(word)
         if file is not None:
@@ -244,7 +253,7 @@ class SourceReads(AcceptedFunctionSources):
                 row = self._uses_row(at, lines, word, left)
                 rows.append(row)
                 left -= _bytes(row)
-        late = self._ran_out() > before
+        late = self.ran_out() > before
         if not rows and not unread:
             where = f"in {file.path}" if file is not None else "in the source snapshot"
             return _response([], f"{word} does not occur {where}"
@@ -291,15 +300,17 @@ class SourceReads(AcceptedFunctionSources):
         with self._extents_lock:
             if word in self._named_in:
                 return self._named_in[word]
-        before = self._ran_out()
+        before = self.ran_out()
         paths = tuple(sorted((path for path in self.naming(word)[0] if not never_shown(path)),
                              key=lambda path: (language_of(path) is None, path)))
-        if self._ran_out() > before:
+        if self.ran_out() > before:
             return paths
         with self._extents_lock:
-            if len(self._named_in) >= _KEPT_WORDS:
+            if len(self._named_in) >= _KEPT_WORDS or self._named_paths + len(paths) > KEPT_PATHS:
                 self._named_in.clear()
+                self._named_paths = 0
             self._named_in[word] = paths
+            self._named_paths += len(paths)
         return paths
 
     def uses(self, name: str, *, room: int, first: Sequence[str] = ()) -> tuple[list[dict[str, Any]], int]:
@@ -356,7 +367,7 @@ class SourceReads(AcceptedFunctionSources):
                 for item in self.functions(file):
                     if item[2] is not None and short_name(item[2]) == word:
                         found[(path, item[0])] = (file, *item)
-        everything = [found[key] for key in sorted(found) if not _initializes(found[key][0].lines, found[key][1], word)]
+        everything = [found[key] for key in sorted(found) if not initializes(found[key][0].lines, found[key][1], word)]
         if name == word:
             return everything, True
         owner = short_name(name[:-len(word)].rstrip(":.")) if name.endswith(word) else ""
@@ -449,11 +460,15 @@ class SourceReads(AcceptedFunctionSources):
         return row
 
     def _identity_row(self, file: _File, function: Function | None, indexes: Sequence[str]) -> dict[str, Any]:
-        """Identity, kind, index and name of the function's index row, or of the file's when it has none."""
+        """Identity, kind, index and name of the function's index row, or of the file's when it has none.
+
+        Not of a debug symbol: whether a cell may see one depends on the rest of its row, which is not in the answer.
+        """
         if function is not None and function[2]:
             for name in dict.fromkeys((short_name(function[2]), function[2])):
-                rows, _cut = self._rows(self.core.find, kind="symbol", name=name, path=file.path)
-                rows = [row for row in rows if (not indexes or row.get("index") in (None, *indexes))
+                rows, _cut = self._rows(self.core.find, kind="symbol", name=name, path=file.path, pages=None)
+                rows = [row for row in rows if row.get("index") != DEBUG_SYMBOL_INDEX
+                        and (not indexes or row.get("index") in (None, *indexes))
                         and function[0] <= ((row.get("location") or {}).get("start_line") or 0) <= function[1]]
                 if rows:
                     row = min(rows, key=lambda item: (item["location"]["start_line"], item["identity"]))
@@ -498,7 +513,7 @@ def _declaration_end(file: _File, line: int) -> int:
     return len(file.lines)
 
 
-def _initializes(lines: Sequence[str], line: int, word: str) -> bool:
+def initializes(lines: Sequence[str], line: int, word: str) -> bool:
     """Whether the line gives a member its first value in the list before a constructor's body, which looks like the
     start of a function of that name."""
     if not re.match(rf"\s*[:,]?\s*{re.escape(word)}\s*[({{]", lines[line - 1]):

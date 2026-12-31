@@ -1709,7 +1709,8 @@ def _parse_adjudication_summary(raw: Any) -> _ParsedAdjudicationSummary:
         not is_refuted
         and not is_confirmed
         and not is_closed_other
-        and (deciding_row == "r6_supported" or (deciding_row is None and state == "supported"))
+        and (deciding_row == "r6_supported" or (deciding_row is None and state == "supported")
+             or getattr(raw, "supported_but_for_the_objection", False) is True)
     )
     return _ParsedAdjudicationSummary(
         claim_id=claim_id,

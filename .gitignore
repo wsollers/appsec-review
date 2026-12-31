@@ -30,6 +30,7 @@
 *.jsonl
 !/src/appsec_review/library_reachability/fix_commits.jsonl
 !schemas/**/*.jsonl
+!tests/fixtures/**/*.jsonl
 # licensed inputs (MSVC headers/libs) are mounted, never committed
 /msvc/
 /xwin-cache/

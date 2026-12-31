@@ -68,13 +68,30 @@ The accepted handoff binds
 both SARIF artifacts and the existing `final-report.html`. Publication reassembles the
 gate-derived JSON/SARIF and checks the Markdown and HTML renderings before accepting them.
 
-SARIF source locations come only from gate-certified dossiers and the gate's certified
-[places of the issue](../architecture/filtered-issue-stream.md#the-places-that-reports-show), never a target scan or the
-run-owned finding-package filename. If SARIF can't hold the issue's first place, for example because of a colon in its path,
-the finding is exported at the dossier's place. Records missing a usable severity or location are omitted
-with explicit export gaps while valid siblings remain. Inspect `sarif-export-result.json`
-for missing records and required-data gaps even when the gate permits publication. A finding whose
-severity is still open uses its severity floor. Optional
+`findings.sarif` has every confirmed finding that has a rating and a place. Each result names where the two come
+from, in its properties:
+
+| Property | Value | Meaning |
+|---|---|---|
+| `severity_basis` | `final_rating` | the technical severity of the review |
+| | `range_after_vetting` | the review gave only a range; the result has its upper end |
+| | `rating_before_vetting` | a model's rating from the [filter before vetting](../architecture/filtered-issue-stream.md) |
+| | `cvss_before_vetting` | the filter's rating from a published CVSS score |
+| | `lowest_possible_after_vetting` | the review left the severity open and there is no other rating; the result has the lowest one that is still possible (`technical_severity_floor`) |
+| `location_basis` | `reviewed_place` | the first of the gate's certified [places of the issue](../architecture/filtered-issue-stream.md#the-places-that-reports-show) |
+| | `dossier_source` | the first source of the finding's dossier that has a path |
+| | `cited_evidence` | the first evidence row in favour of the finding that names source lines |
+| | `issue_gate` | the place that the filter recorded for the finding's issue |
+
+Only `final_rating` is final. A result with another basis says so in its message and has a rule of its own, whose id
+ends in `-not-final`. The level follows from the severity as for every result. The ratings and places of the filter
+come from the certified `review_scope`; a view from an older gate job doesn't have them. No place comes from a target
+scan or from the run-owned finding-package filename. If SARIF can't hold the issue's first certified place, for example
+because of a colon in its path, the finding is exported at the next place in this table.
+
+A finding without any severity or place can't be in the file. The first export gap then says how many are missing and
+why, for example "SARIF leaves out 3 findings because 2 have no severity; 1 has no source path", and each of them has
+a gap with its id. Inspect `sarif-export-result.json` for these gaps even when the gate permits publication. Optional
 codeflow/fix limitations are separate: `findings.sarif` retains them under
 `runs[0].properties.optional_capability_limitations`, keyed by finding and capability with
 the explicit omission reason. Missing ordered traces, unavailable/unqualified exact fixes
@@ -126,7 +143,8 @@ accepted-handoff pointer and re-verifies, from bytes, everything it binds. Any d
   producer pointers are not discovered as input.
 
 This unit also writes `review-scope.json` (output `review_scope`) and certifies it: the issues that weren't
-examined further, and how many OWASP controls have a result. It is only shown and changes no decision of the gate.
+examined further, how many OWASP controls have a result, and for each finding the rating it has without a final one
+and the place of its issue. It is only shown and changes no decision of the gate.
 
 `job_final_publication_gate/attachments.py` verifies PoC candidate/omission partitions and provenance/
 compile receipts; exactly confirmed remediation intake and validation-to-plan/patch binding; exact
@@ -189,7 +207,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `review_empty` | gap | The review status is `EMPTY`; an empty result is not a clean verdict. |
 | `review_incomplete` | gap | The gap ratio of the whole review or of one lane exceeded `lanes.incomplete_gap_ratio`; the statement names each one that did. No consumer may present the review as complete. |
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
-| `jobs_lost` | gap | An optional job failed twice and the review went on without its result. The statement names each such job and what was not checked because of it. |
+| `jobs_lost` | gap | An optional job failed twice and the review went on without its result. The statement names each such job and what was not checked because of it. If that is longer than the 2000 characters a statement may have, all job names come first and the last reasons are left out. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
 | `packages_not_checked` | gap | The model provider gave no answer about these packages, also when asked again. The statement counts and names them for the inference review, the review club and the OWASP assessment. |
@@ -470,6 +488,9 @@ It contains, in plain language:
   no statement of a claim and no other text of a model. The list says how many more are in `records.jsonl` ([details](../architecture/filtered-issue-stream.md#what-the-reports-show)). The OWASP
   controls are there too: if none was assessed, the report says so in bold. Markdown has the same content.
   `final-report.json` doesn't, because its format is fixed;
+- for a finding without a final rating, the rating it has instead with its origin, always marked "not final". Markdown,
+  the candidate layouts and the detailed finding report show the same. The order of the findings doesn't change, and
+  the JSON files keep `unrated` and `UNSPECIFIED`;
 - a compact summary of finding packages (confirmed and publishable, backlog, withheld) with IDs
   pointing to finding details. Separate claim counts show insufficient evidence and explicit
   negative decisions in the reviewed scope. These are selected outcomes, not package totals.

@@ -22,7 +22,6 @@ from collections import ChainMap
 from datetime import datetime, timezone
 import hashlib
 import json
-import re
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -74,6 +73,7 @@ from appsec_review.reporting.executive_candidates import (
     render_executive_candidate_markdown,
 )
 from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
+from appsec_review.reporting.review_scope import with_review_scope
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.risk_exceptions import pruned, pruned_lean, shown_chains, shown_gate, write_record
@@ -100,7 +100,7 @@ from .pdf import (
 )
 from .render import render_markdown
 from .report import build_report, report_schema_name
-from .sarif import chain_manifest_items, gate_sarif
+from .sarif import chain_manifest_items, gate_sarif, locator_place
 from .settings import FinalReportSettings
 
 JOB_ID = "job_final_report_publication"
@@ -535,30 +535,6 @@ def _bind_workbench_metadata(
     return poc_meta, rem_meta
 
 
-_CLAIM_LOC_SPAN_RE = re.compile(r"^([A-Za-z0-9_./-]+):(\d+)(?:-(\d+))?(?:#.*)?$")
-
-
-def _locator_to_loc_dict(raw_loc: Any) -> tuple[dict[str, Any], bool] | None:
-    if not isinstance(raw_loc, str) or not raw_loc.strip():
-        return None
-    cleaned = raw_loc.strip()
-    if ":asr:" in cleaned:
-        prefix = cleaned.split(":asr:", 1)[0].strip().lstrip("./")
-        if prefix:
-            return ({"path": prefix}, False)
-        return None
-    head = cleaned.split("#", 1)[0].split("@", 1)[0].strip().lstrip("./")
-    m = _CLAIM_LOC_SPAN_RE.match(head)
-    if m:
-        p = m.group(1)
-        s_ln = int(m.group(2))
-        e_ln = int(m.group(3)) if m.group(3) else s_ln
-        return ({"path": p, "start_line": s_ln, "end_line": max(s_ln, e_ln)}, True)
-    if "/" in head or "." in head:
-        return ({"path": head}, True)
-    return None
-
-
 def bind_gate_render_context(
     run_root: Path,
     gate: Mapping[str, Any],
@@ -636,7 +612,7 @@ def bind_gate_render_context(
         src_locs: list[dict[str, Any]] = []
         art_locs: list[dict[str, Any]] = []
         for r in ordered_rels:
-            parsed = _locator_to_loc_dict(r.get("locator"))
+            parsed = locator_place(r.get("locator"))
             if parsed is None:
                 continue
             loc_dict, is_src = parsed
@@ -896,9 +872,9 @@ def build_job(*, repository_root: Path | None = None,
         libraries = _library_context(unit, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         scope = pruned(exceptions, certified_scope(root, gate))
-        scoped = _shown(with_attached_records(report, review_scope=scope,
-                                              verifier_results=_verifier_results(root, gate, exceptions)),
-                        unit.output("report.assemble"))
+        scoped = with_review_scope(
+            _shown(with_attached_records(report, verifier_results=_verifier_results(root, gate, exceptions)), unit.output("report.assemble")),
+            scope)
         text = render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx, source_only=source_only, libraries=libraries)
         if text != render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids,
@@ -1023,9 +999,9 @@ def build_job(*, repository_root: Path | None = None,
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
         club_doc_pdf = pruned(exceptions, club_doc_pdf)
         scope = pruned(exceptions, certified_scope(run_root, gate))
-        scoped = _shown(with_attached_records(report, review_scope=scope,
-                                              verifier_results=_verifier_results(run_root, gate, exceptions)),
-                        assembled)
+        scoped = with_review_scope(
+            _shown(with_attached_records(report, verifier_results=_verifier_results(run_root, gate, exceptions)), assembled),
+            scope)
         report_for_tex: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc_pdf}, scoped)
             if club_doc_pdf is not None and "independent_club_verification" not in report
@@ -1173,9 +1149,9 @@ def build_job(*, repository_root: Path | None = None,
         lean_ctx = pruned_lean(exceptions, _gate_bound_lean_context(run_root, gate))
         check_page(run_root, assembled)
         scope = pruned(exceptions, certified_scope(run_root, gate))
-        scoped = _shown(with_attached_records(report, review_scope=scope,
-                                              verifier_results=_verifier_results(run_root, gate, exceptions)),
-                        assembled)
+        scoped = with_review_scope(
+            _shown(with_attached_records(report, verifier_results=_verifier_results(run_root, gate, exceptions)), assembled),
+            scope)
         report_for_tex_pub: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc}, scoped)
             if club_doc is not None and "independent_club_verification" not in report

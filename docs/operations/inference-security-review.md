@@ -315,7 +315,7 @@ the function's control flow, show the cited code unguarded. `evidence.bound_chec
 not analysed, the data does not settle it, or a fact shows a bound. In the first two cases our data is missing, not the
 verifiers' proof: the claim is shown as confirmed by all verifiers with the missing check named, is never called
 machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
-with one verifier behaves as before.
+with one verifier has no such label.
 
 Judged are the sinks that the claim, the citation or the same answer names by identity and those at a single line that is
 cited or that the claim names, so a bound recorded at the cited guard line counts although another copy is named as the
@@ -353,6 +353,9 @@ It needs no syntax data and says when a file is not in the snapshot or how to re
 hidden with the shared redaction, also in comments, strings and macros, and a private key wherever the lines that are read
 begin (`review/shown_lines.py`). Of what that hides only names of the program are shown again, and only in code.
 
+Lines outside the verifier's scope are withheld and counted (`withheld_out_of_scope`). If our own index row lacks what the
+scope check needs, the answer names the place as found but not shown, so it's never read as "there is nothing".
+
 Of a line with more than 1,000 characters an answer shows the first 1,000 and lists the line in `cut_lines`. The locator
 field `character` reads it from there on, and a search for a name shows the part around each use. A request for lines or
 a file with another tool is answered in the same way.
@@ -364,7 +367,96 @@ Its first request already holds, as far as the run has them (`review/verifier_co
 | `source_lines` | the functions around the claim's places and those its text names, whole as far as they fit |
 | `calls_around_the_claim` | the direct callers and callees of those functions, each `exact` or `possible`. If none is recorded, the request says that this does not mean that there are none |
 | `route_from_untrusted_input` | the result of the reachability check if the claim had one before, with its path (`exact`, `possible` or none found). Steps in files that are not shown to reviewers are left out; the note counts them and the route is then only `possible`. A route does not show that the value is under outside control |
+| `where_the_value_is_checked` | where the values the claim depends on come in and are checked, see below |
 | `source_notes` | what could not be given, and why |
+
+#### Checks that are far from the claimed code
+
+A size that a loader rejects never reaches the function that uses it, so a verifier that sees only that function confirms
+a fault that cannot happen. `review/value_checks.py` therefore searches the source for the values in the claimed lines
+(members, parameters, results of calls) and lists, with the code as far as the request has room:
+
+- checks that leave the function or limit the value where it comes in, also in the callers of the claimed function;
+- other comparisons of the same member. A member counts with its type; where the type is not certain, the entry says so. A comparison
+  of another member of the same object doesn't count;
+- the code that sets the value or reads it from raw data.
+
+The search starts at the functions the finder names. If the gate judged the claim at other places too (`places` in its record),
+their functions follow; only their code is shown, not what the gate said about them. The number of values it follows is limited:
+sizes and indexes calculated in an access come first, then those used as they are, then the rest.
+
+The section and its code get at most a quarter of the request's room for source, because every turn of a conversation holds
+them again. The places where the value comes in come first, and among them the functions that check the most
+values, so that one value with many checks doesn't take the room of the others. All other places together get a twentieth of the room.
+28 KB (or two fifths of a smaller room) stay free for source that the verifiers ask for later. What has no room is listed
+with file, line and function. `not_known` says what the search can't tell, for example callers or writers that it did not see.
+A lookup that ran out of time is named there first and with the outcome. What was not found then proves nothing, no result of
+that search is kept for the next claim, and it holds no claim back on its own.
+
+The question asks where the value comes in, what checks it there and whether every
+path to the claimed code passes that check. Both answers need the lines: "a check elsewhere prevents this" and "there is no
+such check". Two rules hold for the outcome, in the review lanes and in the club, with one verifier or several:
+
+- A check elsewhere counts against a claim only when nothing in `not_known` leaves another path open. Otherwise the
+  citation is recorded as `not_counted` and the claim stays open.
+- A claim isn't confirmed while the code of a check where the value comes in was neither shown nor read. It stays `supported`
+  with the gap "not confirmed: code where the value comes in, with its checks, was neither shown nor read" and the places,
+  its guard counts as unresolved, and the trackers show it as undetermined. The next round's request holds these places
+  before anything else; if they are still unread after it, they are only named and don't hold the claim back.
+
+A required check that had no room in the request gets one hand-over round for exactly that reason, whatever
+`max_reanalysis_bounces` says (`checks_owed` in `review/streaming_pipeline.py`). Only the verifiers are asked in it: no red, blue
+or judge call, no further search. A claim has it once, and only while the check can still decide it: not when a verifier rejects
+the claim, when two verifiers confirm different faults, or when no index has the check. An undecided verifier counts, because the
+missing check may be why. In the lanes the stage event is `checks_handed_over`. The claim stays open, with the place named, when
+the round can't take place because the budget is used up or the run stops, and when its verifier call fails; the round before it
+stands then. That is deliberate: a used-up budget must not confirm a claim whose required check nobody read.
+
+Checks in the callers of the claimed function count for the second rule only when every known caller checks the value. If one
+way in is open already, checks on the other ways can't prevent the fault; they are listed, not required.
+
+Only code that can decide counts for the second rule. When the bytes of an object come in raw, a function that compares its
+fields is required if the check ends in a failure (`return false`, an error value, a throw, a logged error) or if the function sets the
+field; one that only skips, stops drawing or picks a value is listed. A function that sets the field of a local object that is
+neither returned nor stored nor given to the claimed code is listed too.
+
+Code that nobody can read, such as a missing header or a generated file, never keeps a claim from being confirmed and
+starts no round. It is named in the request and in the result (`checks_elsewhere.not_read`, with the gap "nobody could read
+this code"). That also holds for a function that the shown code calls to check the claimed value and whose code is in no
+index, as with checks generated during the build: it is named, and no round is started for it. It leaves the ways to the claimed
+code open, so a check elsewhere can't refute such a claim.
+
+Generated code is searched and shown when the syntax job recorded it (`generated_code: true`). When the type that holds the
+value is in a generated or other project header that is missing from the index, the request says so by name, and a check
+elsewhere can't refute the claim. The search covers C and C++. For claimed code in another language the section says only that
+(`not_available`), and nothing follows from it.
+The adjudication records both rules as `checks_elsewhere`. Its `policy_sha256` contains the version of these rules and of the
+rule for a single verifier.
+
+What an entry says about the effect of a check is limited to what the text shows: that the check is an assertion or exists only
+in a debug build (it can then neither be required nor refute a claim), that the line rejects only small or only large values,
+or that the field is set again further down. Beyond that the section says that the effect was not judged.
+
+These ways to fill a field are followed: assignments, `T x = {a, b}` and `{.field = a}`, reads and copies of the size of the
+object (`sizeof(T)`, `sizeof(*p)`, arrays, `Read<T>()`). These are only named in `not_known`, since the text doesn't show whether
+they fill the field: `Load<T>()`, an object used as raw memory (`(int *)&x`), macros that build the field's name with `##`,
+lists whose parts can't be matched to the fields, and claimed code that takes the bytes itself.
+
+The search stays bounded in a large source tree. It reads the text index directly and keeps what it found for all claims of
+the job. For one claim it reads at most 1,500 different files and looks for a type in at most 200 files, for a member in at most
+60; what a limit cuts off is in `not_known`. The limits don't depend on time, so the same claim gives the same request.
+
+#### When the only verifier rejects a claim
+
+With one verifier, its rejection used to vanish when none of its citations was direct evidence: the claim ended as plain
+`supported`. A citation that needs reading (`analyst_assessed`), one that only gives context (`indirect`) and a guard fact that is
+not shown to bound the operation (`qualifies`) still prove nothing. But the claim now ends as `insufficient_evidence`
+with "not confirmed: the verifier disagrees", the verifier's reason and the lines it cited (`verifier_objection` in the
+adjudication). It gets no finding package, so it is neither shipped, repaired, given a proof of concept nor stated in OpenVEX. The report
+lists it under "Not confirmed by the verifier", the trackers as undetermined. A rejection backed by evidence that counts as
+direct decides the claim as before.
+
+#### Code that a verifier asks for
 
 What a verifier names as missing at the end of a round (a file with lines, a function, the uses of a name) is given to all
 verifiers of the claim in the next round, together with what they had read before (`review/asked_source.py`). They see
@@ -381,7 +473,8 @@ A claim that a dependency's version rules out afterwards is recorded as `confirm
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The
 handoff lists the claims that were not confirmed by all in `verifier-results.json`; the reports show them under "Not
 confirmed by all verifiers", with their own count, never among the issues. Results of a run with one verifier have no such
-record and are labelled "one verifier checked this claim".
+record and are labelled "one verifier checked this claim"; `verifier-results.json` then exists only when that verifier rejected a claim or left
+code unread where a value comes in.
 
 Each verifier is one call per claim for limits and budgets; the review pool grows with their number. When the list changes
 in a run that has answers, the finders' and refuters' requests stay the same and their recorded answers are used
@@ -581,7 +674,8 @@ review_teams = 1
 Set `APPSEC_REVIEW_CONFIG_OVERLAY=local-capacity.toml`, pass `overlay=` to `load_config`, or choose an
 overlay under `test/acceptance` for one Dagster run with `scripts/review-start --overlay`. The
 overlay may set only `review_teams`, `[...settings.result_cache]` (see [Blue result memo](#blue-result-memo)),
-`orchestration.dagster.pools.*`, `review_policy.resources.*` (the host resource budget) and
+`orchestration.dagster.pools.*`, `review_policy.resources.*` (the host resource budget),
+`host_disk.*` ([the drive below a WSL disk](poc-generation.md#the-drive-below-a-wsl-disk)) and
 `review_policy.releases.*` (the host's [component release IDs](performance-assurance.md#operator-declared-releases),
 which are not capacity and do change release-bound identities); any other key is rejected.
 It is recorded as its own hashed layer in the run's configuration manifest. Team capacity is

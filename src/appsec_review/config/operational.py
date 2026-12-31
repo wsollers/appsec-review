@@ -602,6 +602,14 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_library_reachability', ('settings', 'max_paths'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'memory_mib'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'processes'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_memory_introspection', ('settings', 'compile_batch_units'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'compile_workers'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'read_workers'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'scan_max_file_bytes'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'scan_seconds_per_file'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'scan_worker_memory_bytes'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_memory_introspection', ('settings', 'scan_workers'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'andersen_time_limit_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'compile_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'link_timeout_seconds'), category='coverage', value_type='positive_integer'),
@@ -734,6 +742,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('capacity', 'start_model_calls'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('capacity', 'host_memory_floor_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('capacity', 'memory_reserve_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('host_disk', 'folder'), category='execution', value_type='folder_or_empty'),
+    OperationalSetting(None, ('host_disk', 'keep_free_mb'), category='execution', value_type='nonnegative_integer'),
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
     OperationalSetting(None, ('inference', 'continue_copilot_sessions'), category='execution', value_type='boolean'),
     OperationalSetting(None, ('inference', 'provider_wait_seconds'), category='execution', value_type='positive_integer'),
@@ -1148,6 +1158,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
 def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     from .capacity import CapacitySettings
     from .efficacy_report import EfficacyReportSettings
+    from .host_disk import HostDiskSettings
     from .inference_settings import InferenceSettings
     from .timeouts import TimeoutSettings
     from .vetting import SEVERITY_LEVELS
@@ -1161,6 +1172,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
         ("inference",): InferenceSettings().view(),
         ("capacity",): CapacitySettings().view(),
+        ("host_disk",): HostDiskSettings().view(),
         ("timeouts",): TimeoutSettings().view(),
         # A run frozen before the table existed vetted every issue.
         ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False, "not_reachable_is_proof": True,
@@ -1552,6 +1564,26 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "settings": {"enabled": False, "assumptions": [], "declarations": []},
             "steps": {"compare": {"workers": 1, "tasks": {"declaration_history": {}}}},
         },
+        ("jobs", "job_memory_introspection"): {
+            "name": "memory_introspection",
+            "workers": 2,
+            "settings": {
+                "enabled": False,
+                "compile_workers": 2,
+                "compile_batch_units": 40,
+                "scan_workers": 2,
+                "scan_seconds_per_file": 90,
+                "scan_max_file_bytes": 6_000_000,
+                "scan_worker_memory_bytes": 419_430_400,
+                "read_workers": 8,
+            },
+            "steps": {
+                "load": {"workers": 1, "tasks": {"accepted_inputs": {}}},
+                "evidence": {"workers": 2, "tasks": {"compile_missing_ir": {}, "scan_sources": {}}},
+                "analyze": {"workers": 1, "tasks": {"join_routes": {}}},
+                "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
+            },
+        },
     }
 
 
@@ -1609,6 +1641,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "vetting_severities":
         from .vetting import valid_severities
         return valid_severities(value)
+    if setting.value_type == "folder_or_empty":
+        from .host_disk import valid_folder
+        return valid_folder(value)
     if setting.value_type == "backoff":
         return (isinstance(value, (list, tuple)) and len(value) <= 16 and
                 all(type(item) is int and 0 <= item <= 3600 for item in value) and

@@ -1,4 +1,4 @@
-"""Cycle-free Python ``Artifact`` catalog for all 68 pipeline jobs.
+"""Cycle-free Python ``Artifact`` catalog for all 69 pipeline jobs.
 
 Each producer job re-exports its own ``Artifact`` constants and declares ``PRODUCES``.
 Consumer jobs import the exact ``Artifact`` objects from the upstream job module or from
@@ -2099,6 +2099,113 @@ CPG_BINARY = Artifact(
     description='Immutable directory clump holding serialized CPG binary workspaces per scope.',
 )
 
+# 29b. job_memory_introspection
+MEMORY_OPERATIONS = Artifact(
+    job='job_memory_introspection',
+    name='memory_operations',
+    pattern='*.jsonl',
+    kind='jsonl',
+    schema='appsec-review/memory-operation/1',
+    step='analyze',
+    family='compiled',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Every allocate, resize, release, copy, move, fill, compare, string and format operation with its argument roles, wrapper chain and evidence.',
+)
+MEMORY_WRAPPERS = Artifact(
+    job='job_memory_introspection',
+    name='memory_wrappers',
+    pattern='*.jsonl',
+    kind='jsonl',
+    schema='appsec-review/memory-wrapper/1',
+    step='analyze',
+    family='compiled',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Project functions that pass their arguments on to a memory operation, with the chain down to the standard operation.',
+)
+MEMORY_ALLOCATORS = Artifact(
+    job='job_memory_introspection',
+    name='memory_allocators',
+    pattern='*.jsonl',
+    kind='jsonl',
+    schema='appsec-review/memory-allocator/1',
+    step='analyze',
+    family='compiled',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Project allocators recognised by behaviour: kind, lifetime rule, matching release and backing storage.',
+)
+MEMORY_DISAGREEMENTS = Artifact(
+    job='job_memory_introspection',
+    name='memory_disagreements',
+    pattern='*.jsonl',
+    kind='jsonl',
+    schema='appsec-review/memory-disagreement/1',
+    step='analyze',
+    family='compiled',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Calls and allocators on which compiled code, source text, machine code or names give different answers.',
+)
+MEMORY_COVERAGE = Artifact(
+    job='job_memory_introspection',
+    name='memory_coverage',
+    pattern='*.jsonl',
+    kind='jsonl',
+    schema='appsec-review/memory-coverage/1',
+    step='analyze',
+    family='compiled',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Which evidence covers each C and C++ file and each function in it, so a missing record can be told from missing evidence.',
+)
+MEMORY_SUMMARY = Artifact(
+    job='job_memory_introspection',
+    name='memory_summary',
+    pattern='*.json',
+    kind='json',
+    schema='appsec-review/memory-summary/1',
+    step='acceptance',
+    family='compiled',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Counts, compiled units with hashes, and every gap with its files and places.',
+)
+MEMORY_TOOL_IO = Artifact(
+    job='job_memory_introspection',
+    name='memory_tool_io',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='application/octet-stream',
+    step='evidence',
+    family='compiled',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Compiler IR this job had to produce itself, the source facts, and the container receipts for both.',
+)
 # 30. job_svf_alias_analysis
 SVF_ALIAS_SETS = Artifact(
     job='job_svf_alias_analysis',
@@ -4907,6 +5014,15 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         CPG_SCOPE_COVERAGE,
         CPG_SUMMARY,
         CPG_BINARY,
+    ),
+    "job_memory_introspection": (
+        MEMORY_OPERATIONS,
+        MEMORY_WRAPPERS,
+        MEMORY_ALLOCATORS,
+        MEMORY_DISAGREEMENTS,
+        MEMORY_COVERAGE,
+        MEMORY_SUMMARY,
+        MEMORY_TOOL_IO,
     ),
     "job_svf_alias_analysis": (
         SVF_ALIAS_SETS,

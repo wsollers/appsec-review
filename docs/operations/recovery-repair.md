@@ -157,6 +157,7 @@ Every job that isn't in this table fails on a second fault.
 | `job_lean_statement_check` | A statement that nobody checked decides nothing, so the finding stays reported. |
 | `job_library_reachability` | Known vulnerabilities stay reported, without a statement about reachability. |
 | `job_linked_binary_index` | The program store only lacks what the binaries add. Calls that they could have named stay open. |
+| `job_memory_introspection` | It only describes how the code uses memory. No review reads it yet. |
 | `job_poc_generation` | It works on findings that are already reported. |
 | `job_post_build_security_assessment` | A separate area. The review of the code doesn't depend on it. |
 | `job_profile_data` | It only influences which code is reviewed first. |

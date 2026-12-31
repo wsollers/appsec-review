@@ -137,6 +137,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Checking what each Lean statement says](job_lean_statement_check.md) | review inference and guidance | current |
 | [Known vulnerabilities in bundled libraries](job_library_reachability.md) | scanners and evidence collection | current |
 | [Linked binaries of a Windows build](job_linked_binary_index.md) | scanners and evidence collection | current |
+| [memory_introspection](job_memory_introspection.md) | code intelligence | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |

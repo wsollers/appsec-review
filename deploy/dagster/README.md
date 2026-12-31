@@ -518,8 +518,9 @@ final_publication_gate -> openvex_export, final_report_publication, detailed_fin
 The list leaves out an edge when a longer path already implies it: `codeql_analysis`, for example, also reads
 `language_build`. The edges come from the `Artifact` objects that each job consumes and from
 `schedule_after`, not from a list kept by hand. These jobs are off as shipped and are not shown:
-`cbmc_analysis`, `esbmc_analysis`, `cpg_analysis`, `svf_alias_analysis`, `results_repository_push`, the ten jobs
-that decide findings with Lean models, and `library_reachability`, which runs between `threat_model_generation` and `review_data_indexing` when it is on.
+`cbmc_analysis`, `esbmc_analysis`, `cpg_analysis`, `svf_alias_analysis`, `results_repository_push`,
+`memory_introspection`, the ten jobs that decide findings with Lean models, and `library_reachability`, which runs between
+`threat_model_generation` and `review_data_indexing` when it is on.
 
 Disabled jobs are transparent: their edges disappear and dependents keep their remaining inputs.
 `wave1_review` contains every registered, enabled job except the standalone
@@ -847,7 +848,9 @@ limit and is bounded only by `max_concurrent`.
 
 `lifecycle.py start` records
 `APPSEC_REVIEW_DAGSTER_IMAGE`, the verified image ID, there; the optional `APPSEC_SIGNING_*` settings
-are described under [Signed image](#signed-image). Compose passes
+are described under [Signed image](#signed-image). The optional `APPSEC_REVIEW_HOST_DISK` adds
+`compose.host-disk.yaml`; see
+[the drive below a WSL disk](../../docs/operations/poc-generation.md#the-drive-below-a-wsl-disk). Compose passes
 `ANTHROPIC_API_KEY` (empty by default) only to the code location; it is used only by models
 configured with `provider = "anthropic-api"`, and the `claude-cli` transport removes it from the
 CLI's environment. `APPSEC_REVIEW_CONFIG` is fixed to `/opt/app/appsec-review.toml` by

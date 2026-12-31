@@ -46,6 +46,7 @@ from .executive_posture import build_attack_chain_cards, build_executive_posture
 from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
 from .lean_marks import LABEL as LEAN_LABEL, MARK, NONE_LEFT, SECTION as LEAN_SECTION, SET_APART, FindingMark
 from .model import Box, Para, RadarAxis, RadarChart, RadarLegendRow, RadarSeries
+from .review_scope import rating_fields, rating_label
 from .technical_evidence import Citation, PathRow, attack_path, citations, provider_scores, source_location, standards
 from .text import clean, esc, esc_line, metric_text
 from .tokens import VERDICT_COLOR
@@ -318,6 +319,8 @@ class _CardModel:
     provider_score_lines: tuple[str, ...]
     decision_basis_lines: tuple[str, ...]
     severity_floor: str = ""
+    rating_not_final: str = ""
+    rating_rows: tuple[tuple[str, str], ...] = ()
     is_slim_reproducer: bool = False
     dossier_html_href: str = ""
     state_words: str = "supported (unconfirmed)"
@@ -1253,6 +1256,8 @@ def _build_card_models(
             provider_score_lines=tuple(_wb_clean(ln) for ln in provider_scores(dossier)) if dossier else (),
             decision_basis_lines=tuple(_wb_clean(ln) for ln in basis_lines),
             severity_floor=sev_floor,
+            rating_not_final=rating_label(item) if sev == "unrated" else "",
+            rating_rows=rating_fields(item) if sev == "unrated" else (),
             is_slim_reproducer=is_slim_reproducer,
             dossier_html_href=dossier_link_map.get(resolved_dossier_id, ""),
             lean_mark=item.get(MARK),
@@ -1667,6 +1672,8 @@ def _render_card_html(card: _CardModel) -> str:
         if card.severity == "unrated" and card.severity_floor
         else f"Severity: {card.severity.upper()}"
     )
+    if card.rating_not_final:
+        sev_pill_cls, sev_pill_txt = "sev-unrated", f"Severity: {card.rating_not_final}"
     badge_state_tok = card.state if card.state in VERDICT_COLOR else "unresolved"
     dossier_pill = (
         f'<a class="fc-pill wb-nav-link" href="{esc_line(card.dossier_html_href)}">Open Dossier HTML</a>'
@@ -1704,6 +1711,7 @@ def _render_card_html(card: _CardModel) -> str:
             else "N/A — not rated; scoring factors unavailable"
         )
     )
+    rating_rows = "".join(f"<dt>{esc_line(label)}</dt><dd>{esc_line(text)}</dd>" for label, text in card.rating_rows)
     rc_parts = [
         '<section class="fc-section fc-root-cause" data-section="root-cause">',
         "<h4>Root Cause &amp; Impact</h4>",
@@ -1714,7 +1722,7 @@ def _render_card_html(card: _CardModel) -> str:
         "a weakness category alone does not prove code execution, data loss or reachability.</p>",
         '<dl class="kv">'
         f"<dt>Accepted state</dt><dd>{esc_line(_words(card.state))}</dd>"
-        f"<dt>Technical severity</dt><dd>{esc_line(tech_sev_dd)}</dd>"
+        f"<dt>Technical severity</dt><dd>{esc_line(tech_sev_dd)}</dd>{rating_rows}"
         f"<dt>Independently confirmed</dt><dd>{esc_line(card.verification_text)}</dd>{lean_row}"
         "</dl>",
     ]

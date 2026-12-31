@@ -749,6 +749,20 @@
       "acceptance": [],
       "live": []
     },
+    "job_memory_introspection": {
+      "unit": [
+        "tests/unit/job_memory_introspection/test_handlers.py",
+        "tests/unit/memory_introspection/test_allocators.py",
+        "tests/unit/memory_introspection/test_lookup.py",
+        "tests/unit/memory_introspection/test_object_code.py",
+        "tests/unit/memory_introspection/test_operations.py",
+        "tests/unit/memory_introspection/test_source_scan.py",
+        "tests/unit/memory_introspection/test_vocabulary.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_model_connectivity": {
       "unit": [
         "tests/unit/job_model_connectivity/test_contract.py",
@@ -1312,6 +1326,7 @@
         "job_dossier_publication",
         "job_evidence_collection",
         "job_final_report_publication",
+        "job_memory_introspection",
         "job_review_data_indexing",
         "job_source_history_analysis",
         "job_svf_alias_analysis",
@@ -1454,6 +1469,7 @@
         "job_language_build",
         "job_library_reachability",
         "job_linked_binary_index",
+        "job_memory_introspection",
         "job_model_connectivity",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -1529,6 +1545,7 @@
         "job_language_build",
         "job_library_reachability",
         "job_linked_binary_index",
+        "job_memory_introspection",
         "job_model_connectivity",
         "job_openvex_export",
         "job_owasp_control_assessment",

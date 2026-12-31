@@ -131,6 +131,7 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_cbmc_analysis",
     "job_esbmc_analysis",
     "job_cpg_analysis",
+    "job_memory_introspection",
     "job_svf_alias_analysis",
     "job_evidence_collection",
     "job_codeql_analysis",

@@ -85,10 +85,17 @@ class CapturedUnit:
 
 @dataclass
 class Capture:
+    """The compiled form of a build.
+
+    ``programs`` has, for each unit, the programs that its object file can be part of, and whether it
+    certainly is. A unit that is missing there can be part of any program.
+    """
+
     source_root: Path
     compilers: dict[str, str]
     units: dict[str, CapturedUnit] = field(default_factory=dict)
     mounts: dict[str, str] = field(default_factory=dict)
+    programs: Mapping[str, Mapping[str, bool]] = field(default_factory=dict)
 
 
 def read_compile_commands(path: Path, source_root: str | Path) -> list[CompileUnit]:

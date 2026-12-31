@@ -5,6 +5,9 @@ it in every report. It has the totals and, for each list, the most severe issues
 review's ``records.jsonl``, so the view stays small however many there are.
 
 A row has only what the tools and this program determined: no statement of a claim and no reason that a model gave.
+
+``findings`` has one row for each finding package, with its rating before vetting and the place of its issue. The
+reports use them for a finding that has no final rating or whose dossier names no place.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.issue_gate import FINDER
 from appsec_review.review.issue_stream import (
     GATE_NO_RECORD, GATE_NOT_IN_THIS_RUN, GATE_PASSED, GATE_SET_ASIDE, KEPT_FOR_TYPE, KEPT_WITHOUT_FACT, LABELS, LANES,
+    NOT_RATED,
     REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, RECORDS_FILE, SAST_LANES, SEVERITY_NOT_RATED, SUMMARY_FILE,
     FilteredIssue, IssueRecord, Outcome, Rating, artifact_files, read_records, vetted_issues,
 )
@@ -143,7 +147,8 @@ def review_scope(source: Any, *, with_places: bool = False) -> dict[str, Any]:
     """
     run_root = Path(source if isinstance(source, (str, Path)) else source.run_root)
     shown = shown_places(source) if with_places else PlacesByClaim()
-    view = {"schema": SCHEMA, "run_id": run_root.name, "issues": _issues(source, run_root, shown), "owasp": _owasp(source)}
+    view = {"schema": SCHEMA, "run_id": run_root.name, "issues": _issues(source, run_root, shown), "owasp": _owasp(source),
+            "findings": _findings(source)}
     if shown:
         view["places"] = [{"claim_id": claim_id, **shown[claim_id].view()} for claim_id in sorted(
             {issue.issue_id for issue in vetted_issues(source)} & shown.keys())]
@@ -157,6 +162,33 @@ def record_place_gaps(unit: UnitContext, gaps: Iterable[str]) -> None:
     for text in gaps:
         unit.job.record_gap(producer_gap(GapCode.PRODUCER_REPORTED_GAP, text, unit_id=unit.unit_id),
                             unit_id=unit.unit_id, code=GapCode.PRODUCER_REPORTED_GAP.value)
+
+
+def _findings(source: Any) -> list[dict[str, Any]]:
+    """Every finding package with the rating to show if it has no final one, and with the place of its issue."""
+    rows: dict[str, dict[str, Any]] = {}
+    for issue in vetted_issues(source):
+        if issue.finding is None or issue.finding.finding_package_id in rows:
+            continue
+        rating, basis = _rating_not_final(issue)
+        place = next((place for place in issue.record.locations if place.get("path")), None) if issue.record else None
+        rows[issue.finding.finding_package_id] = {
+            "finding_package_id": issue.finding.finding_package_id, "claim_id": issue.issue_id,
+            "severity": rating.upper, "range": rating.text if rating.rated else "", "basis": basis,
+            "place": {key: place.get(key) for key in ("path", "start_line", "end_line")} if place else None}
+    return [rows[finding_id] for finding_id in sorted(rows)]
+
+
+def _rating_not_final(issue: FilteredIssue) -> tuple[Rating, str]:
+    """The range after vetting, or else the rating before it. Not rated if vetting ended with one level.
+
+    A lower end alone is the default of a weakness type and no rating of the issue.
+    """
+    final = issue.final
+    if final and final.ceiling:
+        return (NOT_RATED, "") if final.floor == final.ceiling else (final, "review")
+    before = issue.record.rating if issue.record else NOT_RATED
+    return before, before.basis if before.rated else ""
 
 
 class _Excerpt:

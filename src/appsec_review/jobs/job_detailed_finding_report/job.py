@@ -93,7 +93,8 @@ from appsec_review.reporting.detailed_finding_report import (
 )
 from appsec_review.reporting.dossier_render import TOOL_ID
 from appsec_review.reporting.executive_latex import template_identity
-from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERER, with_attached_records
+from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERER
+from appsec_review.reporting.review_scope import with_review_scope
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.risk_exceptions import ExceptionView, pruned, shown_gate
 from appsec_review.review.secret_redaction import redact_message_for_people
@@ -198,8 +199,8 @@ def _shown(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any], e
            assembled: Mapping[str, Any]) -> Mapping[str, Any]:
     """The report as Markdown, HTML and PDF show it: with the certified list of what was not examined further and
     the Lean decisions of the run, if it has any."""
-    scoped = with_attached_records(report, review_scope=pruned(exceptions, certified_scope(run_root, gate)))
-    return with_decisions(scoped, assembled, "finding_id", "disposition", ("defects", "backlog_defects"))
+    shown = with_decisions(report, assembled, "finding_id", "disposition", ("defects", "backlog_defects"))
+    return with_review_scope(shown, pruned(exceptions, certified_scope(run_root, gate)))
 
 
 def _validate(context: Any, _result: Any) -> None:

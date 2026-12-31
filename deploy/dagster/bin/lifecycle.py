@@ -280,6 +280,8 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
         compose += ["-f", str(deployment / "compose.msvc.yaml")]
     if environment.get("APPSEC_REVIEW_LEAN_FLEET", recorded.get("APPSEC_REVIEW_LEAN_FLEET")):
         compose += ["-f", str(deployment / "compose.lean-fleet.yaml")]
+    if environment.get("APPSEC_REVIEW_HOST_DISK", recorded.get("APPSEC_REVIEW_HOST_DISK")):
+        compose += ["-f", str(deployment / "compose.host-disk.yaml")]
     result = runner(compose + commands[action], cwd=repository, env=environment,
                     check=False).returncode
     if action == "status":

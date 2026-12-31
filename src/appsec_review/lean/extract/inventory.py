@@ -154,7 +154,7 @@ class UnitDigests:
             if text[0] == "@":
                 other = unquote(text)
                 if other not in self.m.globals_text:
-                    functions.add(self.m.resolve(other))
+                    functions.add(other if self.m.replaceable(other) else self.m.resolve(other))
                     return text
                 shown = "" if self._private(other) else other
                 return f"@{order(other)}:{shown}"
@@ -232,7 +232,7 @@ class UnitDigests:
                 own_state |= own
                 return f"@{'' if self._private(other) else other}<{content}>"
             if not other.startswith("llvm."):
-                (calls if called else addresses).add(m.resolve(other))
+                (calls if called else addresses).add(other if m.replaceable(other) else m.resolve(other))
             return text
 
         def token(t: re.Match[str]) -> str:
@@ -488,14 +488,14 @@ class Program:
                 self.incomplete[path] = f"the compiled form could not be read: {e}"
         self._constants: dict[str, str | None] = {}
         self._given: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
-        self._where: dict[str, list[Key]] = {}
         self.bodies: dict[Key, _Body] = {}
         self._read()
-        self._link()
-        self._merge()
+        programs = getattr(capture, "programs", {})
+        self.project.know(self.is_ambiguous, {}, {}, programs)
+        self._merge(self._link())
         self.project.know(self.is_ambiguous, {
             key: name for key, name in self.keys.items() if self.bodies[key].internal and NAMEABLE.fullmatch(name)
-        }, self.written_in)
+        }, self.written_in, programs)
 
     def _constant_elsewhere(self, name: str) -> str | None:
         if name not in self._constants:
@@ -520,32 +520,35 @@ class Program:
                 internal = re.match(r"define (?:dso_local )?(?:internal|private) ", lines[0]) is not None
                 start = self.places[path].start(name, internal)
                 self.bodies[(path, name)] = _Body((path, name), name, internal, unit.function(name), build, start)
-                if not internal:
-                    self._where.setdefault(name, []).append((path, name))
-            for alias in m.aliases:
-                target = m.resolve(alias)
-                if target in m.defines and alias not in m.internal_aliases:
-                    self._where.setdefault(alias, []).append((path, target))
 
     def resolve(self, unit: str, symbol: str) -> list[Key]:
-        """The bodies ``symbol`` can refer to in ``unit``: its own, else every other unit's."""
-        m = self.digests[unit].m
-        name = m.resolve(symbol)
-        return [(unit, name)] if name in m.defines else self._where.get(symbol, [])
+        """The bodies ``symbol`` can refer to in ``unit``, with one for all copies that are the same.
 
-    def _link(self) -> None:
+        That is the unit's own copy if it has one.
+        """
+        found = self.project.linking.definitions(unit, symbol)
+        own = [body for body in found if body[0] == unit]
+        same = {self.stands_for[body] for body in own}
+        return own + [body for body in self._apart(found) if body not in same]
+
+    def _apart(self, found: tuple[Key, ...]) -> tuple[Key, ...]:
+        """What stands for each group of copies in ``found``."""
+        if found not in self._groups:
+            self._groups[found] = tuple(sorted({self.stands_for[body] for body in found}))
+        return self._groups[found]
+
+    def _link(self) -> dict[Key, list[tuple[Key, ...]]]:
+        """For each body, the bodies that each name in it can mean."""
+        same: dict[tuple[Key, ...], tuple[Key, ...]] = {}
+        named: dict[Key, list[tuple[Key, ...]]] = {}
         for body in self.bodies.values():
             unit, d = body.key[0], body.definition
-            targets: set[Key] = set()
-            external = set()
-            for symbol in d.calls | d.addresses:
-                found = self.resolve(unit, symbol)
-                targets.update(found)
-                if not found and symbol in d.calls:
-                    external.add(symbol)
-            body.targets, body.external = sorted(targets), tuple(sorted(external))
+            found = {symbol: self.project.linking.definitions(unit, symbol) for symbol in d.calls | d.addresses}
+            body.external = tuple(sorted(symbol for symbol in d.calls if not found[symbol]))
+            named[body.key] = [same.setdefault(rows, rows) for rows in {*found.values()} if rows]
+        return named
 
-    def _merge(self) -> None:
+    def _merge(self, named: Mapping[Key, list[tuple[Key, ...]]]) -> None:
         """Split same-named bodies until all copies in a group call the same groups.
 
         A ``main`` has no copies: each starts a program of its own. Its key names its unit if its text is in a header.
@@ -558,10 +561,13 @@ class Program:
             own = (b.symbol, d.representation, d.types, b.build, b.external, d.indirect, b.internal, b.start, unit)
             b.own = group[key] = numbers.setdefault(own, len(numbers))
         count = len(set(group.values()))
+        lists = {id(rows): rows for found in named.values() for rows in found}
         while True:
             numbers = {}
+            groups = {number: {group[t] for t in rows} for number, rows in lists.items()}
             group = {
-                key: numbers.setdefault((b.own, tuple(sorted({group[t] for t in b.targets}))), len(numbers))
+                key: numbers.setdefault((b.own, tuple(sorted({n for rows in named[key] for n in groups[id(rows)]}))),
+                                        len(numbers))
                 for key, b in self.bodies.items()
             }
             if len(numbers) == count:
@@ -573,6 +579,7 @@ class Program:
         variants = Counter(rows[0][1] for rows in members.values())
         written = Counter((rows[0][1], self._written(rows[0])) for rows in members.values())
         self.stands_for: dict[Key, Key] = {}
+        self._groups: dict[tuple[Key, ...], tuple[Key, ...]] = {}
         self.keys: dict[Key, str] = {}
         self.written_in: dict[Key, str] = {}
         for rows in members.values():
@@ -590,6 +597,9 @@ class Program:
             for key in rows:
                 self.stands_for[key], self.keys[key] = first, name
         self.by_key: dict[str, Key] = {self.keys[k]: k for k in self.bodies if self.stands_for[k] == k}
+        for b in self.bodies.values():
+            b.targets = sorted({t for symbol in b.definition.calls | b.definition.addresses
+                                for t in self.resolve(b.key[0], symbol)})
         self.address_taken = {
             self.keys[t]
             for unit, u in self.digests.items()
@@ -660,8 +670,9 @@ class Program:
         return tuple(dict.fromkeys(key for _, key in sorted(rows, key=lambda row: row[0])))
 
     def is_ambiguous(self, unit: str, symbol: str) -> bool:
-        """Whether a call could reach bodies that are not copies of each other."""
-        return len({self.keys[k] for k in self.resolve(unit, symbol)}) > 1
+        """Whether a call could reach bodies that are not copies of each other, or one that is not known."""
+        found = self.resolve(unit, symbol)
+        return len({self.keys[k] for k in found}) > 1 or bool(found) and self.project.linking.missing(unit, symbol)
 
 
 @dataclass(frozen=True)
@@ -694,8 +705,8 @@ def tool(name: str, version: str, files: Iterable[Path]) -> Tool:
 
 def extractor_tool() -> Tool:
     here = Path(__file__).resolve().parent
-    names = ("inventory.py", "interface.py", "llir.py", "capture.py", "versions.py")
-    return tool("lean-extract-inventory", "2", [here / name for name in names])
+    names = ("inventory.py", "interface.py", "linking.py", "llir.py", "capture.py", "versions.py")
+    return tool("lean-extract-inventory", "3", [here / name for name in names])
 
 
 def target_lines(rows: Iterable[tuple[str, int]], origins: Origins) -> Iterator[CodeLines]:

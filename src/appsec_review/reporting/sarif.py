@@ -475,13 +475,26 @@ def _related_location(number: int, place: Mapping[str, Any]) -> dict[str, Any]:
             "physicalLocation": {"artifactLocation": {"uri": _normalize_uri(place["path"])}, "region": region}}
 
 
+def has_location(finding: Mapping[str, Any]) -> bool:
+    """Whether a result can be written for the place that this finding names."""
+    try:
+        _primary_location(finding)
+    except ValueError:
+        return False
+    return True
+
+
 def build_sarif_log(
     findings: Sequence[Mapping[str, Any]],
     *,
     exporter_release: str = "1",
     run_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build a deterministic OASIS SARIF 2.1.0 log and companion telemetry counters."""
+    """Build a deterministic OASIS SARIF 2.1.0 log and companion telemetry counters.
+
+    ``severity_note`` on a finding says that its severity is not a final rating, and where it is from. Such a finding
+    gets a rule of its own, because a rule tells its severity too.
+    """
     all_cwes: set[str] = set()
     all_owasp: set[str] = set()
     prepared: list[dict[str, Any]] = []
@@ -504,7 +517,8 @@ def build_sarif_log(
         # A rule has one severity and taxonomy: neither may depend on the first result's ID.
         classification = "/".join((domain_id, "+".join(cwe.lower() for cwe in cwes) or "unmapped",
                                     "+".join(owasp_ids) or "unmapped"))
-        rule_id = f"{base_rule_id}/{classification}/{severity}"
+        note = _clean_str(finding.get("severity_note"))
+        rule_id = f"{base_rule_id}/{classification}/{severity}" + ("-not-final" if note else "")
         level = _SEVERITY_TO_LEVEL[severity]
         uri, start_line, end_line, symbol = _primary_location(finding)
         title = _clean_str(finding.get("title") or finding.get("summary")) or f"{domain.label} finding"
@@ -521,7 +535,8 @@ def build_sarif_log(
             "end_line": end_line,
             "symbol": symbol,
             "title": title,
-            "detail": detail,
+            "detail": f"{detail}\n\n{note}" if note else detail,
+            "final": not note,
             "cwes": cwes,
             "owasp_ids": owasp_ids,
             "domain": domain,
@@ -589,8 +604,11 @@ def build_sarif_log(
         rule_obj: dict[str, Any] = {
             "id": rid,
             "name": domain.domain_id,
-            "shortDescription": {"text": str(domain.label)},
-            "fullDescription": {"text": f"Verified security finding in radar domain {domain.label}."},
+            "shortDescription": {"text": str(domain.label) if item["final"]
+                                 else f"{domain.label} (severity is not a final rating)"},
+            "fullDescription": {"text": f"Verified security finding in radar domain {domain.label}." if item["final"]
+                                else f"Security finding in radar domain {domain.label}. Its severity is not a final "
+                                     "rating."},
             "defaultConfiguration": {"level": item["level"]},
             "properties": {
                 "tags": tags,
@@ -676,6 +694,7 @@ def build_sarif_log(
             "owasp_2025": item["owasp_ids"],
             "tags": tags,
             "poc_execution_policy": "not_performed_by_policy",
+            **{name: finding[name] for name in ("severity_basis", "location_basis") if finding.get(name)},
         }
 
         result_obj: dict[str, Any] = {

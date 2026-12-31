@@ -534,7 +534,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
-| T-5299 | [Let workspace copies wait for the host disk below WSL](#t-5299-let-workspace-copies-wait-for-the-host-disk-below-wsl) | pipeline | open |
+| T-5299 | [Let workspace copies wait for the host disk below WSL](#t-5299-let-workspace-copies-wait-for-the-host-disk-below-wsl) | pipeline | done (2026-12-29, docs/operations/poc-generation.md) |
 | T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | done (2026-12-26, fix/cpg-lookup-index) |
 | T-5301 | [Free the leases of a killed step process or stack](#t-5301-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
 | T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
@@ -562,6 +562,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 | T-5325 | [Close the open points of the OWASP rule for passes that rest on callers](#t-5325-close-the-open-points-of-the-owasp-rule-for-passes-that-rest-on-callers) | review | open |
 | T-5326 | [Refute findings about code that no input can reach](#t-5326-refute-findings-about-code-that-no-input-can-reach) | native | open |
+| T-5327 | [Complete memory introspection after its first runs](#t-5327-complete-memory-introspection-after-its-first-runs) | scanners | open |
+| T-5328 | [Close the open points of the search for checks far from the claimed code](#t-5328-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
 
 ## Active entries
 
@@ -7099,12 +7101,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5299 — Let workspace copies wait for the host disk below WSL
 
-- **State:** open
+- **State:** done (2026-12-29, docs/operations/poc-generation.md)
 - **Area:** pipeline
-- **Why:** a workspace copy checks the free space of the file system that holds `runs/`. Under WSL that file system lives in a disk image on a Windows drive, and the drive can fill up first. The job container cannot see the drive. A finding of a large target holds two to four copies, for example 2 to 4 GiB.
-- **Scope:** Mount a folder of the drive read-only into the job container and add a value for the space to keep free there. When less would remain, a copy waits for other copies to be removed. It must never drop or fail a finding, and one finding may always go on. Space that the image already takes on the drive is reused, but how much of it a copy will reuse is not known in advance.
-- **Done when:** a unit test shows that copies wait while the drive is below the value, go on afterwards, and lose no finding. Without the mount nothing changes.
-- **Refs:** `src/appsec_review/jobs/job_poc_generation/buildctx.py`, `src/appsec_review/storage/disk_room.py`, `docs/operations/poc-generation.md`
+- **Why:** a workspace copy checks the free space of the file system that holds `runs/`. Under WSL that file system lives in a disk image on a Windows drive, and the drive can fill up first. The job container cannot see the drive. A finding of a large target holds two to four copies, for example 2 to 4 GiB. The image also grows while it has unused space inside, so waiting alone does not stop it: 1,000 findings of such a target would write about 2 TB.
+- **Scope:** Mount a folder of the drive read-only into the job container and add a value for the space to keep free there. When less would remain, a copy waits for other copies to be removed. It must never drop or fail a finding, and one finding may always go on. Space that the image already takes on the drive is reused, but how much of it a copy will reuse is not known in advance. Use a proven copy again for the next finding of the same build instead of writing a new one.
+- **Done when:** a unit test shows that copies wait while the drive is below the value, go on afterwards, and lose no finding. A second shows that ten findings with one worker write one set of copies. Without the mount nothing changes.
+- **Refs:** `src/appsec_review/jobs/job_poc_generation/copies.py`, `src/appsec_review/storage/disk_room.py`, `src/appsec_review/storage/host_disk.py`, `deploy/dagster/compose.host-disk.yaml`, `docs/operations/poc-generation.md`
 
 ### T-5300 — Answer CPG slice and call-path queries from the shard instead of memory
 
@@ -7358,6 +7360,29 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Prove that the place is never reached, on a model in which every compiled definition of the place ends with an error instead. A definition where that changes nothing leaves the finding undecided. The error must be one that the frozen statement forbids, not one it excuses. Every path to the place needs a branch that an agreed input ran and left the other way, because otherwise the model of the branch itself is untested. Any run of the compiled program that reaches the place contradicts the proof, also one of the input search and one that proves nothing else. Give such a refutation its own mark in the result.
 - **Done when:** unit tests show a refutation for an unreachable place, and that a wrong model of the branch before it, an excused error, a definition without the place and a native run that reaches it each prevent one.
 - **Refs:** `src/appsec_review/lean/determination/reached.py`, `src/appsec_review/lean/determination/acceptance.py`, `docs/operations/job_lean_determination.md`
+
+### T-5327 — Complete memory introspection after its first runs
+
+- **State:** open
+- **Area:** scanners
+- **Why:** `job_memory_introspection` ran on Smoke C++ and DDNet 20.2.1. Allocators that hand out a slot number are found, but the calls that take and return their slots aren't recorded as operations; the gap `memory_slot_number_uses_not_followed` names them. An allocator that returns its memory through an argument, such as `SMemoryHeap::Allocate` in DDNet's Vulkan code, is found only in part. No job reads the records yet. Fills and comparisons have no tag in `owasp_workbench/c_subjects.py`, so tagging doesn't see them. Only Clang evidence has a reader. The job has no visual dossier, because the generator needs a browser for the PDF.
+- **Scope:** Follow slot numbers from the allocator to their uses and their release; recognise allocators that return through an argument; let `job_lean_finding_verification` look up the operation, its roles and the allocator of a memory finding through `memory_introspection/lookup.py`; ask the user whether fills and comparisons get a tag; add a reader for MSVC evidence that fills the same records once T-041 to T-043 have delivered the build capture; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`.
+- **Done when:** A test program shows allocation and release of a slot number and of an allocator with an out parameter as operations, a Lean finding check uses the lookup, the user has decided on the tag, MSVC evidence gives the same records for the same code, and the job has its dossier.
+- **Refs:** `docs/operations/job_memory_introspection.md`, `src/appsec_review/memory_introspection/allocators.py`, `src/appsec_review/memory_introspection/records.py`, `src/appsec_review/memory_introspection/lookup.py`, `scripts/generate-job-dossiers.py`, T-041, T-042, T-043.
+
+### T-5328 — Close the open points of the search for checks far from the claimed code
+
+- **State:** open
+- **Area:** review
+- **Why:** The search for the checks of a claim's values covers only C and C++; for other languages the section only says that. A member that no code sets, or
+  that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
+  construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
+  A claim whose hand-over round for left-out checks fails or never runs stays open, also after a restart.
+- **Scope:** Give the search the other languages that the syntax index has. Decide whether a single verifier may refute a claim with lines that need reading.
+  Decide whether a restart repeats a hand-over round that could not run.
+- **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.
+- **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
+  `review/value_checks.py`, `review/verifier_facts.py`
 
 ## Legacy backlog
 

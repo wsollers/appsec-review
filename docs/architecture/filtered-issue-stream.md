@@ -493,7 +493,9 @@ The view has:
   the club;
 - how many attack chains the review made. They combine issues that were already vetted, so they have no record of the
   filter and aren't in the totals;
-- how many OWASP controls have a result. If there is none, the report says that no control was assessed.
+- how many OWASP controls have a result. If there is none, the report says that no control was assessed;
+- `findings`: for each finding the place of its issue and, if it has no final rating, the rating it has instead: the
+  range after vetting or else the rating of this filter, with its basis.
 
 A list shows the 10 most severe issues of each lane and says how many more are in `records.jsonl`. Each entry has
 its id, its score with basis and cited lines, its place, its tools, its weakness type and the reason it is listed. The
@@ -503,8 +505,13 @@ The view and the reports contain no text that an analyst or a model wrote about 
 model's reason for its rating. Both are only in `records.jsonl`, and the reports say so. A view from before this rule
 still has them, and the reports leave them out.
 
-`final-report.json`, `detailed-finding-report.json` and `findings.sarif` don't contain the view. Their formats
-are fixed, and they hold only the findings that the gate certified.
+The reports show a rating from `findings` next to the finding, with its origin and marked "not final".
+`findings.sarif` uses the same rating and, if the finding cites no source lines, the place
+([details](../operations/final-report.md#final-report-export-integrity)). A view from before this list doesn't have
+it. Those findings then stay without a rating, and the SARIF accounting counts the ones that are left out.
+
+`final-report.json` and `detailed-finding-report.json` don't contain anything from the view. Their formats are fixed,
+and they hold only the findings that the gate certified. `findings.sarif` doesn't have the lists either.
 
 ## Runs without the filter
 

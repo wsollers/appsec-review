@@ -24,6 +24,7 @@ from appsec_review.jobs.job_final_publication_gate.attachments import _dossiers,
 from appsec_review.jobs.job_final_publication_gate import verify as gate_verify
 from appsec_review.jobs.job_final_report_publication import JOB_ID, build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
+from appsec_review.jobs.job_final_report_publication import sarif as report_sarif
 from appsec_review.jobs.job_final_report_publication.pdf import RECEIPT_SCHEMA, bind_dossiers
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossiers import build_dossier
@@ -262,15 +263,41 @@ def test_publication_counts_gate_gaps_once_and_preserves_scoped_ledger_gaps(
         "review_degraded": 1 + distinct_scope, "gaps_recorded": 1 + distinct_scope}
     assert report["limitations"] == fx.gate["limitations"]
     # Two different summary scopes are not two copies of each ledger gap. Neither counter is summed.
-    assert len(published["gaps"]) == 4  # two gate scopes, one PDF gap, one omitted SARIF record
+    # Two gate scopes, one PDF gap, one omitted SARIF record and the total of the omitted records.
+    assert len(published["gaps"]) == 5
     assert published["gaps"] == [*outputs["report.render_pdf"]["gaps"], *sarif_gaps]
     gate_gaps = [row for row in sarif_gaps if row["scope_id"] is not None]
     assert {row["scope_id"]: row["reason"] for row in gate_gaps} == {
         row["limitation_id"]: row["statement"] for row in limitations}
-    assert len({row["gap_id"] for row in sarif_gaps}) == len(sarif_gaps) == 3
+    assert len({row["gap_id"] for row in sarif_gaps}) == len(sarif_gaps) == 4
     assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert outcomes["coverage"]["gap_count"] == len(outcomes["gaps"]) == 4
+    assert outcomes["coverage"]["gap_count"] == len(outcomes["gaps"]) == 5
     assert {row["gap_id"] for row in outcomes["gaps"]} == {row["gap_id"] for row in published["gaps"]}
+
+
+def test_every_report_and_sarif_show_the_rating_before_vetting_and_that_it_is_not_final(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    verified = verified_document()
+    finding = verified["packages"][0]
+    finding["ship_block"] = {**finding["ship_block"], "technical_severity": None}
+    scope = {"findings": [{**{key: finding[key] for key in ("finding_package_id", "claim_id")}, "severity": "high",
+                           "range": "high", "basis": "model", "place": None}]}
+    for module in (report_job, report_sarif):
+        monkeypatch.setattr(module, "certified_scope", lambda *_: scope)
+    fx = _setup_run(tmp_path, monkeypatch, dossier=True, verified=verified)
+    outputs = run_units(fx, build_job(executor_factory=fake_executor([])))
+    texts = {path.name: path.read_text(encoding="utf-8").replace(r"\allowbreak{}", "")
+             for path in (fx.root / ATTEMPT / "out").rglob("*") if path.suffix in {".md", ".html", ".tex"}}
+    assert {"final-report.md", "final-report.html", "final-report.tex"} < set(texts)
+    assert [name for name, text in texts.items() if "high (before vetting, not final)" not in text] == []
+    for name in ("final-report.md", "final-report.html", "final-report.tex"):
+        assert "high, rated by a model; not a final rating" in texts[name]
+    published = outputs["acceptance.publish_handoff"]
+    result, = read_bound_json(fx.root, published["sarif"])["runs"][0]["results"]
+    assert (result["level"], result["properties"]["severity_basis"]) == ("error", "rating_before_vetting")
+    # The published record keeps what the review decided.
+    report = read_bound_json(fx.root, published["artifact"])
+    assert report["findings"][0]["ship_block"]["technical_severity"] is None
 
 
 @pytest.mark.parametrize("case", ["complete", "gate-gap", "missing-record"])
@@ -285,11 +312,13 @@ def test_optional_sarif_enrichment_is_not_a_completion_gap(tmp_path, monkeypatch
     expected = "SUCCEEDED" if case == "complete" else "COMPLETED_WITH_GAPS"
     assert assembled["terminal_status"] == published["terminal_status"] == accounting["terminal_status"] == expected
     assert accounting["gaps"] == assembled["gaps"] == published["gaps"]
-    assert outcomes["coverage"]["gap_count"] == len(accounting["gaps"]) == (case != "complete")
+    assert outcomes["coverage"]["gap_count"] == len(accounting["gaps"]) == {
+        "complete": 0, "gate-gap": 1, "missing-record": 2}[case]
     assert outcomes["coverage"]["disposition"] == ("complete" if case == "complete" else "partial")
     if case == "missing-record":
         assert run["results"] == []
-        assert accounting["gaps"][0]["reason"].startswith("sarif_record_omitted:")
+        assert [row["reason"].split(":")[0] for row in accounting["gaps"]] == [
+            "SARIF leaves out 1 finding because 1 has no source path", "sarif_record_omitted"]
         assert "optional_capability_limitations" not in run["properties"]
     else:
         identity = fx.dossier["finding"]["finding_package_id"]
@@ -335,8 +364,8 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     assert published["report_schema"] == FINAL_REPORT_SCHEMA
     assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert published["gaps"] == assembled["gaps"]
-    assert len(assembled["gaps"]) == 1
-    assert "sarif_record_omitted:" in assembled["gaps"][0]["reason"]
+    assert [row["reason"].split(":")[0] for row in assembled["gaps"]] == [
+        "SARIF leaves out 1 finding because 1 has no source path", "sarif_record_omitted"]
     assert published["item_count"] == 2
     assert published["poc_handoff"] is None
 

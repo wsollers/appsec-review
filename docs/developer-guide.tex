@@ -231,7 +231,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{68}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
+\statcard{69}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
 \statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 bases, 11 build, 36 tools)}{response-accent}\hfill
 \statcard{17}{Runtime worker skills\\(43 registered roles)}{feedback-accent}
@@ -332,10 +332,10 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
 
 \subsection{Registered Jobs and Pipeline Stages}
 
-The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{68 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
+The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{69 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
 
 \begin{itemize}
-  \item \textbf{66 \code{review\_graph} jobs:} 50 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 16 that are off by default: the C/C++ graph analyzers \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} and \code{job\_esbmc\_analysis} (opt in via \code{--cbmc} and \code{--esbmc}), \code{job\_library\_reachability}, \code{job\_results\_repository\_push} (pushes the finished reports to a configured repository), and the ten jobs that model the target's code in Lean and decide findings with it, which need the Lean fleet.
+  \item \textbf{67 \code{review\_graph} jobs:} 50 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 17 that are off by default: the C/C++ graph analyzers \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} and \code{job\_esbmc\_analysis} (opt in via \code{--cbmc} and \code{--esbmc}), \code{job\_library\_reachability}, \code{job\_results\_repository\_push} (pushes the finished reports to a configured repository), \code{job\_memory\_introspection} (maps the memory operations and allocators of C and C++ code), and the ten jobs that model the target's code in Lean and decide findings with it, which need the Lean fleet.
   \item \textbf{1 \code{internal\_transaction} job:} \code{job\_build\_iteration}, invoked as a bounded transaction inside \code{job\_project\_build} to execute iterative compile-fix attempts inside a selected build environment container.
   \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
 \end{itemize}
@@ -357,7 +357,7 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation} $\parallel$ \code{job\_source\_only\_judgment} (one blind verdict per finding from its text and the source alone; recorded only), then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication} (with \code{suite/truth\_audit.py} HTML parity gate), \code{job\_detailed\_finding\_report}, \code{job\_openvex\_export}, and opt-in \code{job\_results\_repository\_push}. \\
     \bottomrule
   \end{tabularx}
-  \caption{Six pipeline stages across the 66 \code{review\_graph} jobs.}
+  \caption{Six pipeline stages across the 67 \code{review\_graph} jobs.}
   \label{tab:pipeline-stages}
 \end{table}
 
@@ -636,7 +636,7 @@ Key top-level sections in \code{appsec-review.toml}:
   \item \code{[timeouts]} and \code{[capacity]}: Shared time limits for quick and detailed model calls, and the parallel work and memory a host allows. Host-local values go into \code{data/local-exclusions.toml}; \code{scripts/host-limits.sh} shows and changes them.
   \item \code{[risk\_exceptions]} (only in \code{data/local-exclusions.toml}): Rules and findings that the reports leave out because your team has accepted them (\code{docs/operations/risk-exceptions.md}).
   \item \code{[signing]}: Image launch enforcement (\code{image\_enforcement = "disabled"} by default, or \code{"required"}), trust anchor directories, and statement stores.
-  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 68 registered jobs (off by default: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_library\_reachability}, \code{job\_results\_repository\_push}, and the ten jobs that decide findings with Lean models (\code{job\_lean\_claim\_intake} to \code{job\_lean\_coverage\_indexing} and \code{job\_lean\_history}), which need the Lean fleet).
+  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 69 registered jobs (off by default: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_library\_reachability}, \code{job\_results\_repository\_push}, \code{job\_memory\_introspection}, and the ten jobs that decide findings with Lean models (\code{job\_lean\_claim\_intake} to \code{job\_lean\_coverage\_indexing} and \code{job\_lean\_history}), which need the Lean fleet).
 \end{itemize}
 
 \paragraph{Incremental Lean metadata.}

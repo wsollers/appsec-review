@@ -24,9 +24,39 @@ def test_invalid_records_are_explicit_gaps_without_erasing_valid_siblings(change
         build_sarif_log([invalid])
     bundle = export_sarif_bundle([invalid, _sample_findings()[0]])
     assert bundle.result["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert len(bundle.gaps) == 1
-    assert "sarif_record_omitted:F-HARD-002:" in bundle.gaps[0]["reason"]
+    total, gap = (row["reason"] for row in bundle.gaps)
+    assert total.startswith("SARIF leaves out 1 finding because 1 has ")
+    assert gap.startswith("sarif_record_omitted:F-HARD-002:")
     assert [row["properties"]["finding_id"] for row in bundle.sarif_log["runs"][0]["results"]] == ["F-SQLI-001"]
+
+
+def test_findings_that_sarif_leaves_out_are_counted_by_what_they_lack():
+    first, second = _sample_findings()[:2]
+    changes = ({"severity": None}, {"severity": "urgent"}, {"path": None}, {"line": 0}, {"end_line": 1})
+    broken = [{**second, "finding_id": f"F-{number}", **change} for number, change in enumerate(changes)]
+    reasons = [row["reason"] for row in export_sarif_bundle([first, *broken]).gaps]
+    assert reasons[0] == (
+        "SARIF leaves out 5 findings because 2 have no severity; 1 has another reason, which its own gap names; "
+        "1 has no line number; 1 has no source path")
+    assert sorted(reason.split(":")[1] for reason in reasons[1:]) == [f"F-{number}" for number in range(5)]
+
+
+def test_a_severity_that_is_not_final_says_so_in_the_result_and_in_a_rule_of_its_own():
+    final = _sample_findings()[1]
+    note = "Severity before vetting: high, rated by a model; not a final rating."
+    other = {**final, "finding_id": "F-NOT-FINAL", "severity_basis": "rating_before_vetting",
+             "location_basis": "cited_evidence", "severity_note": note}
+    run = export_sarif_bundle([final, other]).sarif_log["runs"][0]
+    plain, marked = run["results"]
+    rules = [run["tool"]["driver"]["rules"][row["ruleIndex"]] for row in (plain, marked)]
+    assert marked["level"] == plain["level"] and marked["ruleId"] == plain["ruleId"] + "-not-final"
+    assert marked["message"]["text"].endswith(note) and "not a final rating" not in plain["message"]["text"]
+    assert "not a final rating" in rules[1]["shortDescription"]["text"] and "not a final" not in str(rules[0])
+    assert (marked["properties"]["severity_basis"], marked["properties"]["location_basis"]) == (
+        "rating_before_vetting", "cited_evidence")
+    assert "severity_basis" not in plain["properties"]
+    alone = export_sarif_bundle([final]).sarif_log["runs"][0]
+    assert alone["results"][0]["message"] == plain["message"] and alone["tool"]["driver"]["rules"] == [rules[0]]
 
 
 def test_absent_reachability_and_bare_digits_do_not_become_security_claims():
@@ -59,14 +89,14 @@ def test_optional_capabilities_never_reclassify_required_export_gaps(tmp_path, c
                                  optional_capability_limitations=[*reversed(limitations), limitations[0]])
     assert first.sarif_bytes == second.sarif_bytes == (tmp_path / SARIF_DOCUMENT_NAME).read_bytes()
     assert first.sarif_log["runs"][0]["properties"]["optional_capability_limitations"] == limitations
-    expected_gaps = int(case != "optional")
+    expected_gaps = {"optional": 0, "declared-gap": 1}.get(case, 2)  # one for the record and one for the total
     assert len(first.gaps) == expected_gaps
     assert first.result["terminal_status"] == ("COMPLETED_WITH_GAPS" if expected_gaps else "SUCCEEDED")
     assert first.telemetry["reporting.sarif_results_total"] == int(case not in {"missing-record", "invalid-flow"})
     if upstream:
         assert first.gaps[0]["reason"] == upstream[0]
     elif expected_gaps:
-        assert first.gaps[0]["reason"].startswith("sarif_record_omitted:F-HARD-002:")
+        assert first.gaps[1]["reason"].startswith("sarif_record_omitted:F-HARD-002:")
 
 
 @pytest.mark.parametrize("change", [

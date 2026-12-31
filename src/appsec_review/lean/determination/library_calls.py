@@ -18,8 +18,8 @@ It is written like the description of any other function outside the model (``ou
                    objects it makes, alters or ends.
 
 Such a call changes the bytes of these objects and their private memory, and may allocate. It can also change ``errno``
-and variables, like every call (``frame.py``). Everything else stays as it was. ``changes P, N``, ``changes variables``
-and ``creates`` keep their meaning; ``releases`` cannot be combined with this.
+and variables, like every call (``frame.py``). Everything else stays as it was. ``changes P, N``, ``changes variables``,
+``keeps variables`` and ``creates`` keep their meaning; ``releases`` cannot be combined with this.
 
 These conditions are added to what the description requires, because no library promises anything without them:
 memory to build an object in, no object given twice, and no memory in common between what the call changes and what
@@ -70,13 +70,16 @@ from .expressions import (
     say,
     show,
     truth,
+    variables_of,
     writable,
 )
 from .frame import Code, Frame
 from .library_words import LibraryWords, Thing, number, renamed, under
 from .outside import (
     BROKEN,
+    EVERY_VARIABLE,
     EXT,
+    KEEPS_ALL,
     READS_SET,
     Outside,
     Signature,
@@ -154,17 +157,17 @@ class LibraryCall:
         parameters = (*signature.parameters, *((name, "Ptr") for name, _ in some))
         known = tuple(row.name for row in variables)
         before, after, failed = (words.scope(parameters, kind, known) for kind in (None, signature.result, "Unit"))
-        calls_back = "changes variables" in rows
+        calls_back, keeps_all = "changes variables" in rows, KEEPS_ALL in rows
         many: dict[str, list[str]] = {word: [] for word in _MANY}
         once: dict[str, str] = {}
         for row in rows:
-            if row == "changes variables":
+            if row in ("changes variables", KEEPS_ALL):
                 continue
             word, _, rest = row.partition(" ")
             if word == "releases":
                 raise ExpressionError("releases: a description with objects says which of them the call ends or alters")
             if word not in (*_MANY, *_ONCE) or bool(rest) == (word == "creates"):
-                raise ExpressionError(f"{row!r} is not a clause; the clauses are {', '.join((*_MANY, *_ONCE))}")
+                raise ExpressionError(f"{row!r} is not a clause; the clauses are {', '.join((*_MANY, *_ONCE))} and {KEEPS_ALL}")
             if word in once:
                 raise ExpressionError(f"{word} is given twice; join the conditions with ∧")
             if word in many:
@@ -179,6 +182,8 @@ class LibraryCall:
         if len({row.args[0] for row in (*made, *altered, *ended)}) < len((*made, *altered, *ended)):
             raise ExpressionError("the same object is in two of the clauses makes, alters and ends")
         changes = tuple(_change(rest, before, words) for rest in many["changes"])
+        if keeps_all and (calls_back or any(variables_of(start) for start, _, _ in changes)):
+            raise ExpressionError(EVERY_VARIABLE)
         asked = required(clause("requires", condition, once["requires"], before)) if "requires" in once else []
         owner = [Thing(kind, (Term("parameter", Sort.POINTER, name=name),)) for name, kind in some]
         needed = [*map(words.valid, (*owner, *altered, *ended)), *asked,
@@ -220,7 +225,7 @@ class LibraryCall:
             ensures = _joined(words, always, kept, () if ensures is None else tuple(_told(ensures)))
         return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
                    tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown,
-                   Frame.of(signature.parameters, variables, code, calls_back=calls_back,
+                   Frame.of(signature.parameters, variables, code, calls_back=calls_back, keeps_all=keeps_all,
                             data=only_data(signature, needed, words.is_object)), says)
 
     def with_errno(self) -> LibraryCall:

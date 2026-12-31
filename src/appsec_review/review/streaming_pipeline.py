@@ -42,7 +42,9 @@ from appsec_review.review.models import (
     Predicate,
     Role,
 )
+from appsec_review.review.verifier_facts import VerifierFacts
 from appsec_review.review.verifier_models import machine_check_missing
+from appsec_review.review.verifier_pair import PanelOutcome, VerifierResult
 from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -543,7 +545,7 @@ def evaluate_reanalysis_eligibility(
     # Another round of questions cannot supply a missing machine check of a point every verifier confirmed.
     open_points = [item for item in unresolved_required if item is not Predicate.MISSING_OR_INEFFECTIVE_GUARD
                    or not machine_check_missing(adjudication.verifier_panel)]
-    if adjudication.deciding_row is DecidingRow.SUPPORTED and open_points:
+    if (adjudication.deciding_row is DecidingRow.SUPPORTED or adjudication.supported_but_for_the_objection) and open_points:
         triggers.append(ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE)
     elif (
         adjudication.deciding_row is DecidingRow.INSUFFICIENT_EVIDENCE
@@ -556,6 +558,23 @@ def evaluate_reanalysis_eligibility(
 
     ordered_triggers = tuple(sorted(set(triggers), key=lambda item: item.value))
     return ReanalysisDecision(True, None, ordered_triggers, unresolved_required, digest)
+
+
+def checks_owed(adjudication: Adjudication, facts: VerifierFacts | None, *, handed: bool) -> bool:
+    """Whether the verifiers get one more look because a request had no room for a check that decides the claim.
+
+    No reanalysis setting limits this look, since a claim must not stay open only for our own want of room. A claim has it
+    once (``handed``). It is of no use when a verifier rejects the claim.
+    """
+    if handed or facts is None or not facts.unread:
+        return False
+    if adjudication.verifier_objection is not None or adjudication.deciding_row not in {
+            DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:
+        return False
+    panel = adjudication.verifier_panel
+    return panel is None or (
+        panel["outcome"] not in {PanelOutcome.DIFFERENT_FAULTS, PanelOutcome.ONLY_FINDERS}
+        and all(row["result"] in {VerifierResult.CONFIRM, VerifierResult.UNDECIDED} for row in panel["verifiers"]))
 
 
 # ------------------------------------------------------------------------------------------------

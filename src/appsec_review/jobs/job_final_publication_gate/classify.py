@@ -60,6 +60,7 @@ def reference_feed_gaps(gaps: Iterable[ProducerGap]) -> list[dict[str, str]]:
 ASKED_PACKAGES = {"job_inference_security_review": "inference review", "job_independent_review_club": "review club",
                   "job_owasp_control_assessment": "OWASP control assessment"}
 _MAX_NAMED = 20
+_MAX_STATEMENT = 2000  # what the schema allows; a longer statement fails the whole gate
 _UNANSWERED = re.compile(rf"(.+?: )?{re.escape(NO_ANSWER)} \((.+)\)", re.DOTALL)
 
 
@@ -161,7 +162,20 @@ def package_counts(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _limitation(identity: str, kind: str, statement: str, count: int = 0) -> dict[str, Any]:
-    return {"limitation_id": identity, "kind": kind, "statement": statement[:4000], "count": count}
+    return {"limitation_id": identity, "kind": kind, "statement": statement[:_MAX_STATEMENT], "count": count}
+
+
+def lost_jobs_statement(jobs: Sequence[str]) -> str:
+    """Name every lost job. If the reasons do not all fit, the names come first and the last reasons are left out."""
+    lead = f"{len(jobs)} optional job(s) failed twice and the review went on without their results: "
+    unknown = "What they would have found is unknown, not absent."
+    statement = lead + "; ".join(f"{NOT_CHECKED[job]} ({job})" for job in jobs) + f". {unknown}"
+    shown = len(jobs)
+    while len(statement) > _MAX_STATEMENT and shown:
+        shown -= 1
+        reasons = "; ".join([*(NOT_CHECKED[job] for job in jobs[:shown]), f"and {len(jobs) - shown} more"])
+        statement = f"{lead}{', '.join(jobs)}. {unknown} In the same order: {reasons}."
+    return statement
 
 
 def repeated_pattern_limitations(patterns: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -242,9 +256,7 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("lane_degraded", "gap", f"A review lane did not complete: {detail}.", sum(l["gapped_cells"] for l in degraded))
     lost = verified.get("jobs_lost", ())
     if lost:
-        detail = "; ".join(f"{NOT_CHECKED[row['job']]} ({row['job']})" for row in lost)
-        add("jobs_lost", "gap", f"{len(lost)} optional job(s) failed twice and the review went on without their results: "
-            f"{detail}. What they would have found is unknown, not absent.", len(lost))
+        add("jobs_lost", "gap", lost_jobs_statement([row["job"] for row in lost]), len(lost))
     if gaps:
         add("gaps_recorded", "gap", f"{gaps} gaps are recorded in the claim ledger ({classes}). Each is an unresolved "
             "limit of this review and not evidence that a target is clean.", gaps)

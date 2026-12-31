@@ -228,13 +228,15 @@ def test_lifecycle_supplies_github_token_only_when_creating_containers(tmp_path,
 
 
 @pytest.mark.parametrize("where", ["shell", "recorded", "nowhere"])
-def test_lean_fleet_client_is_mounted_only_when_configured(tmp_path, monkeypatch, where):
+@pytest.mark.parametrize(("variable", "overlay"), [("APPSEC_REVIEW_LEAN_FLEET", "lean-fleet"),
+                                                    ("APPSEC_REVIEW_HOST_DISK", "host-disk")])
+def test_an_optional_folder_is_mounted_only_when_configured(tmp_path, monkeypatch, where, variable, overlay):
     import lifecycle
 
     recorded, environ = tmp_path / ".env", {"PATH": "/usr/bin"}
-    recorded.write_text("APPSEC_REVIEW_LEAN_FLEET=/srv/fleet\n" if where == "recorded" else "", encoding="utf-8")
+    recorded.write_text(f"{variable}=/srv/folder\n" if where == "recorded" else "", encoding="utf-8")
     if where == "shell":
-        environ["APPSEC_REVIEW_LEAN_FLEET"] = "/srv/fleet"
+        environ[variable] = "/srv/folder"
     monkeypatch.setattr(lifecycle, "environment_file", recorded)
     seen = []
 
@@ -243,7 +245,7 @@ def test_lean_fleet_client_is_mounted_only_when_configured(tmp_path, monkeypatch
         return subprocess.CompletedProcess(argv, 0)
 
     assert lifecycle.run_action("stop", "wsl", "dev", environ, runner=runner) == lifecycle.OK
-    overlay = str(lifecycle.deployment / "compose.lean-fleet.yaml")
+    overlay = str(lifecycle.deployment / f"compose.{overlay}.yaml")
     assert (overlay in seen[0]) is (where != "nowhere")
     assert Path(overlay).is_file()
 

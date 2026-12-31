@@ -167,7 +167,8 @@ reconstruct mutable file paths or treat `build_checked` as `fixed` or `resolved`
 The jobs emit `REMEDIATION_PLANNING_INPUTS_VERIFIED`,
 `REMEDIATION_VALIDATION_INPUTS_VERIFIED`, `REMEDIATION_MODEL_COMPLETED`,
 `REMEDIATION_PLANNING_CANDIDATE_COMPLETED`, `REMEDIATION_VALIDATION_CANDIDATE_COMPLETED`,
-`REMEDIATION_VALIDATION_ADAPTER_COMPLETED`, `WORKSPACE_COPY_WAITS_FOR_DISK`, and the two corresponding
+`REMEDIATION_VALIDATION_ADAPTER_COMPLETED`, `WORKSPACE_COPY_WAITS_FOR_DISK`, `WORKSPACE_COPY_DISCARDED`,
+`WORKSPACE_COPIES_REMOVED`, `WORKSPACE_COPY_LEFTOVERS_REMOVED`, `HOST_DISK_ROOM_UNKNOWN`, and the two corresponding
 `*_PUBLISHED` events.
 Admission, omitted/confirmed candidates, finite outcomes, gaps, durations, adapter failures and
 timeouts, and output byte counts are bounded metadata. Claim/cell IDs are correlation fields,

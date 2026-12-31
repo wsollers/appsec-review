@@ -34,6 +34,7 @@ from appsec_review.jobs.artifacts import (
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
+from appsec_review.jobs.job_detailed_finding_report import job as detailed_job
 from appsec_review.jobs.job_final_publication_gate import classify as gate_classify
 from appsec_review.jobs.job_final_publication_gate.attachments import _dossiers, capability
 from appsec_review.reporting.detailed_finding_report import (
@@ -41,6 +42,9 @@ from appsec_review.reporting.detailed_finding_report import (
     build_detailed_finding_report,
     flow_diagram_from_exe_viewer_json,
     parse_exe_viewer_graph_batch,
+    render_detailed_html,
+    render_detailed_latex,
+    render_detailed_markdown,
 )
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossiers import build_dossier
@@ -1142,3 +1146,31 @@ def test_sanitize_handles_truncated_redacted_marker_and_caps_dense_cfg_edges() -
     capped = sanitize_flow_diagram(FlowDiagram(nodes=nodes, edges=edges))
     assert len(capped.edges) == 128
     assert sum(1 for e in capped.edges if e.style == "solid") == 19
+
+def test_every_form_of_the_report_shows_a_rating_before_vetting_and_that_it_is_not_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ref = {"path": "data/gate.json", "sha256": "b" * 64}
+    unrated, rated = "finding-" + "1" * 64, "finding-" + "2" * 64
+    gate = {"run_id": "run", "status": "PASS", "review": {"status": "PASS"}, "attachments": {}, "limitations": [],
+            "buckets": {"publishable": [unrated, rated], "verification_backlog": []},
+            "packages": [
+                {"finding_package_id": unrated, "claim_id": "claim-unrated", "state": "confirmed", "title": "Unrated"},
+                {"finding_package_id": rated, "claim_id": "claim-rated", "state": "confirmed", "title": "Rated",
+                 "ship_block": {"technical_severity": "low"}}]}
+    report, _diagrams = build_detailed_finding_report(
+        gate, {}, gate_handoff=ref, gate_document=ref, configuration_profile={"name": "dev", "sha256": None})
+    before = json.dumps(report, sort_keys=True)
+    scope = {"issues": None, "owasp": None, "findings": [
+        {"finding_package_id": key, "claim_id": claim, "severity": "high", "range": "high", "basis": "model",
+         "place": None} for key, claim in ((unrated, "claim-unrated"), (rated, "claim-rated"))]}
+    monkeypatch.setattr(detailed_job, "certified_scope", lambda _root, _gate: scope)
+
+    shown = detailed_job._shown(tmp_path, gate, report, None, {})
+
+    for text in (render_detailed_markdown(shown), render_detailed_html(shown),
+                 render_detailed_latex(shown).decode()):
+        assert "high (before vetting, not final)" in text
+        assert text.count("high, rated by a model; not a final rating") == 1, "A final rating stays the only one."
+        assert "LOW" in text
+    assert json.dumps(report, sort_keys=True) == before, "The published JSON keeps its pinned form."

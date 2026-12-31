@@ -20,7 +20,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages, verify_package_manifest
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.ship_block import CONFIRMED_WITHOUT_MACHINE_CHECK
-from appsec_review.review.verifier_models import ONE_VERIFIER
+from appsec_review.review.verifier_models import ONE_VERIFIER, VerifierSlot
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import atomic_json
 from tests.downstream_contract_fixture import LEGACY_REVIEW_OUTPUTS, fixture as review_fixture
@@ -230,6 +230,28 @@ def test_a_review_with_one_verifier_says_so_and_has_no_split_section(gate_case):
                                evidence_ids=8, gap_ids=8)
     assert f"verifiers: {ONE_VERIFIER}" in markdown
     assert verifier_results_view.TITLE not in markdown
+
+
+def test_the_report_names_the_claims_that_the_only_verifier_left_open(gate_case):
+    f = gate_case
+    gate = _publish(f)
+    published = f.outputs["acceptance.publish_handoff"]["artifact"]
+    rejected = {"claim_id": "claim-rejected", "verifier_objection": {
+        "provider": "p", "model": "model-one", "reason": "The loader rejects the size.",
+        "cited": [{"relation_id": "r", "predicate": "missing_or_ineffective_guard", "entity_id": "e",
+                   "locator": "src/load.c:10-12"}]}}
+    unread = {"claim_id": "claim-unread", "checks_elsewhere": {"unread": ["src/image.c:7 in open_image"]}}
+    results = verifier_results_view.build(
+        run_id=gate["run_id"], ledger_head_sha256="0" * 64, slots=[VerifierSlot("one", "p", "model-one")],
+        adjudications=[rejected, unread, {"claim_id": "claim-decided"}], titles={"claim-rejected": "Too many rows"})
+    report = with_attached_records(build_report(gate, gate_handoff=published, gate_document=published),
+                                   verifier_results=results)
+    for text in (render_markdown(report, evidence_ids=8, gap_ids=8), render_executive_html(report, ())):
+        assert verifier_results_view.TITLE_ONE in text and verifier_results_view.TITLE not in text
+        for words in ("not confirmed: the verifier disagrees", "The loader rejects the size.", "src/load.c:10-12",
+                      "Too many rows", "src/image.c:7"):
+            assert words in text, words
+        assert "claim-decided" not in text
 
 
 @pytest.mark.parametrize("mutation", ["changed", "missing"])

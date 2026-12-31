@@ -149,6 +149,8 @@ from appsec_review.review.streaming_pipeline import (
     CooperatingStagePipeline,
     PipelineHandle,
     ReanalysisTicket,
+    ReanalysisTriggerReason,
+    checks_owed,
     evaluate_reanalysis_eligibility,
 )
 from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, project_score, read_job_outputs
@@ -178,8 +180,10 @@ from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_r
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.source_reads import source_reads
+from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
+from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts, checks_row, sole_answer
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
@@ -1699,7 +1703,7 @@ def synthesize_promoted_club_finding(
     )
     f_data = isr_stages._enrich_factor_input_tags(f_data, claim, {}, evidence, source_paths_by_id)
 
-    eff_policy_sha = policy_sha256 or sha256_hex({"adjudication_policy": "r5", "cohort": COHORT_ID})
+    eff_policy_sha = policy_sha256 or sha256_hex({"adjudication_policy": "r5", "limits": list(LIMIT_RULE_VERSIONS), "cohort": COHORT_ID})
     claim_score_entries: list[dict[str, Any]] = []
     projected_scores: list[dict[str, Any]] = []
     score_refs_list: list[dict[str, str]] = []
@@ -2360,6 +2364,7 @@ class _VerifiedPropositionWork:
     v_provider_distinct: bool
     bounces_executed: int = 0
     verifiers: tuple[_VerifierCellRun, ...] = ()  # each verifier's own run, when a claim has several
+    rows: tuple[Mapping[str, Any], ...] = ()  # with one verifier: its row of every round (VerifierFacts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2375,7 +2380,7 @@ class _VerifierCellRun:
     request_check_ref: dict[str, str] | None
     independent: bool
     ind_gaps: tuple[Gap, ...]
-    row: Mapping[str, Any] | None = None          # its independence row, when a claim has several verifiers
+    row: Mapping[str, Any] | None = None          # its independence row; of one verifier only what limits the outcome
     verifiers: tuple[_VerifierCellRun, ...] = ()  # of a joined run
 
 
@@ -2406,6 +2411,8 @@ class _VerifierSliceState:
     verifier: str | None = None  # which of several verifiers this unit asks
     context: VerifierContext = VerifierContext()
     seen: tuple[Lines, ...] = ()  # the source that each verifier has been shown so far
+    rows: tuple[Mapping[str, Any], ...] = ()  # with one verifier: its rows of the rounds before
+    before: _VerifiedPropositionWork | None = None  # with one verifier: what stands when a look at handed checks fails
 
 
 @dataclass(frozen=True, slots=True)
@@ -2464,12 +2471,24 @@ def _receipt_ref(run_root: Path, outcome: CellOutcome) -> dict[str, Any] | None:
     )
 
 
-def _verifier_row(run_root: Path, verifier: str, run: _VerifierCellRun, finders: Sequence[ActorRecord],
-                  position: int) -> dict[str, Any]:
-    """What one of several verifiers did with a claim: the row the joint decision reads."""
+def _verifier_row(run_root: Path, verifier: str | None, run: _VerifierCellRun, finders: Sequence[ActorRecord],
+                  position: int, checks: ValueChecks) -> dict[str, Any]:
+    """What a verifier did with a claim: the row that the joint decision and ``VerifierFacts`` read.
+
+    ``verifier`` is its name when a claim has several; the row of the only one has just what can limit the outcome.
+    """
     record, answered = run.outcome.record, run.outcome.record.status is CellStatus.SUCCEEDED
     result = run.outcome.result if answered else None
     actor = run.verifier_actor
+    answer = cell_answer(
+        verifier or Role.INDEPENDENT_VERIFIER.value, record.cell_id, result=result, status=record.status.value,
+        gaps=run.outcome.gaps if result is None else run.ind_gaps,
+        provider=actor.provider, model=actor.model, position=position,
+        missing=texts_of(run.outcome) if result is not None else ())
+    limits = checks_row(checks, reads_of(run.outcome)) if result is not None else {}
+    if verifier is None:
+        return {"verifier_cell_id": record.cell_id, "verifier_status": record.status.value,
+                **(sole_answer(answer) if result is not None else {}), **limits}
     return {
         "verifier_cell_id": record.cell_id,
         "verifier_status": record.status.value,
@@ -2478,12 +2497,9 @@ def _verifier_row(run_root: Path, verifier: str, run: _VerifierCellRun, finders:
         "verifier_independent": run.independent,
         "provider_distinct": run.v_provider_distinct,
         "verifier_model_distinct": run.v_model_distinct,
-        "verifier": record_answer(cell_answer(
-            verifier, record.cell_id, result=result, status=record.status.value,
-            gaps=run.outcome.gaps if result is None else run.ind_gaps,
-            provider=actor.provider, model=actor.model, position=position,
-            missing=texts_of(run.outcome) if result is not None else ())),
+        "verifier": record_answer(answer),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in finders}),
+        **limits,
     }
 
 
@@ -2552,6 +2568,8 @@ def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) ->
         "v_provider_distinct": bool(work.v_provider_distinct),
         "bounces_executed": int(work.bounces_executed),
         **({"verifiers": [dict(run.row or {}) for run in work.verifiers]} if work.verifiers else {}),
+        **({"sole_verifier_rows": [dict(row) for row in work.rows]}
+           if VerifierFacts.from_rows((), work.rows) is not None else {}),
     }
 
 
@@ -2713,6 +2731,7 @@ def preverify_independent_club_propositions(
         unrated: str | None = None
         asked_again: dict[str, int] = {}
         reached: dict[int, Any] = {}
+        judged: dict[int, tuple[Mapping[str, Any], ...]] = {}
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
             ratings, others = ratings_to_keep(
@@ -2736,6 +2755,7 @@ def preverify_independent_club_propositions(
                     ((prop.area_id, record.rating) for prop, record in zip(propositions, records, strict=True)), settings)
             decided = list(zip(vetted, records, strict=True))
             reached = {idx: record.reachability for (idx, _prop), record in decided}
+            judged = {idx: record.places for (idx, _prop), record in decided}
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
             scoring = budget_end(SCORING_STAGE, {
@@ -2926,10 +2946,10 @@ def preverify_independent_club_propositions(
 
         def _all_verifiers(state: _VerifierSliceState, run: _VerifierCellRun) -> _VerifierCellRun | None:
             """The joined run once every verifier of this round is back; ``None`` while one is still at work."""
-            if state.verifier is None:
-                return run
             finders = _select_club_origin_red_actors(state.prop.origin_actor_records, blue_attempt_ids=blue_attempt_ids)
-            row = _verifier_row(run_root, state.verifier, run, finders, state.round_index)
+            row = _verifier_row(run_root, state.verifier, run, finders, state.round_index, state.context.checks)
+            if state.verifier is None:
+                return replace(run, row=row)
             with settled_lock:
                 runs = answered.setdefault((state.idx, state.round_index), {})
                 runs[state.verifier] = replace(run, row=row)
@@ -3100,6 +3120,7 @@ def preverify_independent_club_propositions(
                     known_callers=issue_gate.known_callers if issue_gate is not None else None,
                     known_callees=issue_gate.known_callees if issue_gate is not None else None,
                     reachability=reached.get(seed.idx),
+                    judged=judged.get(seed.idx, ()),
                     given=lines_shown((*ver_excerpts, *peer_excerpts)),
                     indexes=admitted_indexes,
                     room=source_room,
@@ -3156,12 +3177,13 @@ def preverify_independent_club_propositions(
                 reader,
                 [texts_of(run.outcome) for run in runs],
                 seen,
-                given=lines_shown((*state.ver_excerpts, *state.peer_excerpts, *state.context.claimed)),
+                given=lines_shown((*state.ver_excerpts, *state.peer_excerpts, *state.context.kept)),
                 read=seen,
                 near=tuple(sorted({str(row["location"]["path"]) for row in state.context.claimed}))
                 or state.area_paths,
                 indexes=admitted_indexes,
-                room=max(0, source_room - state.context.claimed_bytes),
+                room=max(0, source_room - state.context.kept_bytes),
+                due=state.context.checks.due(*seen),
             ), seen
 
         def _for_profile(spec: CellSpec, capability: CellCapability, profile: Any) -> tuple[CellSpec, CellCapability]:
@@ -3752,6 +3774,7 @@ def preverify_independent_club_propositions(
                 return
             cell_run = joined
             cid = cell_run.outcome.record.cell_id
+            rows = () if cell_run.verifiers else (*state.rows, cell_run.row or {})
 
             work = _VerifiedPropositionWork(
                 idx=state.idx,
@@ -3774,9 +3797,16 @@ def preverify_independent_club_propositions(
                 v_provider_distinct=cell_run.v_provider_distinct,
                 bounces_executed=state.round_index,
                 verifiers=cell_run.verifiers,
+                rows=rows,
             )
 
-            if max_bounces > 0 and cell_run.outcome.record.status is CellStatus.SUCCEEDED:
+            succeeded = cell_run.outcome.record.status is CellStatus.SUCCEEDED
+            if state.before is not None and not succeeded:
+                work = replace(state.before, rows=rows, bounces_executed=state.round_index,
+                               rel_gaps=(*state.before.rel_gaps, *cell_run.outcome.gaps))
+            facts = VerifierFacts.from_rows(slots, rows or [run.row or {} for run in cell_run.verifiers])
+            handed = state.context.checks.handed
+            if succeeded and (max_bounces > 0 or facts is not None and facts.unread and not handed):
                 provisional_adj = adjudicate(
                     claim,
                     cell_run.relations,
@@ -3788,6 +3818,7 @@ def preverify_independent_club_propositions(
                     warrants=list(cell_run.claim_warrants.values()) if warrants_enabled else None,
                     warrant_policy_enabled=warrants_enabled,
                     verifier_panel=VerifierPanel.from_rows(slots, [run.row or {} for run in cell_run.verifiers]),
+                    verifier_facts=facts,
                 )
                 if provisional_adj.deciding_row in {DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:
                     raw_requests = tuple(
@@ -3800,7 +3831,12 @@ def preverify_independent_club_propositions(
                         )
                         if isinstance(req, Mapping)
                     )
-                    source, seen = _source_for_next_round(state, cell_run) if state.round_index < max_bounces else (None, ())
+                    owed = checks_owed(provisional_adj, facts, handed=handed)
+                    source, seen = (_source_for_next_round(state, cell_run) if owed or state.round_index < max_bounces
+                                    else (None, ()))
+                    owed = owed and source is not None
+                    if owed:
+                        source = replace(source, new=True)
                     found = source is not None and source.new
                     decision = evaluate_reanalysis_eligibility(
                         claim,
@@ -3812,8 +3848,12 @@ def preverify_independent_club_propositions(
                         prior_digests=() if found else state.prior_digests,
                         open_requests=raw_requests or ([{"question": "source lines"}] if found else ()),
                     )
-                    if decision.eligible:
+                    if decision.eligible or owed:
                         next_bounce = state.round_index + 1
+                        if not decision.eligible:       # only the checks are handed over, no further evidence is looked for
+                            raw_requests = ()
+                            decision = replace(decision, missing_predicates=(),
+                                               trigger_reasons=(ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE,))
                         frontier_entities = tuple(dict.fromkeys(
                             eid
                             for eid in (
@@ -3838,6 +3878,8 @@ def preverify_independent_club_propositions(
                         next_base_state = replace(
                             state,
                             seen=seen,
+                            rows=rows,
+                            before=work if owed and not cell_run.verifiers else None,
                             prior_digests=(*state.prior_digests, decision.evidence_digest),
                             prior_verifier_actors=(
                                 *state.prior_verifier_actors,
@@ -4113,6 +4155,8 @@ def preverify_independent_club_propositions(
                 prior_verifier_actors=state.prior_verifier_actors,
                 context=state.context.with_source(env.source),
                 seen=state.seen,
+                rows=state.rows,
+                before=state.before,
             )
             handle.record_transition(
                 "reanalysis_scope_expanded",
@@ -4481,6 +4525,7 @@ def finalize_independent_club_verification(
     promoted_poc_entries: list[dict[str, Any]] = []
     state_counts: Counter[str] = Counter()
     verifier_decisions: Counter[str] = Counter()
+    objections = 0
     independent_count = 0
     disputed_verified_count = 0
 
@@ -4542,7 +4587,12 @@ def finalize_independent_club_verification(
               warrants=list(claim_warrants.values()) if warrants_enabled else None,
               warrant_policy_enabled=warrants_enabled,
               verifier_panel=VerifierPanel.from_rows(verifier_slots, verifier_rows),
+              verifier_facts=VerifierFacts.from_rows(
+                  verifier_slots, verifier_rows or raw_item.get("sole_verifier_rows", ())),
           )
+          limits = {name: dict(value) for name in ("verifier_objection", "checks_elsewhere")
+                    if (value := getattr(adj, name)) is not None}
+          objections += "verifier_objection" in limits
           if adj.verifier_panel is not None:
               v_model_distinct = bool(adj.verifier_panel["distinct_from_finders"])
               verifier_decisions[str(adj.verifier_panel["outcome"])] += 1
@@ -4702,6 +4752,7 @@ def finalize_independent_club_verification(
                   if adj.verifier_panel is not None
                   else {}
               ),
+              **limits,
           })
     finally:
         if club_score_core is not None:
@@ -4736,6 +4787,7 @@ def finalize_independent_club_verification(
         "promoted_findings": len(promoted_items),
         "promoted_poc_candidates": len(promoted_poc_entries),
         **({"verifier_decisions": dict(sorted(verifier_decisions.items()))} if verifier_slots else {}),
+        **({"verifier_objections": objections} if objections else {}),
         # The counts above are statements. Several can be about one place and weakness type.
         "places_total": _places([*proposition_records, *not_vetted_rows]),
         "places_evaluated": _places(proposition_records),

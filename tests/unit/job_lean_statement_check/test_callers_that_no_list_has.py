@@ -19,7 +19,7 @@ from tests.unit.job_lean_statement_check.test_direct_callers import (
 from tests.unit.lean_determination.examples import PATH, Target, function, sha
 
 DIRECT, EVERY, PROGRAM = DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS, DependencyKind.PROGRAM
-LONG = "    size += 1;\n" * 30_000
+LONG = "    size += 1;\n" * 6_000
 
 
 @dataclass(frozen=True)

@@ -95,6 +95,7 @@ PIPELINE_STAGES: list[tuple[str, str, list[str]]] = [
             "job_codeql_analysis",
             "job_code_graph_index",
             "job_cpg_analysis",
+            "job_memory_introspection",
             "job_svf_alias_analysis",
         ],
     ),

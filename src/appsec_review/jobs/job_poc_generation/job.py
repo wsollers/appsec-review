@@ -15,14 +15,12 @@ from __future__ import annotations
 
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
-from contextlib import contextmanager
 import hashlib
 import math
 import threading
 import time
 from pathlib import Path
-import shutil
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.config.limits import limit_count
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
@@ -72,10 +70,10 @@ from appsec_review.storage import atomic_json, canonical_json
 from . import buildcheck, inputs as review_inputs, sandbox
 from .brief import Brief, BriefTooLarge, build_brief, build_non_native_brief
 from .buildctx import (
-    AcceptedBuilds, AcceptedTree, BuildUnit, CopyDoesNotFit, Headers, MissingBuild, WorkspaceSourceFile, accepted_tree,
-    copy_room, declarations,
+    AcceptedBuilds, BuildUnit, CopyDoesNotFit, Headers, MissingBuild, WorkspaceSourceFile, accepted_tree, declarations,
 )
 from .candidates import PocCandidate, parse_candidates
+from .copies import WorkspaceCopies
 from .package import describe, source_file_name, write_candidate
 from .policy import check_ast
 from .settings import PocGenerationSettings
@@ -502,10 +500,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                                                      + str(write_entry["reason"])[:160])}
             candidate = parse_candidates([next(item["candidate"] for item in inputs_doc["planned"]
                                                if item["candidate"]["claim_id"] == claim)])[0]
-            return claim, _validate_candidate(unit, settings, services, builds, executors, candidate, plan_entry,
-                                              write_entry)
+            return claim, _validate_candidate(unit, settings, services, builds, executors, copies, candidate,
+                                              plan_entry, write_entry)
 
-        results = dict(_pool(settings, list(planned), one))
+        with WorkspaceCopies.of(unit) as copies:
+            results = dict(_pool(settings, list(planned), one))
         return {"artifact": _write_json(unit, "validate.json", {"schema": "appsec-review/poc-generation-validate/1",
                                                                 "entries": results}),
                 "gaps": [], "terminal_status": "SUCCEEDED"}
@@ -528,16 +527,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                     and entry.get("policy_verdict") == "passed"
                 ):
                     return claim, _compile_non_native_sandbox_candidate(
-                        unit, settings, services, builds, claim, planned[claim], entry
+                        unit, settings, services, builds, copies, claim, planned[claim], entry
                     )
                 return claim, {"terminal": entry["terminal"], "record": None, "sandbox": None}
             if not settings.build.compile_check and not settings.execute_in_sandbox:
                 # Validation without compilation (build.compile_check = false): the validated text is published as
                 # generated, with the reason recorded; nothing touches the build image here.
                 return claim, {"terminal": _terminal(ARTIFACT_GENERATED, COMPILE_CHECK_DISABLED), "record": None, "sandbox": None}
-            return claim, _compile_candidate(unit, settings, services, builds, executors, claim, planned[claim], entry)
+            return claim, _compile_candidate(unit, settings, services, builds, executors, copies, claim,
+                                             planned[claim], entry)
 
-        results = dict(_pool(settings, list(validated), one))
+        with WorkspaceCopies.of(unit) as copies:
+            results = dict(_pool(settings, list(validated), one))
         return {"artifact": _write_json(unit, "compile.json", {"schema": "appsec-review/poc-generation-compile/1",
                                                                "entries": results}),
                 "gaps": [], "terminal_status": "SUCCEEDED"}
@@ -758,8 +759,8 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
 
 
 def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, services: Services, builds: AcceptedBuilds,
-                        executors: dict[str, Any], candidate: PocCandidate, plan_entry: Mapping[str, Any],
-                        write_entry: Mapping[str, Any]) -> dict[str, Any]:
+                        executors: dict[str, Any], copies: WorkspaceCopies, candidate: PocCandidate,
+                        plan_entry: Mapping[str, Any], write_entry: Mapping[str, Any]) -> dict[str, Any]:
     answer = WriterAnswer.from_result(write_entry["result"])
     located = builds.locate(plan_entry["sink"]["path"])
     if located.unit is None:
@@ -826,13 +827,16 @@ def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, serv
         base["gaps"] = lost_context
     scratch_root = unit.unit_root / "scratch"
     try:
-        with _workspace_copy(unit, candidate.claim_id, builds.tree(build), scratch_root / candidate.claim_id) as copied:
+        target = scratch_root / candidate.claim_id
+        with copies.lease(candidate.claim_id, builds.tree(build), target, (target,), user=build.image_user) as lease:
             scratch = buildcheck.prepare(builds, build, scratch_root, name=candidate.claim_id, poc_text=text,
-                                         settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
-            copied()
+                                         settings=settings, synthesized_header=plan_entry.get("synthesized_header"),
+                                         copies=lease)
             executor = services.executor(unit, settings, build, executors)
             step = buildcheck.ast_step(executor, build, scratch, settings)
             reduced, why = buildcheck.reduced_ast(step)
+            if step.error is None and not step.timed_out:
+                lease.give_back(made=scratch.names.directory)
     except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
         if isinstance(exc, IntegrityError):
             raise
@@ -892,23 +896,12 @@ def _sandbox_unavailable(settings: PocGenerationSettings, claim: str, reason: st
     }
 
 
-@contextmanager
-def _workspace_copy(unit: UnitContext, claim: str, tree: AcceptedTree,
-                    scratch: Path) -> Iterator[Callable[[], None]]:
-    """Room on the disk for one copy of ``tree``; ``scratch`` is removed before the room is given back."""
-    with copy_room(unit.job.metadata_root, scratch, tree.total,
-                   waits=lambda waiting: unit.job.events.write("WORKSPACE_COPY_WAITS_FOR_DISK", claim_id=claim, **waiting)) as copied:
-        try:
-            yield copied
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-
-
 def _compile_non_native_sandbox_candidate(
     unit: UnitContext,
     settings: PocGenerationSettings,
     services: Services,
     builds: AcceptedBuilds,
+    copies: WorkspaceCopies,
     claim: str,
     plan_entry: Mapping[str, Any],
     validated: Mapping[str, Any],
@@ -963,7 +956,7 @@ def _compile_non_native_sandbox_candidate(
             # Measured for every finding: the sandbox reports a changed file as unavailable, but a file that is
             # missing or a link must fail the unit here.
             tree = accepted_tree(ws_file.workspace, ws_file.workspace_manifest)
-            with _workspace_copy(unit, claim, tree, scratch_parent / f"sandbox-{claim}"):
+            with copies.lease(claim, tree, scratch_parent / f"sandbox-{claim}", (), user="", extra=1):
                 sandbox_doc = sandbox.run_non_native_poc_sandbox(
                     sandbox_executor,
                     ws_file,
@@ -993,7 +986,7 @@ def _compile_non_native_sandbox_candidate(
 
 
 def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, services: Services,
-                       builds: AcceptedBuilds, executors: dict[str, Any], claim: str,
+                       builds: AcceptedBuilds, executors: dict[str, Any], copies: WorkspaceCopies, claim: str,
                        plan_entry: Mapping[str, Any], validated: Mapping[str, Any]) -> dict[str, Any]:
     run_root = unit.job.run_root
     located = builds.locate(plan_entry["sink"]["path"])
@@ -1003,12 +996,15 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
     source = read_bound_json(run_root, validated["source"])
     scratch_root = unit.unit_root / "scratch"
     try:
-        with _workspace_copy(unit, claim, builds.tree(build), scratch_root / claim) as copied:
+        target = scratch_root / claim
+        with copies.lease(claim, builds.tree(build), target, (target,), user=build.image_user) as lease:
             scratch = buildcheck.prepare(builds, build, scratch_root, name=claim, poc_text=source["text"],
-                                         settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
-            copied()
+                                         settings=settings, synthesized_header=plan_entry.get("synthesized_header"),
+                                         copies=lease)
             executor = services.executor(unit, settings, build, executors)
             outcome = buildcheck.check_build(executor, builds, build, scratch, settings, claim_id=claim)
+            if not outcome.interrupted:
+                lease.give_back(made=scratch.names.directory)
     except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
         if isinstance(exc, IntegrityError):
             raise
@@ -1025,13 +1021,8 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
     if settings.execute_in_sandbox and outcome.status == COMPILE_VERIFIED:
         sandbox_ws = unit.unit_root / "sandbox-scratch" / claim
         try:
-            with _workspace_copy(unit, claim, builds.tree(build), sandbox_ws) as copied:
-                builds.materialize(
-                    build,
-                    sandbox_ws,
-                    file_limit=settings.build.workspace_file_limit,
-                )
-                copied()
+            with copies.lease(claim, builds.tree(build), sandbox_ws, (sandbox_ws,), user=build.image_user) as lease:
+                lease.fill(lambda: builds.materialize(build, sandbox_ws, file_limit=settings.build.workspace_file_limit))
                 executor = services.executor(unit, settings, build, executors)
                 answer = WriterAnswer.from_result({**validated["answer"], "claim": claim})
                 sandbox_doc = sandbox.run_native_poc_sandbox(
@@ -1051,6 +1042,9 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
                     run_root=run_root,
                     execute_in_sandbox=settings.execute_in_sandbox,
                 )
+                parts = [sandbox_doc[name] for name in ("link_step", "trigger", "negative_control")]
+                if sandbox_doc["status"] != "unavailable" and not any(part and part["timed_out"] for part in parts):
+                    lease.give_back(made=settings.build.scratch_directory)
         except (CopyDoesNotFit, OSError) as exc:
             sandbox_doc = _sandbox_unavailable(settings, claim, f"the workspace copy was not possible: {exc}")
         sandbox_ref = _write_json(unit, f"sandbox/{claim}.json", sandbox_doc)

@@ -31,6 +31,7 @@ from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, sp
 from ..precompiled_headers import frontend_headers, split_forced_headers
 from .ast_reduce import SCHEMA as AST_SCHEMA
 from .buildctx import CONTAINER_ROOT, AcceptedBuilds, BuildUnit
+from .copies import Lease
 from .poc_execution_gate import guard_command_against_poc_execution
 from .settings import PocGenerationSettings
 from .statuses import ARTIFACT_GENERATED, COMPILE_FAILED, COMPILE_VERIFIED
@@ -293,12 +294,23 @@ class Scratch:
 
 
 def prepare(builds: AcceptedBuilds, unit: BuildUnit, parent: Path, *, name: str, poc_text: str,
-            settings: PocGenerationSettings, synthesized_header: str | None = None) -> Scratch:
-    """Copy the verified accepted workspace into ``parent/<name>`` and put the PoC file beside the reducer."""
+            settings: PocGenerationSettings, synthesized_header: str | None = None,
+            copies: Lease | None = None) -> Scratch:
+    """Put the verified accepted workspace into ``parent/<name>`` and the PoC file beside the reducer.
+
+    ``copies`` is the caller's lease of that folder; it may hold a proven copy that need not be written again.
+    """
     root = Path(parent) / name
     if root.exists():
         shutil.rmtree(root)
-    builds.materialize(unit, root, file_limit=settings.build.workspace_file_limit)
+
+    def write() -> None:
+        builds.materialize(unit, root, file_limit=settings.build.workspace_file_limit)
+
+    if copies is None:
+        write()
+    else:
+        copies.fill(write)
     directory = settings.build.scratch_directory
     suffix = ".c" if unit.command.language == "c" else ".cpp"
     synth_name = "synthesized_decls.h" if synthesized_header else None
@@ -342,6 +354,7 @@ class BuildOutcome:
     reason: str
     record: dict[str, Any]
     gaps: list[str] = field(default_factory=list)
+    interrupted: bool = False         # a step did not end by itself, so its copy is not used again
 
 
 def check_build(executor: Executor, builds: AcceptedBuilds, unit: BuildUnit, scratch: Scratch,
@@ -365,7 +378,8 @@ def check_build(executor: Executor, builds: AcceptedBuilds, unit: BuildUnit, scr
                                  "command_sha256": unit.command.sha256, "dropped_flags": dropped},
             "steps": [step.record(names) for step in steps], "objects": objects, "symbol_check": symbols,
             "settings_sha256": settings.settings_sha256(), "gaps": list(dict.fromkeys(gaps))}
-        return BuildOutcome(status, reason, record, record["gaps"])
+        return BuildOutcome(status, reason, record, record["gaps"],
+                            any(step.error is not None or step.timed_out for step in steps))
 
     for mode, label in (("syntax", "syntax"), ("object", "object"), ("sanitized", "sanitized_object")):
         argv, drops = derive(unit.command.argv, unit.command.source, mode, names, settings)

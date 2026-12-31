@@ -48,7 +48,7 @@ from .lean_marks import (
     set_apart,
 )
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
-from .review_scope import issue_box, owasp_box, summary_line
+from .review_scope import issue_box, owasp_box, rating_fields, rating_label, summary_line
 from .technical_evidence import attack_path, citations, provider_scores, source_location, standards
 from .text import clean, metric_text
 from .tokens import BoxKind, STATUS_TONES
@@ -344,7 +344,7 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
         _fields((("Accepted state", words(item.get("state"))),
                  ("Technical severity", clean((item.get("ship_block") or {}).get("technical_severity"))
                   or "N/A — not rated; scoring factors unavailable"),
-                 ("Independently confirmed", _verification(item)), *mark_fields(item))),
+                 *rating_fields(item), ("Independently confirmed", _verification(item)), *mark_fields(item))),
         Para("Mechanism and impact", muted=True),
         Para(clean(dossier.get("statement")) or missing),
         Para("Accepted impact classification: " + (
@@ -517,6 +517,7 @@ def _summary_blocks(
                     f"F{index:02}",
                     row.get("title") or row["finding_package_id"],
                     (row.get("ship_block") or {}).get("technical_severity")
+                    or rating_label(row)
                     or (
                         f"unrated (floor: {(row.get('ship_block') or {}).get('technical_severity_floor')})"
                         if (row.get("ship_block") or {}).get("technical_severity_floor")
@@ -538,7 +539,10 @@ def _summary_blocks(
     scope_items.append(Para(
         "Summary IDs refer to the technical details below, ordered by severity, ship-block status, "
         "verified PoC strength and patch validation tier; severity is the accepted provider rating, "
-        "not an inferred CVSS score. No release recommendation is made here.",
+        "not an inferred CVSS score. "
+        + ("A severity that is marked as not final has no influence on this order. "
+           if any(rating_label(row) for row, _poc, _fix in ranked) else "")
+        + "No release recommendation is made here.",
         muted=True,
     ))
     return [
@@ -578,12 +582,13 @@ def _verifier_box(document: Mapping[str, Any]) -> Box:
     """The claims on which the verifiers have no joint result, apart from the findings."""
     rows, chains = verifier_results_view.table_rows(document), verifier_results_view.chain_lines(document)
     items: list[Any] = [_fields(verifier_results_view.summary_lines(document)),
-                        Para(verifier_results_view.NOTE, muted=True)]
+                        Para(verifier_results_view.note(document), muted=True)]
     if rows:
         items.append(_table(verifier_results_view.HEADINGS, rows, (.28, .16, .56)))
     if chains:
         items.append(_bullets(chains))
-    return Box(BoxKind.GAP if rows or chains else BoxKind.RESULT, verifier_results_view.TITLE, items=tuple(items))
+    return Box(BoxKind.GAP if rows or chains else BoxKind.RESULT, verifier_results_view.title(document),
+               items=tuple(items))
 
 
 def _library_box(document: Mapping[str, Any]) -> Box:

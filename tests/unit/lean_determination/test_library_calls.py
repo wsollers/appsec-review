@@ -112,6 +112,15 @@ def _ways(text: str) -> dict[str, str]:
     return {name: source.splitlines()[3] for name, source in read(text).possible(3)}
 
 
+def test_call_that_keeps_every_variable_cannot_also_change_one() -> None:
+    text = "returns; alters box(arg1); keeps variables"
+    assert read(text).frame.keeps_all and not read(text.rpartition(";")[0]).frame.keeps_all
+    for more in ("changes variables", "changes variable(total), 4"):
+        with pytest.raises(ExpressionError, match="keeps variables"):
+            LibraryCall.read("external:f", Signature.of("f", "void (ptr, ptr)"), ("caller",), f"{text}; {more}", WORDS,
+                             (ModelVariable("total", "total", "int", 4, False),))
+
+
 def test_function_that_may_throw_has_to_be_able_to_end_either_way() -> None:
     assert _ways("returns; alters box(arg1)") == {}
     ways = _ways("returns or throws; alters box(arg1); ensures count(arg1) = 1; thrown box(arg1)")

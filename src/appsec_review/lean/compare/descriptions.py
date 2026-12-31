@@ -120,6 +120,8 @@ def unwatched(d: Description, known: Container[str]) -> tuple[str, ...]:
     """The clauses of ``d`` about variables that a model with only the variables ``known`` does not have.
 
     A recorded call shows what became of the memory that the model has, so it cannot contradict them."""
+    if d.frame.keeps_all:
+        return ("keeps variables (those that the model does not have)",)
     return tuple(f"keeps variable({row.name})" for row in d.frame.kept if row.name not in known)
 
 
