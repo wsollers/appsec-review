@@ -567,6 +567,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5326 | [Refute findings about code that no input can reach](#t-5326-refute-findings-about-code-that-no-input-can-reach) | native | open |
 | T-5327 | [Complete memory introspection after its first runs](#t-5327-complete-memory-introspection-after-its-first-runs) | scanners | open |
 | T-5328 | [Close the open points of the search for checks far from the claimed code](#t-5328-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
+| T-5329 | [Finish the job that confirms C and C++ findings with Lean](#t-5329-finish-the-job-that-confirms-c-and-c-findings-with-lean) | native | open |
 
 ## Active entries
 
@@ -7419,6 +7420,29 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.
 - **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
   `review/value_checks.py`, `review/verifier_facts.py`
+
+### T-5329 — Finish the job that confirms C and C++ findings with Lean
+
+- **State:** open
+- **Area:** native
+- **Why:** `src/appsec_review/lean/confirmation/` can model the functions of one finding, state "this failure occurs" and "it never occurs" as theorems, and
+  check a submitted proof. No job calls it and no test covers it. Work stopped there on 2026-12-31 at the user's request.
+  Not tried since the last change: the filter for helpers that touch memory (`USES_MEMORY`) on a finding that has such helpers, and the checker on proofs that cheat
+  (`sorry`, a changed statement, `native_decide` outside `case_exists`).
+- **Scope:**
+  - Tests with small invented C++ for `index`, `gather`, `pieces`, `statement` and `checker`.
+  - A build step from `cpp_case_material` to LLVM IR that also picks the program to model.
+  - One model call that picks the lines of the reported operation from the closed list of `statement.can_fail`. If it picks none, that is a named gap without a fallback.
+  - A reviewer who decides and proves, and a second agent who attacks what Lean cannot check. Both only through bounded requests that the job answers. Both list every
+    range or size check between the outside input and the failing call, because a missed check further up the call path is the main risk for a wrong confirmation.
+  - The job itself, off by default: findings only from `filtered_issues`, confirmed before supported, critical and high first, no fixed maximum, settings declared in
+    `config/operational.py`, `strict_gaps` on, Lean only through `LeanContainerRunner`.
+  - Report text. Only `true` changes how a finding is shown; `false` and `unclear` never drop or downgrade one. It says that the function fails in the generated model for a
+    stated input, that the way there in the real program is argued and challenged but not proven, that the compiled program was not run, whether the `_inner` theorem was used,
+    and whether reachability is unknown. A missing build, an unsupported type, a timeout and a refused model call are named gaps.
+- **Done when:** a run over findings with known answers confirms none that is not real, each `true` concerns the reported failure, and a restart test shows that the switched-off
+  job changes neither the job graph nor the input identity of an existing run.
+- **Refs:** `src/appsec_review/lean/confirmation/`, `src/appsec_review/lean/extract/`, `src/appsec_review/jobs/job_source_only_judgment/`, `review/issue_stream.py`
 
 ## Legacy backlog
 
