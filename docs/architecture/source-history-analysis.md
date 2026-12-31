@@ -379,6 +379,10 @@ Both ends are inclusive. A change is in the window when its effective time is at
 
 Git timestamps are claimed data. A commit whose time is later than its first-parent child's is
 clamped to the child's time, and the count is recorded as a `timestamp_anomaly` observation.
+A commit whose date Git can't read has no place in the window: it is left out and named in a
+`commit_date_unreadable` gap, and the window is anchored at the newest walked commit with a date.
+Its renames and its author's number still count. `git blame` reports time 0 for its lines, so they
+count as old lines.
 
 Commits are walked newest first. Renames are followed backward, so churn on `app/util.py` before a
 rename counts toward the current `app/helpers.py`. A shallow boundary inside the window is
@@ -952,11 +956,13 @@ before interpreting an accepted partial result.
 | `working_tree_divergent`, `untracked_path` | `GAP` | some file attribution unavailable or non-exact |
 | `tree_listing_truncated` | `GAP` | tree listing exceeded the output bound |
 | `git_tree_unparseable`, `git_log_unparseable` | `GAP` | Git's output could not be read as expected; no history for this source |
+| `commit_date_unreadable:<commit>` | `GAP` | Git can't read the commit's date; the commit is left out of the window, the changes, the authorship counts and the fix chains |
 | `commit_date_out_of_range` | `GAP` | a commit claims a date outside the calendar's years; it was moved to the nearest date |
 | `submodule_history_not_followed` | `GAP` | gitlinks present (see TODO) |
 | `shallow_history`, `history_window_truncated` | `GAP` | ancestry ends inside the window |
 | `message_stream_misaligned` | `GAP` | message classification incomplete |
 | `blame_bound_reached`, `blame_execution_failed` | `GAP` | young-line share incomplete |
+| `blame_skipped:no_dated_commit` | `GAP` | no walked commit has a readable date, so there is no young-line share |
 | `git_execution_failed:<command>` | `GAP`, retriable | the Git container did not complete |
 | `github_rate_limited` | `GAP`, retriable | enrichment throttled |
 | `github_request_budget_exhausted`, `github_commit_pulls_unavailable`, `github_snapshot_commit_not_found`, `github_permission_denied` | `GAP` | enrichment incomplete |

@@ -1,13 +1,15 @@
 """Single rules of the library analysis that the sample products don't show."""
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
 
-from appsec_review.library_reachability import recipe
-from appsec_review.library_reachability.functions import vulnerable
+from appsec_review.library_reachability import pipeline, recipe
+from appsec_review.library_reachability.functions import _release_files, vulnerable
 from appsec_review.library_reachability.inventory import load_signatures
 from appsec_review.library_reachability.x64 import decode
 from tests import library_reachability_support as support
@@ -140,3 +142,36 @@ def test_patch_state_compares_with_the_official_release(tmp_path: Path) -> None:
     rows = [json.loads(line) for line in (tmp_path / "out/vulnerabilities.jsonl").read_text().splitlines()]
     patch = next(row["patch"] for row in rows if row["cve_id"] == "CVE-2099-0001" and row["version"] == "2.4.0")
     assert patch["state"] == "modified" and patch["changed_files"] == [target]
+
+
+def test_captured_source_is_not_left_out_through_a_fault_of_the_machine(tmp_path: Path, monkeypatch) -> None:
+    root = support.write_run(tmp_path / "2099-01-01-0007", support.SOURCES, [], listed=GAME)
+    support.write_feeds(tmp_path / "feeds")
+
+    def fails(error: OSError):
+        def add(*_args):
+            raise error
+        monkeypatch.setattr(pipeline.Capture, "add", add)
+
+    fails(OSError(errno.EMFILE, "too many open files"))
+    with pytest.raises(OSError, match="too many open files"):
+        analyse(root, tmp_path)
+    fails(FileNotFoundError(errno.ENOENT, "no such file"))
+    summary, _rows = analyse(root, tmp_path)
+    assert "captured_source_unreadable" in json.dumps(summary)
+
+
+def test_a_release_folder_that_could_not_be_listed_is_no_smaller_release(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.c").write_text("int a;")
+    assert set(_release_files(tmp_path)) == {"src/a.c"}
+    listing = os.scandir
+
+    def fails(path="."):
+        if str(path).endswith("src"):
+            raise OSError(errno.EMFILE, "too many open files")
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", fails)
+    with pytest.raises(OSError, match="too many open files"):
+        _release_files(tmp_path)

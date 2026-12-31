@@ -26,6 +26,7 @@ NORMALIZER_IDENTITY = "appsec-review/history-normalizer/4"
 SCORING_IDENTITY = NORMALIZER_IDENTITY
 DAY = 86_400
 MAX_MESSAGE_BYTES = 65_536
+_NAMED_COMMITS = 20
 _REVERT_TRAILER = re.compile(r"This reverts commit ([0-9a-f]{40}|[0-9a-f]{64})")
 _SECURITY_ID = re.compile(r"\b(CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}|CWE-\d{1,5})\b", re.I)
 _SECURITY_WORDS = re.compile(
@@ -46,32 +47,35 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
     """Map walked first-parent commits to current paths and calendar-month window membership.
 
     The anchor is the snapshot commit's committer time; the window is inclusive at both ends. A claimed time that
-    no calendar date can express counts as the nearest one that can, and the gap says so.
+    no calendar date can express counts as the nearest one that can, and the gap says so. A commit with a damaged date has
+    no place in the window, so it is left out and named in a gap; the renames in it still count.
     """
-    if not commits:
-        return {"changes": [], "anchor_time": None, "window_start": None, "gaps": [], "observations": [],
-                "author_count": 0, "walked_change_count": 0}
-    anchor = clamp_time(int(commits[0]["commit_time"]))
+    walked = commits[:max_changes]
+    undated = {str(commit["commit"]) for commit in walked if None in (commit["commit_time"], commit["author_time"])}
+    named = sorted(undated)[:_NAMED_COMMITS]
+    gaps = [f"commit_date_unreadable:{commit}" for commit in named]
+    if len(undated) > len(named):
+        gaps.append(f"commit_date_unreadable:{len(undated) - len(named)}_more_commits")
+    shallow_set = set(shallow)
+    newest = next((commit for commit in walked if commit["commit"] not in undated), None)
+    if newest is None:
+        if window_months is not None and shallow_set & undated:
+            gaps.append("shallow_history")
+        if len(commits) > max_changes:
+            gaps.append("history_window_truncated")
+        return {"changes": [], "anchor_time": None, "window_start": None, "gaps": sorted(gaps), "observations": [],
+                "author_count": len({str(commit["author_key"]) for commit in walked}), "walked_change_count": len(walked)}
+    anchor = clamp_time(int(newest["commit_time"]))
     # None is reserved for bounded lifetime analysis of the already walked commits.
     window_start = calendar_window_start(anchor, window_months) if window_months is not None else -(1 << 63)
     alias = {path: path for path in current_paths}
-    shallow_set = set(shallow)
     authors: dict[str, int] = {}
     changes: list[dict[str, Any]] = []
     anomalies = unusable_times = 0
     previous_time = anchor
-    gaps: list[str] = []
     in_window_count = 0
     reached_window_start = False
-    for position, commit in enumerate(commits[:max_changes]):
-        claimed, authored = clamp_time(int(commit["commit_time"])), clamp_time(int(commit["author_time"]))
-        unusable_times += claimed != int(commit["commit_time"]) or authored != int(commit["author_time"])
-        effective = min(claimed, previous_time)
-        if claimed > previous_time:
-            anomalies += 1
-        previous_time = effective
-        author = str(commit["author_key"])
-        ordinal = authors.setdefault(author, len(authors) + 1)
+    for position, commit in enumerate(walked):
         files = []
         renames = {}
         for entry in commit["files"]:
@@ -84,6 +88,19 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
             if entry.get("renamed_from"):
                 alias.pop(entry["path"], None)
         alias.update(renames)
+        # Every walked author gets a number, also one we only know from an undated commit.
+        author = str(commit["author_key"])
+        ordinal = authors.setdefault(author, len(authors) + 1)
+        if commit["commit"] in undated:
+            if commit["commit"] in shallow_set and window_start > 0 and not reached_window_start:
+                gaps.append("shallow_history")
+            continue
+        claimed, authored = clamp_time(int(commit["commit_time"])), clamp_time(int(commit["author_time"]))
+        unusable_times += claimed != int(commit["commit_time"]) or authored != int(commit["author_time"])
+        effective = min(claimed, previous_time)
+        if claimed > previous_time:
+            anomalies += 1
+        previous_time = effective
         in_window = effective >= window_start
         if not in_window:
             reached_window_start = True

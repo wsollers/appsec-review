@@ -1,8 +1,10 @@
 """Regression tests for T-5275 artifact declarations, bound_artifacts, and storage.shared."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -418,3 +420,41 @@ def test_shared_verify_receipt_consume_receipt_and_lookup_legacy_default(tmp_pat
     modern_read = lead_triage.cache_read(None, fp_modern, "lead-modern", shared=owner)
     assert modern_read is not None
     assert modern_read["batch_id"] == "batch-1"
+
+
+def _published(run_root: Path, pattern: str) -> tuple[Artifact, Path]:
+    artifact = Artifact("job_fixture", "rows", pattern)
+    attempt = run_root / "jobs/job_fixture/default/attempt_0001"
+    out = attempt / "out/rows"
+    for name in ("a.json", "b.sqlite", ".hidden.json", "deep/c.json", "deep/deeper/d.sqlite", "deep/deeper/D.JSON"):
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
+        (out / name).write_text("{}")
+    (out / "link").symlink_to("deep")
+    (out / "gone.json").symlink_to("nowhere")
+    write_instance_status(
+        attempt, run_id=run_root.name, job_id="job_fixture", instance="default", attempt_id=attempt.name, terminal_status="SUCCEEDED",
+        started_at="2026-12-06T00:00:00Z", completed_at="2026-12-06T00:00:01Z", duration_ms=1000)
+    flip_current_symlink(attempt.parent, attempt.name)
+    return artifact, out
+
+
+@pytest.mark.parametrize("pattern", ["*", "*.json", "a.json", "**/*", "**/*.sqlite", "deep/*", "*/*.json", "missing/*.json"])
+def test_the_inputs_of_a_job_are_the_files_of_the_pattern(tmp_path: Path, pattern: str) -> None:
+    artifact, out = _published(tmp_path, pattern)
+    assert [item.relative_path for item in resolve_artifact_inputs(tmp_path, artifact)] == sorted(
+        path.relative_to(out).as_posix() for path in out.glob(pattern) if path.is_file())
+
+
+@pytest.mark.parametrize("folder", ["rows", "deeper"])
+def test_a_folder_that_could_not_be_listed_does_not_leave_a_job_without_inputs(tmp_path: Path, monkeypatch, folder: str) -> None:
+    artifact, _ = _published(tmp_path, "**/*.sqlite")
+    listing = os.scandir
+
+    def fails(path="."):
+        if str(path).endswith(folder):
+            raise OSError(errno.EMFILE, "too many open files")
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", fails)
+    with pytest.raises(OSError, match="too many open files"):
+        resolve_artifact_inputs(tmp_path, artifact)

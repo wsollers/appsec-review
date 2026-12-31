@@ -18,6 +18,7 @@ try:
 except ImportError:  # Windows
     resource = None
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime.host_sizing import READER_PROCESSES, workers
 
 from . import analysis, callgraph, entry_points, fix_commits, program_answers
@@ -159,6 +160,7 @@ class _Analysis:
                     try:
                         self.capture.add(archive, source_prefix(database))
                     except (OSError, ValueError) as exc:
+                        raise_machine_fault(exc)
                         self.facts.gap("captured_source_unreadable", archive.parent.name, f"its files are not analysed ({type(exc).__name__})")
                 row["items_in"] = len(self.capture.files)
                 self.copies, self.missing = find_copies(self.capture, self.signatures, self.facts.target_files)
@@ -186,7 +188,7 @@ class _Analysis:
                                 ceiling=max(1, self.options.memory_bytes // (512 * MIB)))
                 self.source_metrics = build(self.capture, paths, self.source_path, workers=count, code_graph=self.facts.calls,
                                             progress=lambda done: self.steps.progress("source_graph", done, len(paths)))
-                row["bytes_read"] = self.source_metrics["bytes_read"]
+                row["bytes_read"] = self.source_metrics.get("bytes_read", 0)
             self.source = SourceProgram(self.source_path)
             self.source_metrics = dict(self.source.metrics)
             row["items_out"] = self.source_metrics.get("functions", 0)

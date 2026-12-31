@@ -6656,6 +6656,7 @@ class ClubManager:
         on_lease_acquired: Callable[[], None] | None = None,
         record_failure_gap: bool = True,
         rescue_follows: bool = False,
+        rescue_for: str | None = None,
         preclaimed_lease: AssignmentLease | None = None,
     ) -> _AssignmentOutcome:
         model_cfg = (
@@ -6685,6 +6686,8 @@ class ClubManager:
                     on_lease_acquired()
             if not lease.allowed:
                 if lease.deduplicated and lease.cached_payload is not None:
+                    if rescue_for is not None:
+                        self._outages.settle(rescue_for, group=area.area_id)
                     return _AssignmentOutcome(
                         lease=lease,
                         succeeded=True,
@@ -7207,7 +7210,7 @@ class ClubManager:
                 # Without an answer to the selection the board's order decides, so nothing stays unchecked.
                 outcome = _ask() if task == TASK_SELECT_AREA else self._outages.ask(
                     cid, _ask, cell_reply, group=area.area_id, models=models_of(spec),
-                    fallback_follows=rescue_follows)
+                    fallback_follows=rescue_follows, fallback_for=rescue_for)
             except (IntegrityError, ReviewStopped, KeyboardInterrupt, SystemExit):
                 raise
             except Exception as exc:
@@ -8716,6 +8719,7 @@ class ClubManager:
             tools_override=(),
             model_cfg_override=rescue_cfg,
             reasoning_override=rescue_cfg.reasoning,
+            rescue_for=primary_outcome.cell_id,
         )
         lead_outcomes.append(rescue_outcome)
         rescue_succeeded = (
@@ -10686,6 +10690,7 @@ class ClubManager:
                         tools_override=(),
                         model_profile_override="default",
                         reasoning_override="medium",
+                        rescue_for=primary_ans_outcome.cell_id,
                     )
                     if primary_ans_outcome.failure_gap is not None:
                         ans_rescued = (

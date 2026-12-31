@@ -13,6 +13,7 @@ Covers:
    ``--follow`` fallback on renamed files, proving byte-for-byte parity against per-file execution.
 4. Per-worker ``batch_scope`` lease reuse for parallel ``blame_age`` and language-batched
    ``symbol_spans`` with per-file fault isolation on batch failure.
+5. Every handler of both jobs, on a real repository with commits whose date Git can't read.
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ import pytest
 from appsec_review.config.assurance import ResourceBudget
 from appsec_review.container_runtime import ContainerExecutor, load_catalog
 from appsec_review.container_runtime.executor import CommandOutcome
+from appsec_review.indexing.store import gap_reason_text
 from appsec_review.jobs.job_change_context_analysis import job as cc_job
 from appsec_review.jobs.job_change_context_analysis.sources import identity_hash
 from appsec_review.jobs.job_source_history_analysis import (
@@ -975,3 +977,98 @@ def test_parallel_blame_and_batched_symbol_spans_lease_reuse_and_byte_parity(
     fault_doc = sh_support.document(u_sym_fault, out_sym_fault)
     assert fault_doc["statuses"]["src/py_3.py"] == "unavailable:tree_sitter_execution_failed"
     assert sum(1 for st in fault_doc["statuses"].values() if st == "complete") == 9
+
+
+NO_DATE = "Mon Jan 5 1998"
+
+
+def _repo_with_raw_dates(repo: Path, dates: list[str]) -> list[str]:
+    """One commit per date, oldest first and each by its own author; Git itself refuses to write such dates."""
+    repo.mkdir()
+    _git_cmd(repo, "init", "-q", "-b", "main")
+    ids: list[str] = []
+    for number, date in enumerate(dates):
+        (repo / "a.py").write_bytes(b"def f(x):\n" + b"".join(b"    x += %d\n" % line for line in range(number + 1)))
+        (repo / f"b{number}.py").write_bytes(b"def g():\n    return %d\n" % number)
+        _git_cmd(repo, "add", "-A")
+        who = f"Dev <dev{number}@example.test> {date}"
+        raw = "\n".join([f"tree {_git_cmd(repo, 'write-tree')}", *(f"parent {item}" for item in ids[-1:]),
+                         f"author {who}", f"committer {who}", "", f"fix: change {number}", ""])
+        ids.append(subprocess.run([GIT, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], cwd=repo,
+                                  input=raw.encode(), capture_output=True, check=True).stdout.decode().strip())
+        _git_cmd(repo, "update-ref", "HEAD", ids[-1])
+    return ids
+
+
+def _run_units(unit: Any, units: Any) -> dict[str, Any]:
+    """Run the handlers in job order, each with the outputs of those before it."""
+    for item in units:
+        if item.unit_id not in unit.outputs:
+            step, task = item.unit_id.split(".")
+            unit.outputs[item.unit_id] = item.handler(replace(
+                unit, unit_id=item.unit_id, step_id=step, task_id=task,
+                unit_root=unit.unit_root.parent / item.unit_id))
+    return unit.outputs
+
+
+@pytest.mark.skipif(GIT is None, reason="host git is required to read commits with a damaged date")
+@pytest.mark.parametrize(("commits", "damaged"), [
+    pytest.param(3, {0}, id="root"), pytest.param(3, {1}, id="middle"), pytest.param(3, {2}, id="head"),
+    pytest.param(3, {0, 1, 2}, id="all"), pytest.param(1, {0}, id="single")])
+def test_commits_without_a_readable_date_never_stop_either_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commits: int, damaged: set[int]
+) -> None:
+    repo = tmp_path / "target"
+    stamps = [1_700_000_000 + number * 86_400 for number in range(commits)]
+    ids = _repo_with_raw_dates(repo, [NO_DATE if number in damaged else f"{stamp} +0000"
+                                      for number, stamp in enumerate(stamps)])
+    git = resolve_git_source(repo)
+    files = [{"path": path.name, **sh_support.eligible(path.read_bytes(), path.name)[path.name],
+              "line_count": path.read_bytes().count(b"\n")} for path in sorted(repo.glob("*.py"))]
+    manifest = tmp_path / "run/data/indices/manifests/upstream.json"
+    write_manifest(manifest, run_id="fixture", target_snapshot="snapshot", target_root=repo.resolve(), indexes=[])
+    for module in (sh_job, cc_job):
+        monkeypatch.setattr(module, "resolve_context_manifest", lambda _ctx: (manifest, file_sha256(manifest)))
+
+    def executor(unit: Any) -> ContainerExecutor:
+        return ContainerExecutor(load_catalog(ROOT), unit.job.run_root, runner=HostGitAndTreeSitterRunner(),
+                                 image_verifier=DisabledImageVerifier())
+
+    named = {f"commit_date_unreadable:{ids[number]}" for number in damaged}
+    dated = [ids[number] for number in range(commits) if number not in damaged]
+    start = sh_support.context(tmp_path, "resolve_sources.bind_snapshot")
+    resolved = sh_support.resolved()
+    start.outputs["resolve_sources.resolve_history_source"] = {
+        **resolved, "identity": sh_job._run_history_identity(repo, start.job.run_root), "git": git.as_dict(),
+        "inputs": {**resolved["inputs"], "files": files}}
+    history = _run_units(start, sh_job.build_job(executor_factory=executor).units)
+
+    normalized = history["acquire.normalize_changes"]
+    assert set(normalized["gaps"]) == named and normalized["terminal_status"] == "PARTIAL"
+    assert normalized["change_count"] == len(dated) and normalized["author_count"] == commits
+    blamed = history["analyze.blame_age"]
+    assert blamed["gaps"] == ([] if dated else ["blame_skipped:no_dated_commit"])
+    assert bool(blamed["young_line_share"]) is bool(dated)
+    assert named <= {gap_reason_text(gap) for gap in history["publish.publish_handoff"]["gaps"]}
+
+    cc_support.write_resolved_config(start.job.run_root)
+    monkeypatch.setattr(cc_job, "_load_catalog", lambda _root: {
+        "source_fingerprint": "snapshot", "catalog_handoff_sha256": "catalog",
+        "components": [{"component_id": "component", "root": "."}]})
+    monkeypatch.setattr(cc_job, "_accepted_handoff", lambda _root, job_id, **_kw: (
+        ({}, "history") if job_id == "job_source_history_analysis" else None))
+    monkeypatch.setattr(cc_job, "load_accepted_history", lambda _root: {"history_identity": "history"})
+    monkeypatch.setattr(cc_job, "_accepted_outputs", lambda _root, _handoff: history)
+    unit = cc_support.context(tmp_path, "load.accepted_history", target_root=repo)
+    context = _run_units(unit, cc_job.build_job(executor_factory=executor).units)
+
+    loaded = context["load.accepted_history"]
+    lifetime = cc_support.document(unit, loaded, "lifetime")
+    first = min(number for number in range(commits) if number not in damaged) if dated else None
+    assert lifetime["first_commit_time"] == (None if first is None else stamps[first])
+    assert named <= set(lifetime["gaps"]) and loaded["terminal_status"] == "PARTIAL"
+    assert named <= set(context["publish.publish_handoff"]["gaps"])
+    # Every pseudonym names the same person in the change list and in the identities.
+    changes = json.loads((start.job.run_root / normalized["artifact"]["path"]).read_text(encoding="utf-8"))["changes"]
+    assert {change["change_id"]: lifetime["identities"][change["author"]] for change in changes} == {
+        ids[number]: identity_hash(f"dev{number}@example.test") for number in range(commits) if number not in damaged}

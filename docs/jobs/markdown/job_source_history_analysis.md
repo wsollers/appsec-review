@@ -235,7 +235,8 @@ flowchart LR
    `HISTORY_TOOL_IO` (`out/history_tool_io/`) with image, command, and source identities. Verify
    their hashes while parsing. Normalize renames/current paths, shallow history, bulk changes, and
    a calendar window anchored at the selected snapshot commit's committer time, not the current
-   date.
+   date. A commit whose date Git can't read is left out and named in a `commit_date_unreadable` gap; the
+   other commits stay.
 3. Enrich only eligible repository identities at the configured GitHub endpoint, subject to
    credentials and request/page/record limits. Preserve unavailable/indeterminate review facts.
 4. Independently parse cataloged change-log files in shallowest-path order within configured
@@ -381,9 +382,9 @@ before `current` moves.
 | Observing area | Source-derived reasons and interpretation |
 | --- | --- |
 | Source discovery/binding | `no_commits` and `no_target` are `SKIPPED_NA`; missing Git metadata is the gap `no_git_metadata`. `history_paths_unowned` names inventoried files outside every discovered repository. Disabled Git/Swift is policy. Outside-target metadata, linked worktrees, unsupported object/ref formats, partial clones, unresolved alternates, invalid shallow data, discovery bounds, unsupported acquisition backends, and revision mismatches leave missing/unsupported history. `tree_listing_truncated`, `submodule_history_not_followed`, `history_not_of_snapshot`, `working_tree_divergent`, and `untracked_path` limit binding. |
-| Acquisition/normalization/classification | `git_execution_failed`, `git_output_limit_reached`, `git_record_bound_reached`, `git_changed_path_bound_reached`, `history_window_truncated`, `shallow_history`, `commit_message_bound_reached`, and `message_stream_misaligned` retain incomplete history or classification. |
+| Acquisition/normalization/classification | `commit_date_unreadable:<commit>`, `git_execution_failed`, `git_output_limit_reached`, `git_record_bound_reached`, `git_changed_path_bound_reached`, `history_window_truncated`, `shallow_history`, `commit_message_bound_reached`, and `message_stream_misaligned` retain incomplete history or classification. |
 | GitHub enrichment | Disabled/unidentified repositories are explicit skips. When Git history itself is a gap, enrichment is `PARTIAL` with `no_git_history`. Missing credentials, unavailable/not-found snapshot, transport/auth/rate-limit failures, request budget, malformed/unavailable pages, unsafe pagination, and page/record bounds leave missing or indeterminate review facts; incomplete review history is not proof of bypass. |
-| Blame/line/symbol analysis | `blame_bound_reached`, `blame_execution_failed`; line-history file/count/truncation/parse/execution limits; disabled/unsupported/oversize/bounded/truncated symbols; unavailable/failed/omitted Tree-sitter results; `fix_on_fix_undetermined` and `symbol_attribution_incomplete`. Per-hotspot coverage also names unavailable complexity, young-line share, PR timing, and deployment timing. |
+| Blame/line/symbol analysis | `blame_bound_reached`, `blame_execution_failed`, `blame_skipped:no_dated_commit`; line-history file/count/truncation/parse/execution limits; disabled/unsupported/oversize/bounded/truncated symbols; unavailable/failed/omitted Tree-sitter results; `fix_on_fix_undetermined` and `symbol_attribution_incomplete`. Per-hotspot coverage also names unavailable complexity, young-line share, PR timing, and deployment timing. |
 
 `acquire.changelog_history` emits typed `producer-gap/1` records, all with `retryable=False`:
 

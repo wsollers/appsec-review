@@ -4,10 +4,13 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import zipfile
+
+from appsec_review.machine_faults import raise_machine_fault
 
 from .fix_commits import CANDIDATES, function_hash
 from .inventory import Copy
@@ -245,7 +248,8 @@ def _digest(data: bytes) -> str:
 def _release_files(folder: Path) -> dict[str, str]:
     """Digest by path of a release kept as a folder or as archives. Only source files count."""
     found: dict[str, str] = {}
-    for path in sorted(item for item in folder.rglob("*") if item.is_file()):
+    listing = os.walk(folder, onerror=raise_machine_fault)  # ``rglob`` leaves out a folder that it can't read
+    for path in sorted(item for parent, _, names in listing for name in names if (item := Path(parent, name)).is_file()):
         relative = path.relative_to(folder).as_posix()
         if path.name.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")):
             with tarfile.open(path) as archive:

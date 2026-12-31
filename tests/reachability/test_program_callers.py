@@ -1,6 +1,9 @@
 """Who calls a function as the program stores know it: every kind of call, and what is said about the rest."""
 from __future__ import annotations
 
+import errno
+import sqlite3
+
 import pytest
 
 from appsec_review.reachability import Edge, Function, Gap, Root, Unresolved, callers
@@ -130,6 +133,25 @@ def test_a_store_that_cannot_be_used_is_a_gap(tmp_path):
     assert found.gaps[0] == "no program store for the C++ database 1"
     assert found.gaps[1].startswith("the program store bad can't be used") and found.builds == ("server",)
     assert found.missing == found.gaps[:2]
+
+
+@pytest.mark.parametrize("fault", [OSError(errno.EMFILE, "too many open files"), sqlite3.OperationalError("disk I/O error"),
+                                   sqlite3.OperationalError("unable to open database file")], ids=repr)
+def test_a_store_that_the_machine_could_not_read_is_no_gap_and_is_read_again(tmp_path, monkeypatch, fault):
+    stores = [build(tmp_path / name, EDGES, [INPUT], functions=FUNCTIONS, name=name) for name in ("server", "client")]
+    found, opened, failures = ProgramCallers(stores), callers.Program, [fault]
+
+    def opens(place, *args, **options):
+        if failures and place == stores[1]:
+            raise failures.pop()
+        return opened(place, *args, **options)
+
+    monkeypatch.setattr(callers, "Program", opens)
+    with pytest.raises(type(fault)):
+        found.look_up("src/a.cpp", 21, 29, "Loader::load")
+    assert [call.builds for call in found.look_up("src/a.cpp", 21, 29, "Loader::load").calls] == [("client", "server")] * 2
+    assert found.builds == ("server", "client") and found.missing == []
+    found.close()
 
 
 def test_what_a_usable_store_lacks_is_no_missing_store(tmp_path):
