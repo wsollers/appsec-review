@@ -118,9 +118,9 @@ def test_what_is_left_out_is_named():
     assert all("not_shown" not in entry for entry in found({"work.cpp": WORK}))
 
 
-def rests_on(said, name="SellMessage::Sell", excerpt=PUTS, cited=()):
-    entry, = found({"work.cpp": WORK})
-    record = {"source_subject": {"name": name}, "excerpt": excerpt}
+def rests_on(said, name="SellMessage::Sell", excerpt=PUTS, cited=(), work=WORK):
+    entry, = found({"work.cpp": work})
+    record = {"source_subject": {"name": name}, "excerpt": excerpt, "reference": {"locator": {"path": "src/put.cpp", "lines": [1, 5]}}}
     return queued.rests_on([entry], [said], cited=cited, asked=[record])
 
 
@@ -142,6 +142,60 @@ def test_what_a_possible_handler_checks_carries_no_pass(said, held):
     assert (not rests_on(said)) == held
     entry, = found({"work.cpp": WORK})
     assert named_code.shown([entry]) == [entry]
+
+
+@pytest.mark.parametrize("said, held", [
+    ("Execute checks the owner.", True),
+    ("SellMessage::Execute checks the owner.", True),
+    ("The owner is checked in `Execute`.", True),
+    ("Execute(id) loads the item and checks its owner and the permission.", True),
+    ("Execute stores the request, and the server checks the owner.", False),
+    ("Execute stores the request and ownership is checked.", False),
+    ("Execute stores the request that the server checks.", False),
+    ("Execute checks the id (the server checks the owner).", False),
+    ("Execute checks the id when the server verifies the owner.", False),
+    ("Execute verifies that the server checks the owner.", False),
+    ("The owner is checked in Execute of the server.", False),
+    ("The server checks the owner before it stores the item.", False),
+    ("The function stores the request, and ownership is checked.", False),
+    ("Execute checks the owner on the worker thread.", False),
+    ("The owner is checked when they execute the request.", False),
+    ("The owner is checked by SendTask::Execute.", False),
+    ("The owner is checked by task.Execute().", False),
+])
+def test_the_name_of_the_asked_function_is_no_word_for_other_code(said, held):
+    assert (not rests_on(said, "SellMessage::Execute")) == held
+
+
+@pytest.mark.parametrize("name, said, held", [
+    ("Queue::Next", "Next the owner is checked.", False),
+    ("Queue::Next", "The owner is checked in `Next`.", True),
+    ("Queue::process", "The process checks the owner.", False),
+    ("Queue::process", "process() checks the owner.", True),
+])
+def test_a_name_that_is_also_a_word_has_to_be_written_as_code(name, said, held):
+    assert (not rests_on(said, name, "")) == held
+
+
+@pytest.mark.parametrize("work", [
+    WORK.replace("Worker::Run", "Worker::Execute"), WORK.replace("Trade(request)", "request.task->Execute()")])
+@pytest.mark.parametrize("said, held", [
+    ("Execute checks the owner.", False),
+    ("The id in Execute is a constant.", False),
+    ("Worker::Execute checks the owner.", False),
+    ("Execute (work.cpp:6) checks the owner.", False),
+    ("Execute (put.cpp:9) checks the owner.", False),
+    ("Execute (put.cpp:3) checks the owner.", True),
+    ("SellMessage::Execute checks the owner.", True),
+])
+def test_a_name_that_the_possible_code_has_too_needs_its_class_or_line(work, said, held):
+    assert (not rests_on(said, "SellMessage::Execute", work=work)) == held
+
+
+@pytest.mark.parametrize("name, held", [("shop::Message::Execute", True), ("Message::Execute", False)])
+def test_a_class_that_the_possible_code_has_too_needs_its_namespace(name, held):
+    work = WORK.replace("Worker::Run", "work::Message::Execute")
+    assert (not rests_on(f"{name} checks the owner.", "shop::Message::Execute", work=work)) == held
 
 
 @pytest.mark.parametrize("name, held", [("Shop::HandleSale", True), ("Shop::Sell", False)])

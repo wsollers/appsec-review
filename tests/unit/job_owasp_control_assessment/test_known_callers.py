@@ -155,12 +155,24 @@ def test_a_constructor_is_no_caller_of_the_destructor_of_its_class(asked, caller
 
 @pytest.mark.parametrize("caller, named", [("Loader::Loader", False), ("Saver::Saver", True)])
 def test_a_constructor_is_no_possible_caller_of_the_destructor_of_its_class(caller, named):
+    callers = _only_possible(caller)
+    assert callers.possible and bool(relied_on.only_possible(callers, f"{caller} alone sets the member.")) is named
+
+
+def _only_possible(caller, **more):
     known = _known((caller, 10), name="Loader::~Loader")
     known["callers"][0]["match"] = "possible"
     record = {"evidence_id": "e1", "source_subject": {"name": "Loader::~Loader"},
               "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
-    callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=[known])
-    assert callers.possible and bool(relied_on.only_possible(callers, f"{caller} alone sets the member.")) is named
+    return relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=[known], **more)
+
+
+@pytest.mark.parametrize("rationale, local, rests", [
+    ("The copy length equals the capacity regardless of callers.", True, False),
+    ("The copy length equals the capacity regardless of callers.", False, True),
+    ("The copy length equals the capacity, which the callers check.", True, True)])
+def test_an_answer_that_holds_whoever_calls_rests_on_no_possible_caller(rationale, local, rests):
+    assert bool(relied_on.of_callers(_only_possible("Server::forward", local=local), rationale)) is rests
 
 
 def test_with_a_cited_caller_no_word_about_callers_is_passed_over():

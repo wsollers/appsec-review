@@ -232,19 +232,16 @@ def rests_on(given: Iterable[Mapping[str, Any]], said: Sequence[str], *, cited: 
     unsure = [entry for entry in given if entry["kind"] == QUEUED_WORK and side_context.is_possible(entry)]
     if not unsure:
         return []
-    names = [str((record.get("source_subject") or {}).get("name") or "") for record in asked]
-    own = "\n".join([*names, *(blank(str(record.get("excerpt") or "")) for record in asked)])
-    known, text = set(re.findall(r"\w+", own)), "\n".join(said)
+    places, own = list(cited), _Own(asked, unsure)
+    text = own.marked("\n".join(said))
     named = set()
     for entry in unsure:
-        theirs = {*entry["name"].split("::"), *_CALL.findall(blank(str(entry.get("text") or "")))} - known
-        if (any(_names(text, name) for name in theirs if name and not _CALLS_NOTHING.match(name))
+        if (any(_names(text, name) for name in own.unlike(entry) if name and not _CALLS_NOTHING.match(name))
                 or _names(text, entry["path"].rpartition("/")[2]) or any(
                     place.get("path") == entry["path"] and (lines := place.get("lines"))
-                    and lines[0] <= entry["lines"][1] and entry["lines"][0] <= lines[1] for place in cited)):
+                    and lines[0] <= entry["lines"][1] and entry["lines"][0] <= lines[1] for place in places)):
             named.add(entry["path"])
-    if not named and any(_may_be_checked_later(sentence, names, set(_CALL.findall(own)))
-                         for one in said for sentence in _SENTENCE.split(one)):
+    if not named and any(map(_may_be_checked_later, _SENTENCE.split(text))):
         named = {"what works on the request later"}
     return sorted(named)
 
@@ -253,21 +250,101 @@ def _names(text: str, name: str) -> bool:
     return bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text))
 
 
+def _ends(full: str, name: str, mark: str = "::") -> bool:
+    return f"{mark}{full}".endswith(f"{mark}{name}")
+
+
+_MENTION = re.compile(r"(?<![\w~:])~?[A-Za-z_]\w*(?:::~?\w+)*")
+_PLACED = re.compile(r"(?:\(\))?`?\s*[(\[,]?\s*(?:at\s+|in\s+)?([\w./-]+\.\w+):(\d+)")
+_OWN = "\x00"  # stands for the asked function, or for what it calls, in the text of an answer
+
+
+class _Own:
+    """Which names in an answer surely mean the asked function, or what it calls, and not the possible code."""
+
+    def __init__(self, asked: Sequence[Mapping[str, Any]], unsure: Sequence[Mapping[str, Any]]) -> None:
+        self.names = [str((record.get("source_subject") or {}).get("name") or "").rpartition(" in ")[2] for record in asked]
+        self.places = [(record.get("reference") or {}).get("locator") or {} for record in asked]
+        self.code = "\n".join(blank(str(record.get("excerpt") or "")) for record in asked)
+        self.short = {simple_name(name) for name in self.names}
+        self.calls = set(_CALL.findall(self.code)) - self.short
+        self.known = set(re.findall(r"\w+", "\n".join([*self.names, self.code]))) - self.short
+        self.unsure = unsure
+        self.shared = self.short & {name for entry in unsure for name in self.unlike(entry)}
+
+    def unlike(self, entry: Mapping[str, Any]) -> set[str]:
+        """The names in the possible code that the asked function doesn't have, and its own name if that code has it too."""
+        return {*entry["name"].split("::"), *_CALL.findall(blank(str(entry.get("text") or "")))} - self.known
+
+    def marked(self, text: str) -> str:
+        text = _THE_FUNCTION.sub(_OWN, text)
+        if any("handl" in name.lower() for name in self.short):
+            text = _THE_HANDLER.sub(_OWN, text)
+        return _MENTION.sub(lambda found: _OWN if self._is_meant(found[0], text[:found.start()], text[found.end():]) else found[0],
+                            text).replace("`", "")
+
+    def _is_meant(self, name: str, before: str, after: str) -> bool:
+        if re.match(r"\.\w", after) or before.endswith(("/", "\\")):
+            return False  # a file
+        if "::" in name:
+            return (any(_ends(own, name) for own in self.names) and not any(_ends(entry["name"], name) for entry in self.unsure)
+                    or simple_name(name) in self.calls and _names(self.code, name))
+        is_code = before.endswith("`") or after.startswith("(") or bool(
+            re.search(r"[A-Z_\d]", name) and (_A_VERB.match(name) or not _BY_OTHERS.fullmatch(name)))
+        if name in self.calls:
+            return is_code
+        if name not in self.short or before.endswith((".", "->")):
+            return False
+        return self._is_at(after) if name in self.shared else is_code
+
+    def _is_at(self, after: str) -> bool:
+        """If the text goes on with a line of the asked function."""
+        return bool(found := _PLACED.match(after)) and not any(
+            _ends(entry["path"], found[1], "/") for entry in self.unsure) and any(
+            _ends(str(place.get("path")), found[1], "/") and (lines := place.get("lines"))
+            and lines[0] <= int(found[2]) <= lines[1] for place in self.places)
+
+
+_THE_FUNCTION = re.compile(r"(?i)\bth(?:e|is) (?:asked )?(?:function|method|routine)\b")
+_THE_HANDLER = re.compile(r"(?i)\bth(?:e|is) handler\b")
+_A_VERB = re.compile(r"(?:Execute|Dispatch|Receive|Consume)\Z")
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n")
-_CHECKS = re.compile(r"(?i)\b(?:re-?|un)?(?:check|validat|verif|authori[sz]|enforc|reject|refus|den(?:y|ies)|guard|compar|ensur|restrict|confirm|"
-                     r"permission|owner|allow|bound|clamp|limit)")
+_CHECK = (r"(?:re-?|un)?(?:check|validat|verif|authori[sz]|enforc|reject|refus|den(?:y|ies)|guard|compar|ensur|restrict|confirm|"
+          r"permission|owner|allow|bound|clamp|limit)")
+_CHECKS = re.compile(rf"(?i)\b{_CHECK}")
 _BY_OTHERS = re.compile(r"(?i)\b(?:queued|later|afterwards?|eventually|then|next|after|once|consum\w*|dispatch\w*|workers?|loops?|threads?|tasks?|"
-                        r"jobs?|callbacks?|tick|frame|receiv\w*|execut\w*|when (?:it|they|the \w+) (?:is|are|gets?|runs?)|process(?:ed|es|ing|or))\b")
-_BY_ITSELF = re.compile(r"(?i)\bth(?:e|is) (?:asked )?(?:function|method|routine)\b|\bbefore (?:it |the \w+ |they )?(?:is |are )?"
-                        r"(?:be(?:ing|come) )?(?:(?:en)?queu|stor|post|put|push|schedul|sav)")
+                        r"jobs?|callbacks?|handlers?|tick|frame|receiv\w*|execut\w*|when (?:it|they|the \w+) (?:is|are|gets?|runs?)|"
+                        r"process(?:ed|es|ing|or))\b")
+_ITS_BRACKET = re.compile(rf"(?i)(?<={_OWN})\s*\((?![^()]*\b{_CHECK})[^()]*\)")
+_PART = re.compile(r"[,:](?=\s)|[;()\u2013\u2014]|\b(?:and|or|but|while|because|as|since|so|whereas|although|though)\b", re.IGNORECASE)
+# What one part of a sentence has to be if it has a word for a check: "Execute checks it", also "[loads it and] checks it",
+_DOES = re.compile(rf"(?i)\s*{_OWN}?(?:\s*\b(?:itself|function|method|first|also|always|\w+ly)\b)*\s*(?:"
+                   r"\b(?:re-?)?(?:checks|validates|verifies|authori[sz]es|enforces|rejects|refuses|denies|guards|compares|ensures|"
+                   r"restricts|confirms|allows|bounds|clamps|limits)\b|"
+                   rf"\b(?:performs|contains|applies|includes)\s+(?!no\b|not\b)(?:\w+\s+){{0,3}}{_CHECK})")
+_GOES_ON = re.compile(r"\s*(?!(?:is|was|its|this|has|does)\b)[a-z]+s\b")
+_ALSO_CHECKED = re.compile(r"(?i)\s*(?:(?:the|its|an?)\s+)?(?:\w+\s+)?(?:owner|ownership|permissions?|limit)[\s.]*\Z")
+_DONE = re.compile(  # "it is checked in Execute", "it is checked before the request is stored"
+    rf"(?i)\b(?:is|are|be|being)\s+(?:\w+ly\s+)?{_CHECK}\w*(?:\s+\w+){{0,3}}?\s+(?:(?:by|in|inside|within)\s+{_OWN}"
+    r"(?=\s*(?:\Z|\.|before\b|(?:in|at|on)\s+lines?\b))|"
+    r"before\s+(?:it|they|the\s+(?:request|message|command|event)s?)\s+(?:is|are)\s+(?:enqueu|stor|post|put|push|schedul))")
+_ALSO_CHECKS = re.compile(r"(?i)\b(?:re-?|un)?(?:check|validat|verif|authori[sz]|enforc|reject|refus|den(?:y|ies)|guard|compar|ensur|confirm|"
+                          r"allow|clamp|limits|restrict)")
 
 
-def _may_be_checked_later(sentence: str, names: Iterable[str], calls: Iterable[str]) -> bool:
+def _may_be_checked_later(sentence: str) -> bool:
+    """If this sentence, in which the asked function is marked, says of any check something else than that it is made there."""
     if not _CHECKS.search(sentence):
         return False
-    own = [simple_name(name) for name in names]
-    handles = any(re.search(r"(?i)handl", name) for name in own)
-    if _BY_OTHERS.search(sentence) or not handles and re.search(r"(?i)\bhandlers?\b", sentence):
+    if _BY_OTHERS.search(sentence):
         return True
-    return not (_BY_ITSELF.search(sentence) or handles and re.search(r"(?i)\bth(?:e|is) handler\b", sentence)
-                or any(_names(sentence, name) for name in (*own, *calls)))
+    goes_on = checked = False  # the asked function is still what the sentence is about, and it has made a check
+    for part in _PART.split(_ITS_BRACKET.sub("", sentence)):
+        goes_on = part.lstrip().startswith(_OWN) or goes_on and bool(_GOES_ON.match(part))
+        does = goes_on and _DOES.match(part)
+        if _CHECKS.search(part) and not (checked and _ALSO_CHECKED.match(part)):
+            found = does or _DONE.search(part)
+            if not found or _ALSO_CHECKS.search(part[:found.start()] + part[found.end():]):
+                return True
+        checked = checked or bool(does)
+    return False

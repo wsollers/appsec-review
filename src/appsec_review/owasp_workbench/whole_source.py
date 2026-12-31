@@ -444,9 +444,9 @@ class WholeSource:
         """If the source has one class of this name, and its body can be read."""
         return self._type(name) is not None
 
-    def declared(self, holder: str, name: str, *, inherited: bool = True) -> list[Place]:
+    def declared(self, holder: str, name: str) -> list[Place]:
         """Where this class, or the nearest of its bases, declares a member of this name."""
-        for level in self.family(holder) if inherited else [[holder]]:
+        for level in self.family(holder):
             found = [place for one in level for place in self._declared(one, name)]
             if found:
                 return found[:_MAX_DECLARED]

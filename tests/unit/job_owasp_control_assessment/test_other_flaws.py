@@ -55,6 +55,29 @@ def test_a_flaw_of_another_kind_is_a_finding_or_keeps_the_answer_open(control, t
         assert other_flaws.finding(answered(text, control))["rationale"] == text
 
 
+@pytest.mark.parametrize("text, kinds", [
+    (INDEX, {"bounds"}),
+    ("The pointer is dereferenced without a null check, a null dereference rather than a buffer overflow.", {"null"}),
+    ("The copy cannot overflow the buffer.", set()),
+    ("An overflow of the buffer is theoretical.", set()),
+    ("The copy can overflow the buffer.", {"bounds"}),
+])
+def test_what_a_text_compares_with_or_rules_out_is_no_flaw_it_reports(text, kinds):
+    assert other_flaws.kinds(text) == kinds
+
+
+@pytest.mark.parametrize("text, gaps, noted", [
+    ("Separately, the copy can overflow the buffer.", [], True),
+    ("The copy can overflow the buffer.", [], False),  # not said to be besides the question
+    ("The copy can overflow the buffer.", [other_flaws.GAP + "it"], True),  # but it kept the answer open
+    ("Separately, the copy cannot overflow the buffer.", [other_flaws.GAP + "it"], False),
+])
+def test_which_limitations_become_a_flaw_of_their_own(text, gaps, noted):
+    found = other_flaws.of_answers("V1.4.1", {"subject": {"name": "Loader::Load"}}, {
+        "assessor": {"limitations": [text], "gaps": gaps}})
+    assert found == ([{"text": text, "kinds": ["bounds"], "said_by": ["assessor"], "lead": True}] if noted else [])
+
+
 def answered(text, control="V1.4.1", second=()):
     cited = {"locator": {"path": "a.cpp", "lines": [3, 4]}}
     apart = {"locator": {"path": "a.cpp", "lines": [30, 40]}}

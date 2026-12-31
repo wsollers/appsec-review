@@ -709,14 +709,6 @@ place once, within the same bounds.
   Otherwise one comparison with a sibling function would lose the defect. If the cited text has a call with the short name of the
   asked function, the answer stays `cannot_verify`, because that call may mean another function; a declaration is no call. The
   second model and the failure check still judge the answer. `satisfied` and `not_applicable` have no such exception.
-- **Links that the text proves.** The code graph misses calls when a build is incomplete, and it has no link from a method to its
-  class. A citation still counts as linked in three cases (`own_links.py`): the body of the function's own class; a method of
-  the same class that is called without an object; and a function that is called with its class or namespace. Nothing else in
-  the whole source may be meant: the class or namespace as written has to end the full name of the definition, namespaces that are
-  left out have to be around the caller, and no `using`, alias or macro may give the name another meaning. A call through an
-  object, or one that a derived class can take over, stays unlinked. So does one that may not run or compile: under a
-  preprocessor condition, in a constant `if (0)`, in what a macro, `assert` or `decltype` is given, or in a lambda. A call that
-  the graph has as only possible stays possible.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -786,8 +778,8 @@ caller with an established call.
 An answer to a question about one operation (a copy, a calculation, a release, a log line) can say that it holds whatever the
 callers pass, for example because all sizes are constants. Such an answer rests on no caller and needs none. This is recognised
 only in a sentence that says that a length matches, equals or is bounded, that ends in "regardless of the callers" (or
-"independent of", "irrespective of"), and that has no negation, doubt, condition or contrast. Any other sentence speaks of callers. A constructor or the
-body of the function's own class doesn't count as a caller that the answer cites.
+"independent of", "irrespective of"), and that has no negation, doubt, condition or contrast. Any other sentence speaks of callers. If the
+question is about a destructor, a constructor of the same class doesn't count as a caller that the answer names.
 
 **The code of each caller must have been given.** A name isn't enough: each of these callers needs its code in what the answer
 was made from, in the first request or in source that was read later. The whole function counts, or, for a long one, the
@@ -1065,8 +1057,9 @@ Three more things are given in such a turn, and only for C and C++:
   a `case` for the constant that the function puts into the request, a function whose address it hands on, or the override of
   an object that it makes. At most four places are given, and `not_shown` names the others that were found. None of these is a
   call, so each is marked `possible`: it can support a failure, but no pass. An answer relies on such code if its rationale,
-  limitations or assumptions name it, its class, its file or something that only its code calls, or if it cites it. A sentence
-  about a check that doesn't clearly say that the asked function makes it counts as well.
+  limitations or assumptions name it, its class, its file or something that only its code calls, or if it cites it. If both
+  functions have the same short name, that name alone counts too, unless the class or a line of the asked function is given
+  with it. A sentence about a check that doesn't clearly say that the asked function makes it counts as well.
 - **Where a released member is used** (`member_uses.py`). If the function releases a member of its class, the turn gives the
   member's declaration, the copy constructor and assignments that the class writes out, and the lines that set the member,
   return it or hand it on: for at most three members, 24 files and 40 lines each. `all_uses` is true only if no other line

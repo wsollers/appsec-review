@@ -73,7 +73,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, member_uses, named_code, other_flaws, own_links, queued, relied_on, switches, unmet_condition
+from . import c_subjects, member_uses, named_code, other_flaws, queued, relied_on, switches, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -2837,7 +2837,6 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         primary = [resolved for _, resolved, check in resolved_citations if check["subject_binding"]]
         primary_identities = {str(subject["reference"]["source_identity"]) for subject in primary}
         second_pass_gaps: list[str] = []
-        whole, cited_records = getattr(resolver, "whole_source", None), [resolved for _, resolved, _ in resolved_citations]
         for relation, resolved, check in resolved_citations:
             try:
                 if not check["subject_binding"]:
@@ -2852,12 +2851,6 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                             bindings.append(linked)
                             continue
                         unsure = possible_links(package.get("call_context"), subject, resolved)
-                        if not unsure and (linked := own_links.binding(whole, subject, resolved, cited_records, [
-                                other for other in cited_records if (
-                                    exact_link(package.get("call_context"), subject, other)
-                                    or reached_link(package, subject, other) or {}).get("kind") == "callee"])):
-                            bindings.append(linked)
-                            continue
                         if not unsure and (caller := known_link(package, subject, resolved)):
                             if caller[0]["match"] == "exact":
                                 bindings.append(caller[1])
