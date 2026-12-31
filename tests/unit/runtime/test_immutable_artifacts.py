@@ -12,6 +12,7 @@ import time
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.interchange import GapCode, artifact_reference_from_mapping, producer_gap
 from appsec_review.runtime import (
     Artifact,
     GraphRunner,
@@ -23,6 +24,7 @@ from appsec_review.runtime import (
 )
 from appsec_review.runtime.artifacts import (
     MAX_STATUS_JSON_BYTES,
+    GapStreamWriter,
     iter_instance_gaps,
     read_instance_status,
     resolve_artifact_inputs,
@@ -398,3 +400,26 @@ def test_topological_restart_invalidates_descendants_and_preserves_upstreams(tmp
             assert curr is not None and curr.name == "attempt_0002"
     finally:
         unseal_tree(tmp_path)
+
+
+RECEIPT = {"path": "data/receipts/one.json", "sha256": "a" * 64, "size_bytes": 7}
+
+
+@pytest.mark.parametrize("given, kept", [
+    ([RECEIPT], [RECEIPT]),
+    ((artifact_reference_from_mapping(RECEIPT),), [RECEIPT]),
+    ([{**RECEIPT, "path": "../one.json"}, RECEIPT, {**RECEIPT, "sha256": "short"}, "one.json", {"path": "one.json"}, None],
+     [RECEIPT]),
+    ([], []), (None, []), (RECEIPT, []), ("one.json", []), (7, []),
+], ids=["valid", "record", "some-invalid", "empty", "none", "not-in-a-list", "text", "number"])
+def test_a_gap_keeps_its_valid_evidence_references_and_its_identity(tmp_path: Path, given: object, kept: list) -> None:
+    gap = producer_gap(GapCode.PRODUCER_FAILED, "the provider refused", unit_id="unit.task", scope_id="cell-1")
+    writer = GapStreamWriter(tmp_path / "gaps.jsonl", job_id="job_alpha")
+    writer.write({**gap, "evidence_refs": given})
+    writer.write({"reason": "without an id of its own", "evidence_refs": given})
+    writer.write({"reason": "without an id of its own"})
+    writer.close()
+
+    first, second = iter_instance_gaps(tmp_path)
+    assert first.as_dict() == {**gap, "evidence_refs": kept}
+    assert second.as_dict()["evidence_refs"] == kept
