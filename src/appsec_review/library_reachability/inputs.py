@@ -98,7 +98,10 @@ def read_run(run_root: Path, resolve: Resolve) -> RunFacts:
     _calls(facts, resolve(CODE_GRAPH_FACTS))
     _entries(facts, resolve(TAG_ASSIGNMENTS))
     _scanner(facts, resolve(ARTIFACT_SECURITY_OBSERVATIONS))
-    for item in resolve(NATIVE_SPDX):
+    documents = resolve(NATIVE_SPDX)
+    if not documents:
+        facts.gap("no_package_list", "libraries", "no library or version is confirmed by the bill of materials")
+    for item in documents:
         document = _json(facts, item.path)
         for row in document.get("packages", ()) if isinstance(document, Mapping) else ():
             if row.get("name") and row.get("versionInfo"):
@@ -297,11 +300,12 @@ def _files(root: Path) -> Iterator[str]:
 # --- facts of earlier jobs ------------------------------------------------------------------------------------
 
 
-def _calls(facts: RunFacts, items: Iterable[ResolvedInput]) -> None:
+def _calls(facts: RunFacts, items: Sequence[ResolvedInput]) -> None:
     found = set()
-    for item in items:
-        if "-call_site-" not in item.path.name:
-            continue
+    shards = [item for item in items if "-call_site-" in item.path.name]
+    if not shards:
+        facts.gap("no_call_index", "source", "calls that only the code graph resolves aren't in the source call tree")
+    for item in shards:
         for name, exact in _rows(facts, item.path, "SELECT e.name,r.exact FROM relations r JOIN entities e ON e.identity=r.source_id WHERE r.kind='CALLS'"):
             caller, arrow, callee = name.partition(" -> ")
             if arrow:
@@ -309,20 +313,23 @@ def _calls(facts: RunFacts, items: Iterable[ResolvedInput]) -> None:
     facts.calls = sorted(found)
 
 
-def _entries(facts: RunFacts, items: Iterable[ResolvedInput]) -> None:
+def _entries(facts: RunFacts, items: Sequence[ResolvedInput]) -> None:
     query = ("SELECT DISTINCT e.name,l.path,l.start_line FROM entities e JOIN relations r ON r.source_id=e.identity "
              "JOIN entities s ON s.identity=r.target_id JOIN locations l ON l.entity_id=s.identity "
              "WHERE e.kind='tag_assignment' AND e.name LIKE 'surface:entry:%'")
-    items = list(items)
     found = {Entry(path, line, tag) for item in items for tag, path, line in _rows(facts, item.path, query) if path and line}
     facts.entries = sorted(found, key=lambda entry: (entry.path, entry.line, entry.tag))
-    if not found:
+    if not items:
+        facts.gap("no_function_tags", "input", "only declared input functions count, no other path can be marked as reached by attacker input")
+    elif not found:
         facts.gap("no_input_functions_recorded", "input", "no path can be marked as reached by attacker input")
 
 
-def _scanner(facts: RunFacts, items: Iterable[ResolvedInput]) -> None:
+def _scanner(facts: RunFacts, items: Sequence[ResolvedInput]) -> None:
     query = "SELECT name,payload_json FROM entities WHERE kind='tool_observation' AND payload_json LIKE '%cve_bin_tool%'"
     seen = set()
+    if not items:
+        facts.gap("no_scanner_results", "vulnerabilities", "vulnerabilities that only the binary scanner reports aren't listed")
     for item in items:
         for name, text in _rows(facts, item.path, query):
             row = json.loads(text)

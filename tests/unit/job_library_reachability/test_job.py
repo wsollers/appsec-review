@@ -114,7 +114,8 @@ def test_a_run_without_build_evidence_names_what_is_missing(tmp_path: Path, monk
     outcome, summary = run.go()
     assert outcome["status"]["terminal_status"] == summary["status"].upper() == "COMPLETED_WITH_GAPS"
     assert summary["metrics"]["answered_share"] is None, "nothing was answered, which isn't the same as nothing vulnerable"
-    assert {"feed_missing", "no_binaries"} <= {gap["gap"] for gap in summary["gaps"]}
+    assert {"feed_missing", "no_binaries", "no_call_index", "no_function_tags", "no_scanner_results", "no_package_list"} <= {
+        gap["gap"] for gap in summary["gaps"]}
     assert run.lines(A.LIBRARY_VULNERABILITIES) == [] and run.gaps()
 
 

@@ -87,6 +87,31 @@ def test_a_second_analysis_reuses_everything_and_says_the_same(product: Path, tm
     assert steps["binary_graphs"]["reused"] == 3 and steps["call_trees"]["reused"] == steps["call_trees"]["items_in"] > 0
 
 
+@pytest.mark.parametrize(("job", "gap"), [
+    ("job_code_graph_index", "no_call_index"), ("job_security_tagging", "no_function_tags"),
+    ("job_artifact_security_analysis", "no_scanner_results"), ("job_dependency_intelligence", "no_package_list")])
+def test_only_an_input_that_is_not_there_is_a_missing_input(tmp_path: Path, job: str, gap: str) -> None:
+    root = support.write_run(tmp_path / "2099-01-01-0001", support.SOURCES, (), listed=GAME, entries=())
+    support._shard(support._output(root, "job_artifact_security_analysis", "artifact_security_observations") / "scan.sqlite", [])
+    (support._output(root, "job_dependency_intelligence", "native_spdx") / "enriched.spdx.json").write_text('{"packages": []}')
+    missing = {"no_call_index", "no_function_tags", "no_scanner_results", "no_package_list"}
+
+    empty = {item.name for item in read_run(root, sealed(root)).gaps}
+    assert not empty & missing and "no_input_functions_recorded" in empty, "these jobs ran and found nothing"
+
+    shutil.rmtree(root / "jobs" / job)
+    gaps = {item.name for item in read_run(root, sealed(root)).gaps}
+    assert gaps & missing == {gap}
+    assert ("no_input_functions_recorded" in gaps) == (gap != "no_function_tags"), "untagged isn't the same as tagged without a hit"
+
+
+def test_a_code_graph_without_a_call_shard_is_a_missing_call_index(tmp_path: Path) -> None:
+    root = support.write_run(tmp_path / "2099-01-01-0001", support.SOURCES, (), listed=GAME)
+    folder = support._output(root, "job_code_graph_index", "code_graph_facts")
+    (folder / "graph-call_site-0.sqlite").rename(folder / "graph-0-database.sqlite")
+    assert "no_call_index" in {item.name for item in read_run(root, sealed(root)).gaps}
+
+
 @needs_gcc
 def test_missing_feeds_are_gaps_not_clean_results(product: Path, tmp_path: Path) -> None:
     shutil.rmtree(tmp_path / "feeds")

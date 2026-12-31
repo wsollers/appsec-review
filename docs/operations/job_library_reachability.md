@@ -194,9 +194,9 @@ Source: [job](../../src/appsec_review/jobs/job_library_reachability/job.py),
 
 ### `analyse`
 
-1. Read the accepted outputs of the run. A missing input doesn't stop the job. Without build source, binaries, a source listing,
-   link information or tagged input functions there is a gap. Without scanner results, package versions or calls from the code
-   index there is none, so check those by hand.
+1. Read the accepted outputs of the run. A missing input doesn't stop the job, but each one is a gap that says what the result
+   lacks: build source, binaries, build workspace, source listing, call index, function tags, scanner results or package list. An
+   input that is there and holds nothing is no gap, except when no function is tagged as receiving untrusted data.
 2. Take the newest snapshot of each vulnerability feed, check it against its receipt and pin it for this run. A feed that
    fails the check isn't used and is a gap.
 3. Set the number of workers from `processes`, the free memory and the cores.
@@ -336,7 +336,11 @@ A gap never means that the product is safe. The most important ones:
 | `fix_commits_missing` | The pinned file of fix commits is absent or doesn't match its hash | Restore it, or run the refresh |
 | `declared_input_function_not_found`, `declared_input_function_uncertain` | A declared entry point was found nowhere, or can't be tied to one function. It counts not at all, or only as possible | Correct the entry's path or function |
 | `program_store_unusable` | The whole-program store can't be read. The result is the same as without it | Export it again |
-| `no_input_functions_recorded` | No function of the run is tagged as receiving untrusted data | Every path stays "input unproven" |
+| `no_function_tags` | `job_security_tagging` has no accepted output, so it isn't known which functions receive untrusted data | Rerun that job, or declare the entry points |
+| `no_input_functions_recorded` | The functions were tagged, and none of them receives untrusted data | Every path stays "input unproven" |
+| `no_call_index` | `job_code_graph_index` has no accepted call index. The source call tree lacks the calls that only CodeQL resolves | Rerun that job |
+| `no_scanner_results` | `job_artifact_security_analysis` has no accepted output, so CVEs that only the scanner finds are missing | Rerun that job |
+| `no_package_list` | `job_dependency_intelligence` has no accepted SPDX document, so it confirms no library or version | Rerun that job |
 | `analysis_failed` | The analysis stopped. The job still seals a `degraded` result, without metrics | See the log |
 
 ## Telemetry
