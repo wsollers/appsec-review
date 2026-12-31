@@ -30,8 +30,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L139) |
-| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L103) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L141) |
+| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L104) |
 
 ### Accepted input declarations
 
@@ -204,8 +204,8 @@ The context and the network can be those of the [Windows CodeQL container](codeq
 | `tool_sha256` | empty | SHA-256 of `peelf-index.exe` in the image. Another file isn't started. |
 | `isolation` | `process` | `process` or `hyperv`. |
 | `threads` | 6 | Threads of the tool. |
-| `memory_mb` | 8192 | Memory limit of the container. Also the memory that must be free on the host before the export starts. |
-| `memory_wait_seconds` | 3600 | How long a container waits for that memory. |
+| `memory_mb` | 8192 | Memory limit of the container. An export starts when the host has 6 GB of free memory, because it needs far less than the limit. |
+| `memory_wait_seconds` | 3600 | How long the exports of one run wait, together, for that free memory. After that, a binary that finds less is not read, and a gap names it. |
 | `free_disk_mb` | 61440 | Space that must be free for the index before each export. An export that writes more is ended. |
 | `timeout_seconds` | 14400 | Time for the export of one binary. |
 | `total_timeout_seconds` | 43200 | After this time no further binary is started. |

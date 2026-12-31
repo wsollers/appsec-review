@@ -58,7 +58,8 @@ def _selection(job: JobContext, settings: LinkedBinarySettings) -> Selection:
             f"no linked binary was read, because the build's receipts can't be used: {type(exc).__name__}: {exc}"[:400]])
 
 
-def _index(unit: UnitContext, binary: Binary, settings: LinkedBinarySettings, number: int, memory_mb: int) -> dict[str, Any]:
+def _index(unit: UnitContext, binary: Binary, settings: LinkedBinarySettings, number: int, memory_mb: int,
+           wait_seconds: int) -> dict[str, Any]:
     """The summary's row about one binary."""
     job = unit.job
     row: dict[str, Any] = {
@@ -78,7 +79,7 @@ def _index(unit: UnitContext, binary: Binary, settings: LinkedBinarySettings, nu
                 Reservation(1, _HOST_MB + resources.staging_memory_mb), events=job.events, action="linked_binary_index.container",
                 timeout_seconds=settings.total_timeout_seconds, unit_id=unit.unit_id, scope_id=binary.database):
             result, recording = container.run(binary, settings, folder, unit_id=unit.unit_id, memory_mb=memory_mb,
-                                              progress=folder / "progress.log", started=running)
+                                              wait_seconds=wait_seconds, progress=folder / "progress.log", started=running)
     except Exception as exc:
         raise_machine_fault(exc)
         result, recording = {"outcome": CONTAINER_FAILED, "reason": f"{type(exc).__name__}: {exc}"[:1000]}, None
@@ -112,12 +113,13 @@ def _run(unit: UnitContext) -> dict[str, Any]:
             memory_mb = container.host_memory_mb(settings)
         except Exception as exc:    # Each container says for itself why it doesn't start.
             raise_machine_fault(exc)
-        started = time.monotonic()
+        started, waiting = time.monotonic(), float(settings.memory_wait_seconds)
         for number, binary in enumerate(found.binaries, 1):
             if time.monotonic() - started >= settings.total_timeout_seconds:
                 found.left_out.extend((item.image.name, OUT_OF_TIME) for item in found.binaries[number - 1:])
                 break
-            rows.append(_index(unit, binary, settings, number, memory_mb))
+            rows.append(_index(unit, binary, settings, number, memory_mb, int(waiting)))
+            waiting = max(0.0, waiting - rows[-1].get("host_memory", {}).get("waited_seconds", 0.0))
     gaps = [*found.gaps, *left_out_gaps(found.left_out), *filter(None, map(_gap, rows))]
     return {"enabled": True, "windows_build": found.windows_build, "binaries": rows,
             "left_out": [{"path": name, "reason": reason} for name, reason in sorted(found.left_out)], "gaps": gaps}

@@ -43,17 +43,19 @@ def host_memory_mb(settings: LinkedBinarySettings) -> int:
     return int(total) // 1024 ** 2 if total.isdigit() else 0
 
 
-def _request(binary: Binary, settings: LinkedBinarySettings, memory_mb: int) -> dict[str, Any]:
+def _request(binary: Binary, settings: LinkedBinarySettings, memory_mb: int, wait_seconds: int) -> dict[str, Any]:
     return {
         "tool": TOOL, "tool_sha256": settings.tool_sha256, "seconds": settings.timeout_seconds, "threads": settings.threads,
         "binary": binary.image.file_name, "binary_sha256": binary.image.sha256,
         "symbols": binary.symbols.file_name, "symbols_sha256": binary.symbols.sha256,
-        "disk_mb": settings.free_disk_mb, "ram_mb": settings.memory_mb, "enough_ram_mb": settings.memory_mb,
-        "memory_wait_seconds": settings.memory_wait_seconds, "memory_overhead_mb": 0, "host_memory_mb": memory_mb,
+        "disk_mb": settings.free_disk_mb, "ram_mb": settings.memory_mb,
+        # The limit leaves room. An export needs far less, so it doesn't wait until the host has all of that free.
+        "enough_ram_mb": min(settings.memory_mb, pack_runner.LEAST_MB),
+        "memory_wait_seconds": wait_seconds, "memory_overhead_mb": 0, "host_memory_mb": memory_mb,
         "windows_host": settings.isolation != "hyperv"}
 
 
-def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, unit_id: str, memory_mb: int,
+def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, unit_id: str, memory_mb: int, wait_seconds: int,
         progress: Path, started: Callable[[str], None] = lambda name: None) -> tuple[dict[str, Any], Path | None]:
     """How the export of one binary ended, and its recording if there is one. ``folder`` must be new.
 
@@ -61,7 +63,7 @@ def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, unit_id
     """
     folder.mkdir(parents=True)
     request = folder / index_runner.REQUEST
-    request.write_text(json.dumps(_request(binary, settings, memory_mb), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    request.write_text(json.dumps(_request(binary, settings, memory_mb, wait_seconds), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     client = _WindowsDockerClient(settings, time.monotonic() + _TRANSFER_SECONDS)
     if (found := client.verify_daemon_and_image()) != settings.docker_image_id:
         raise ValueError(f"the image {settings.docker_image} has the ID {found}, not the configured one")
@@ -85,7 +87,7 @@ def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, unit_id
         windows_runtime._send(client, container_id, [(path, f"{index_runner.STAGED}/{path.name}") for path in inputs])
         client.checked("start", container_id)
         started(name)
-        limit = settings.memory_wait_seconds + settings.timeout_seconds + _READING_SECONDS
+        limit = wait_seconds + settings.timeout_seconds + _READING_SECONDS
         code = windows_runtime._wait(client, container_id, time.monotonic() + limit, progress)
         client.deadline = time.monotonic() + _TRANSFER_SECONDS
         for stream, content in zip(("stdout", "stderr"), windows_runtime._logs(client, container_id), strict=True):
