@@ -29,7 +29,7 @@ from appsec_review.graph.contract import (
     fact_identity,
 )
 from appsec_review.guidance import load_persona_covers, load_registry
-from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.inference import ModelResult, ProviderError, ReviewModelRequest
 from appsec_review.inference.recording import request_key
 from appsec_review.jobs import job_poc_generation  # noqa: F401 - slow import that run_lane makes on first use
 from appsec_review.jobs.job_inference_security_review import teams
@@ -58,18 +58,21 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.review.adjudication import DecidingRow
+from appsec_review.review.asked_source import next_source
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, Lane, Role
 from appsec_review.review.streaming_pipeline import AtomicMaildirSpool
 from appsec_review.review.teams import ReviewTeamSemaphore
+from appsec_review.review.value_checks import CHECK, Spot
 from appsec_review.storage import file_sha256
 from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "target-sha256:" + "9" * 64
 TURN_SCHEMA = "appsec-review/worker-turn/1"
+_POINTS = ("affected_construct", "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard")
 
 
 @pytest.fixture(autouse=True)
@@ -1669,3 +1672,97 @@ def test_claim_of_a_stopped_package_settles_without_hanging_its_worker(
     assert claim_state.settled and not claim_state.inflight_token_held
     assert released == ["claim-1"]
     assert reasons == ["aborted"]
+
+
+_LEFT_OUT = Spot(CHECK, "src/isolated_svc.cpp", 2, "isolated_parse", (1, 3), ("raw_input",), entry=True)
+
+
+@pytest.mark.parametrize("case, looks, state, unread", [
+    ("confirms", 2, ClaimState.CONFIRMED, None),
+    ("undecided_at_first", 2, ClaimState.CONFIRMED, None),
+    ("no_room_again", 2, ClaimState.CONFIRMED, "named"),
+    ("second_look_fails", 2, ClaimState.SUPPORTED, "blocks"),
+    ("rejects", 1, ClaimState.INSUFFICIENT_EVIDENCE, "blocks"),
+    ("in_no_index", 1, ClaimState.SUPPORTED, "blocks"),
+    ("no_budget", 1, ClaimState.SUPPORTED, "blocks"),
+    ("nothing_left_out", 1, ClaimState.CONFIRMED, None),
+])
+def test_a_check_left_out_for_room_gets_one_more_look_without_any_reanalysis(
+    tmp_path: Path, multi_hop_fixture: Mapping[str, Any], shared_review_assets: Mapping[str, Any],
+    monkeypatch: pytest.MonkeyPatch, case: str, looks: int, state: ClaimState, unread: str | None,
+) -> None:
+    ids = multi_hop_fixture["ids"]
+    first_context = teams.claim_context
+
+    def context(*args: Any, **options: Any) -> Any:
+        found = first_context(*args, **options)
+        change = {"hidden": ("limit_of() is in no index",)} if case == "in_no_index" else {"spots": (_LEFT_OUT,)}
+        return found if case == "nothing_left_out" else replace(
+            found, checks=replace(found.checks, values=("raw_input",), **change))
+
+    monkeypatch.setattr(teams, "claim_context", context)
+    if case == "no_room_again":
+        monkeypatch.setattr(teams, "next_source", lambda *args, **options: next_source(*args, **{**options, "room": 10}))
+    seen: list[ReviewModelRequest] = []
+    ctx: ReviewContext
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        def answer(action: str, **body: Any) -> ModelResult:
+            return ModelResult(proposal={"schema": TURN_SCHEMA, "action": action, **body}, input_tokens=9, output_tokens=9)
+
+        inp = req.task_input["input"]
+        if not req.transcript:
+            seen.append(req)
+        if req.role == Role.HYPOTHESIS_HUNTER.value:
+            here = ids["sym_router"]
+            return answer("final", result={"claims": [{
+                "id": "c", "leads": [], "cwe": "CWE-89", "security_predicate": "sql_injection", "statement": "Unchecked.",
+                "affected": [here], "support": {name: [here] for name in _POINTS}}]})
+        if req.role == Role.BLUE_TEAM_REFUTER.value:
+            return answer("final", result={"stance": "qualifies", "predicate": "missing_or_ineffective_guard",
+                                           "cites": [inp["claim"]["affected"][0]["label"]], "why": "Elsewhere perhaps."})
+        if req.role == Role.ADJUDICATION_JUDGE.value:
+            side = next(name for name, value in inp["sides"].items() if value["stance"] == "supports")
+            return answer("final", result={"verdict": side, "per_predicate": {}, "reason": "Holds."})
+        if not req.transcript:
+            return answer("retrieve", requests=[{"tool": "find", "parameters": {"identity": ids[name]}}
+                                                for name in ("sym_router", "entry_router")])
+        look = sum(item.role == req.role for item in seen)
+        if case == "no_budget":
+            monkeypatch.setattr(teams, "_can_afford_cell_turn", lambda *_args, **_options: False)
+        if case == "second_look_fails" and look == 2:
+            raise ProviderError("invalid_response", retryable=False)
+        label = inp["claim"]["hypothesis"]["affected_labels"][0]
+        points = {name: {"stance": "supports", "cites": [label], "why": "Read."} for name in _POINTS}
+        disposition = "confirmed"
+        if case == "undecided_at_first" and look == 1:
+            disposition = "insufficient_evidence"
+            points["missing_or_ineffective_guard"] = {"stance": "unresolved", "cites": [], "why": "The check is not shown."}
+        if case == "rejects":
+            disposition = "contradicted"
+            points["missing_or_ineffective_guard"] = {"stance": "contradicts", "cites": [label], "why": "It is checked."}
+        return answer("final", result={"disposition": disposition, "why": "Read.", "per_predicate": points})
+
+    settings = _configure_settings(shared_review_assets["base_settings"], review_teams=1, max_reanalysis_bounces=0)
+    scope = (*multi_hop_fixture["src_ids"].values(), *ids.values())
+    ctx = _build_ctx(tmp_path / "run", multi_hop_fixture, shared_review_assets, settings, infer, admitted_scope_entities=scope)
+    package = _make_hunt_work(multi_hop_fixture, "hunt_pkg-left-out", rel_path="src/auth_router.cpp", fn_id=ids["sym_router"],
+                              fn_name="route_query", entry_id=ids["entry_router"])
+    result = run_team(ctx, package, launch=True)
+
+    asked = [req.role for req in seen]
+    assert [asked.count(role.value) for role in (
+        Role.HYPOTHESIS_HUNTER, Role.BLUE_TEAM_REFUTER, Role.ADJUDICATION_JUDGE)] == [1, 2, int(case != "no_budget")]
+    questions = [req.task_input["input"] for req in seen if req.role == Role.INDEPENDENT_VERIFIER.value]
+    assert len(questions) == looks == 1 + sum(event.stage == "checks_handed_over" for event in result.stage_transitions)
+    assert "external_unknown_helper" not in json.dumps(questions[0])
+    assert ("external_unknown_helper" in json.dumps(questions[-1])) == (looks == 2 and case != "no_room_again")
+
+    [(_claim, _relations, adjudication)] = _claim_adjudications(
+        ctx, replace(package, entities=tuple(result.package_entities or ())), result)
+    elsewhere = adjudication.checks_elsewhere or {}
+    place = "limit_of() is in no index" if case == "in_no_index" else "src/isolated_svc.cpp:2 in isolated_parse"
+    assert adjudication.state is state
+    assert (place in json.dumps(elsewhere.get("not_read", ()))) == (unread == "named")
+    assert (place in elsewhere.get("unread", ())) == (unread == "blocks" and case != "rejects")
+    assert (adjudication.verifier_objection is not None) == (case == "rejects")

@@ -42,8 +42,9 @@ from appsec_review.review.models import (
     Predicate,
     Role,
 )
-from appsec_review.review.verifier_facts import unread_places
+from appsec_review.review.verifier_facts import VerifierFacts, unread_places
 from appsec_review.review.verifier_models import machine_check_missing
+from appsec_review.review.verifier_pair import PanelOutcome, VerifierResult
 from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -561,6 +562,23 @@ def evaluate_reanalysis_eligibility(
 
     ordered_triggers = tuple(sorted(set(triggers), key=lambda item: item.value))
     return ReanalysisDecision(True, None, ordered_triggers, unresolved_required, digest)
+
+
+def checks_owed(adjudication: Adjudication, facts: VerifierFacts | None, *, handed: bool) -> bool:
+    """Whether the verifiers get one more look because a request had no room for a check that decides the claim.
+
+    No reanalysis setting limits this look, since a claim must not stay open only for our own want of room. A claim has it
+    once (``handed``). It is of no use when a verifier rejects the claim, or when no index has the check.
+    """
+    if handed or facts is None or not set(facts.unread) - set(facts.in_no_index):
+        return False
+    if adjudication.verifier_objection is not None or adjudication.deciding_row not in {
+            DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:
+        return False
+    panel = adjudication.verifier_panel
+    return panel is None or (
+        panel["outcome"] not in {PanelOutcome.DIFFERENT_FAULTS, PanelOutcome.ONLY_FINDERS}
+        and all(row["result"] in {VerifierResult.CONFIRM, VerifierResult.UNDECIDED} for row in panel["verifiers"]))
 
 
 # ------------------------------------------------------------------------------------------------

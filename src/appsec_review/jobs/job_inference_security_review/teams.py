@@ -77,7 +77,7 @@ BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
     EntityKind.BINARY_FUNCTION, EntityKind.BINARY_CALL_SITE, EntityKind.BINARY_IMPORT, EntityKind.BINARY_STRING))
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.adjudication import adjudicate
+from appsec_review.review.adjudication import Adjudication, adjudicate
 from appsec_review.review.capability import (
     EXPAND_TOOL,
     NAVIGATION_TOOLS,
@@ -246,6 +246,7 @@ from appsec_review.review.streaming_pipeline import (
     SpoolTicketRef,
     StageTransitionEvent,
     _StageWorkEnvelope,
+    checks_owed,
     compute_claim_evidence_digest,
     evaluate_reanalysis_eligibility,
     sanitize_reanalysis_questions,
@@ -5406,6 +5407,7 @@ class _StreamingClaimState:
     reachability: Any = None                    # what the gate found; None when it did not look
     judged: tuple[Mapping[str, Any], ...] = ()  # the places at which it looked
     verifier_sources: dict[int, _VerifierSource] = field(default_factory=dict)      # by round
+    handover_round: int | None = None           # only the verifiers look in it, see ``_hand_over_checks``
     judge_runs: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = field(default_factory=list)
     unselected_judging: dict[str, Any] | None = None
     provisional_verdicts: list[JudgeVerdict] = field(default_factory=list)
@@ -5507,6 +5509,7 @@ class _StreamingPackageState:
     bounce_fulfillment_counts: dict[int, tuple[int, int]] = field(default_factory=dict)
     selective_bounced_once: bool = False
     max_executed_bounce: int = 0
+    max_reanalysed_bounce: int = 0              # later rounds only handed checks over to verifiers
     entered_team_body: bool = False
     failed_early: bool = False
     discovery_finished: bool = False
@@ -7824,6 +7827,8 @@ def _on_streaming_verify_refute_inner(
             cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
             widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
             origin_red_actors = tuple(_actor(c) for c in cs.canonical_red_cells_up_to(bounce_index))
+            handover = cs.handover_round == bounce_index
+            blues_before = cs.verifier_runs[-1][1] if cs.verifier_runs else ()
 
         teams_cfg = ctx.settings.teams
         claim_view, added = _claim_view_for_bounce(
@@ -7840,7 +7845,7 @@ def _on_streaming_verify_refute_inner(
             "package": document,
         }
         blues: tuple[_Cell, ...] = ()
-        if teams_cfg.blue_per_team > 0:
+        if teams_cfg.blue_per_team > 0 and not handover:
             blues = (
                 _cell(
                     ctx,
@@ -7958,7 +7963,8 @@ def _on_streaming_verify_refute_inner(
             for cell in (*blues, *verifiers):
                 _record(result, cell)
             cs = pkg_state.claims_by_id[claim_id]
-            cs.blue_runs.append((bounce_index, blues))
+            if not handover:
+                cs.blue_runs.append((bounce_index, blues))
             for narr in blue_narrs:
                 cs.round_narratives.append((bounce_index, narr))
             for rel in (*blue_found_all, *(rel for check in checked for rel in check.found)):
@@ -7976,7 +7982,8 @@ def _on_streaming_verify_refute_inner(
             for check in checked:
                 if check.blind:
                     cs.blind_verifier_cell_ids.add(check.cell.cell_id)
-                cs.verifier_runs.append((bounce_index, blues, check.cell, check.found, check.independent))
+                cs.verifier_runs.append((bounce_index, blues_before if handover else blues, check.cell, check.found,
+                                         check.independent))
 
         handle.record_transition(
             "verify_refute_completed",
@@ -8133,6 +8140,71 @@ def _synthesize_missing_predicate_requests(
     return synthesized
 
 
+def _has_reusable_cells(ctx: ReviewContext, pkg_state: _StreamingPackageState) -> bool:
+    return _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
+        getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None)
+
+
+def _verifiers_affordable(ctx: ReviewContext, pkg_state: _StreamingPackageState) -> bool:
+    """Whether the budget still has room for a turn of each verifier."""
+    if _is_aborted(ctx):
+        return False
+    if _has_reusable_cells(ctx, pkg_state):
+        return True
+    return bool(getattr(ctx, "allow_new_calls", True)) and all(
+        not getattr(profile, "enabled", True)
+        or _can_afford_cell_turn(ctx.budget, input_tokens=profile.max_input_tokens, output_tokens=profile.max_output_tokens,
+                                 replay=os.environ.get(MODE_ENVIRONMENT) == "replay")
+        for profile in _verifier_profiles(ctx, lane=pkg_state.work.lane))
+
+
+def _hand_over_checks(
+    coord: _StreamingCoordinator,
+    pkg_state: _StreamingPackageState,
+    claim_id: str,
+    handle: PipelineHandle,
+    decision: Adjudication,
+    facts: VerifierFacts | None,
+    *,
+    bounce_index: int,
+) -> bool:
+    """Start round ``bounce_index`` for the verifiers alone when ``checks_owed``; ``False`` when there is no such round.
+
+    Takes the package lock itself.
+    """
+    with pkg_state.lock:
+        cs = pkg_state.claims_by_id[claim_id]
+        source = cs.verifier_sources.get(bounce_index - 1)
+        if cs.handover_round is not None or source is None or not checks_owed(
+                decision, facts, handed=source.context.checks.handed):
+            return False
+    if not _verifiers_affordable(pkg_state.ctx, pkg_state):
+        return False
+    with pkg_state.lock:
+        cs.handover_round = bounce_index
+        entities = cs.entities_by_bounce.setdefault(
+            bounce_index, cs.entities_by_bounce.get(bounce_index - 1, pkg_state.initial_work.entities))
+        cs.extra_widened_by_bounce.setdefault(bounce_index, cs.extra_widened_by_bounce.get(bounce_index - 1, ()))
+        pkg_state.max_executed_bounce = max(pkg_state.max_executed_bounce, bounce_index)
+        pkg_state.entities_by_round[bounce_index] = tuple(sorted(
+            {*pkg_state.entities_by_round.get(bounce_index, pkg_state.initial_work.entities), *entities}))
+    handle.record_transition(
+        "checks_handed_over", claim_id, package_id=pkg_state.work.package_id, bounce_index=bounce_index,
+        detail=f"{len(set(facts.unread) - set(facts.in_no_index))} places" if facts is not None else "",
+    )
+    handle.submit_verify_refute(
+        (pkg_state, claim_id, bounce_index),
+        bounce_index=bounce_index,
+        spool_payload={
+            "kind": "verify_refute",
+            "package_id": pkg_state.work.package_id,
+            "claim_id": claim_id,
+            "bounce_index": bounce_index,
+        } if coord.spool is not None else None,
+    )
+    return True
+
+
 def _on_streaming_judge_settle(
     coord: _StreamingCoordinator,
     payload: tuple[_StreamingPackageState, str, int],
@@ -8170,13 +8242,14 @@ def _on_streaming_judge_settle_inner(
             claim_ents = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
             cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
             widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
+            handover = cs.handover_round == bounce_index
 
         judge_settings = ctx.settings.judge
         plans: list[_JudgePlan] = []
         unselected_entry: dict[str, Any] | None = None
         disabled_gap: Gap | None = None
 
-        if judge_settings is not None:
+        if judge_settings is not None and not handover:
             judge_profile = _profile_for(ctx, Role.ADJUDICATION_JUDGE)
             if not judge_profile.enabled:
                 unselected_entry = {"selected": False, "reason": "model_profile_disabled"}
@@ -8432,37 +8505,14 @@ def _on_streaming_judge_settle_inner(
 
         red_role = Role.RED_TEAM_ANALYST if pkg_state.work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
         red_prof = _profile_for(ctx, red_role, lane=pkg_state.work.lane)
-        verifier_profiles = _verifier_profiles(ctx, lane=pkg_state.work.lane)
-        replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
-        has_reusable = _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
-            getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None
-        )
-        budget_allows = (
-            not _is_aborted(ctx)
-            and (bool(getattr(ctx, "allow_new_calls", True)) or has_reusable)
-            and (
-                has_reusable
-                or (
-                    (
-                        not getattr(red_prof, "enabled", True)
-                        or _can_afford_cell_turn(
-                            ctx.budget,
-                            input_tokens=red_prof.max_input_tokens,
-                            output_tokens=red_prof.max_output_tokens,
-                            replay=replay,
-                        )
-                    )
-                    and all(
-                        not getattr(ver_prof, "enabled", True)
-                        or _can_afford_cell_turn(
-                            ctx.budget,
-                            input_tokens=ver_prof.max_input_tokens,
-                            output_tokens=ver_prof.max_output_tokens,
-                            replay=replay,
-                        )
-                        for ver_prof in verifier_profiles
-                    )
-                )
+        budget_allows = _verifiers_affordable(ctx, pkg_state) and (
+            _has_reusable_cells(ctx, pkg_state)
+            or not getattr(red_prof, "enabled", True)
+            or _can_afford_cell_turn(
+                ctx.budget,
+                input_tokens=red_prof.max_input_tokens,
+                output_tokens=red_prof.max_output_tokens,
+                replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
             )
         )
 
@@ -8480,23 +8530,21 @@ def _on_streaming_judge_settle_inner(
         with pkg_state.lock:
             pkg_state.claims_by_id[claim_id].prior_digests.add(elig.evidence_digest)
 
+        def settle(stop_reason: str) -> None:
+            if not _hand_over_checks(coord, pkg_state, claim_id, handle, decision, verifier_answers["verifier_facts"],
+                                     bounce_index=bounce_index + 1):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason=stop_reason
+                )
+
         if not elig.eligible:
-            _settle_streaming_claim(
-                coord,
-                pkg_state,
-                claim_id,
-                handle,
-                bounce_index=bounce_index,
-                stop_reason=elig.stop_reason or "settled",
-            )
+            settle(elig.stop_reason or "settled")
             return
 
         # Legacy selective_followup_enabled compatibility (max_reanalysis_bounces == 0).
         if max_bounces == 0 and selective_followup:
             if not claim_pending:
-                _settle_streaming_claim(
-                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="no_pending_requests"
-                )
+                settle("no_pending_requests")
                 return
             with pkg_state.lock:
                 if pkg_state.selective_bounced_once:
@@ -8504,14 +8552,7 @@ def _on_streaming_judge_settle_inner(
                 else:
                     already_selective = False
             if already_selective:
-                _settle_streaming_claim(
-                    coord,
-                    pkg_state,
-                    claim_id,
-                    handle,
-                    bounce_index=bounce_index,
-                    stop_reason="selective_followup_already_used",
-                )
+                settle("selective_followup_already_used")
                 return
 
         max_req_limit = ctx.settings.red_output.max_evidence_requests
@@ -8584,27 +8625,13 @@ def _on_streaming_judge_settle_inner(
             )
             decisions = select_packages_for_followup_round([pkg_input], max_followup_packages=1)
             if not decisions or not decisions[0].selected:
-                _settle_streaming_claim(
-                    coord,
-                    pkg_state,
-                    claim_id,
-                    handle,
-                    bounce_index=bounce_index,
-                    stop_reason="selective_followup_not_selected",
-                )
+                settle("selective_followup_not_selected")
                 return
             with pkg_state.lock:
                 already_used = pkg_state.selective_bounced_once
                 pkg_state.selective_bounced_once = True
             if already_used:
-                _settle_streaming_claim(
-                    coord,
-                    pkg_state,
-                    claim_id,
-                    handle,
-                    bounce_index=bounce_index,
-                    stop_reason="selective_followup_already_used",
-                )
+                settle("selective_followup_already_used")
                 return
 
         raw_questions: list[str] = [
@@ -8721,6 +8748,7 @@ def _on_streaming_reanalysis_inner(
             )
             pkg_state.last_bounce_added_entities = newly_added_entities
             pkg_state.max_executed_bounce = max(pkg_state.max_executed_bounce, next_b)
+            pkg_state.max_reanalysed_bounce = max(pkg_state.max_reanalysed_bounce, next_b)
             existing_round_ents = set(pkg_state.entities_by_round.get(next_b, pkg_state.initial_work.entities))
             pkg_state.entities_by_round[next_b] = tuple(sorted(existing_round_ents | set(claim_widened_entities)))
 
@@ -9038,23 +9066,21 @@ def _on_streaming_reanalysis_inner(
             updated_rels = list(cs.all_relations.values())
             prior_digests = set(cs.prior_digests)
 
+        def settle(stop_reason: str) -> None:
+            if not _hand_over_checks(coord, pkg_state, claim_id, handle, prev_decision, verifier_answers["verifier_facts"],
+                                     bounce_index=next_b):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason=stop_reason
+                )
+
         if not red_ok:
-            _settle_streaming_claim(
-                coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="reanalysis_red_failed"
-            )
+            settle("reanalysis_red_failed")
             return
 
         new_digest = compute_claim_evidence_digest(updated_claim, updated_rels)
         max_bounces = int(getattr(ctx.settings.rounds, "max_reanalysis_bounces", 0))
         if max_bounces > 0 and new_digest in prior_digests and not newly_added_entities:
-            _settle_streaming_claim(
-                coord,
-                pkg_state,
-                claim_id,
-                handle,
-                bounce_index=next_b,
-                stop_reason="unchanged_evidence_digest",
-            )
+            settle("unchanged_evidence_digest")
             return
 
         handle.submit_verify_refute(
@@ -9317,7 +9343,8 @@ def _finalize_streaming_package(
             result.gaps.append(g)
         result.obligations = snap_team.obligations
         last_known = known
-        stable = stable + 1 if fp == previous_fp else 0
+        if r_idx <= pkg_state.max_reanalysed_bounce or fp != previous_fp:   # checks handed over are no further search
+            stable = stable + 1 if fp == previous_fp else 0
         previous_fp = fp
         round_doc: dict[str, Any] = {
             "round": r_idx,
@@ -9359,7 +9386,7 @@ def _finalize_streaming_package(
         stop = "lane_aborted"
     elif stable >= ctx.settings.rounds.stable_rounds_required:
         stop = "stable"
-    elif max_r == 0 and round_exhausted is not None:
+    elif pkg_state.max_reanalysed_bounce == 0 and round_exhausted is not None:
         stop = str(round_exhausted)
     else:
         stop = "max_rounds"

@@ -58,6 +58,7 @@ from appsec_review.review.independent_club import (
 from appsec_review.review.ledger import Projection
 from appsec_review.review.models import Predicate, Role, SecurityPredicate
 from appsec_review.review.scope import AcceptedScope, SourceFile
+from appsec_review.review.value_checks import CHECK, Spot
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_json, file_sha256
@@ -1198,3 +1199,71 @@ def test_a_place_named_as_missing_starts_a_round_only_when_its_source_can_be_giv
         assert {row["path"] for row in rows} == {"src/service/limits.cpp"}
         assert {1, 2, 3} <= lines_shown([*given["module_source_excerpts"], *rows])["src/service/limits.cpp"]
         assert all(re.match(r"\d+\| ", line) for row in rows for line in row["excerpt"].split("\n"))
+
+
+@pytest.mark.parametrize(("case", "looks", "row", "unread"), [
+    ("confirms", 2, "r5_confirmed", None),
+    ("two_verifiers", 2, "r5_confirmed", None),
+    ("no_room_again", 2, "r5_confirmed", "named"),
+    ("second_look_fails", 2, "r6_supported", "blocks"),
+    ("rejects", 1, "r4_direct_contradiction", None),
+    ("in_no_index", 1, "r6_supported", "blocks"),
+    ("nothing_left_out", 1, "r5_confirmed", None),
+])
+def test_a_check_left_out_for_room_gets_one_more_look_without_any_reanalysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, looks: int, row: str, unread: str | None,
+) -> None:
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=0, other_files={
+        "src/service/limits.cpp": "int command_allowed(const char* cmd) {\n    return cmd != nullptr;\n}\n"})
+    first_context = club_bridge.claim_context
+
+    def context(*args: Any, **options: Any) -> Any:
+        found = first_context(*args, **options)
+        change = {"hidden": ("limit_of() is in no index",)} if case == "in_no_index" else {"spots": (
+            Spot(CHECK, "src/service/limits.cpp", 2, "command_allowed", (1, 3), ("cmd",), entry=True),)}
+        return found if case == "nothing_left_out" else replace(found, checks=replace(found.checks, values=("cmd",), **change))
+
+    monkeypatch.setattr(club_bridge, "claim_context", context)
+    if case == "no_room_again":
+        monkeypatch.setattr(club_bridge, "handed_source_room", lambda *args, **options: 10)
+    settings, verifiers = fx["settings"], 1
+    if case == "two_verifiers":
+        verifier, verifiers = settings.profile_for(Role.INDEPENDENT_VERIFIER), 2
+        settings = replace(
+            settings, models={**settings.models, "verifier": replace(verifier, model=OPUS, max_turns=verifier.max_turns + 1),
+                              "verifier_second": replace(verifier, model=NEON)},
+            verification=replace(settings.verification, independent_verifiers=("verifier", "verifier_second")))
+    seen: list[ReviewModelRequest] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        if req.role == "provider-health":
+            return ModelResult({"status": "OK"})
+        seen.append(req)
+        if case == "second_look_fails" and len(seen) > 1:
+            raise ProviderError("scripted verifier outage", retryable=False)
+        by_kind = _labels_by_kind(req)
+        cites = [by_kind["sink_site"], by_kind["symbol"]]
+        points = {name.value: {"stance": "supports", "cites": cites, "why": "Read."} for name in fx["prop"].required_predicates}
+        if case == "rejects":
+            points["missing_or_ineffective_guard"] = {"stance": "contradicts", "cites": cites, "why": "It is checked."}
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "contradicted" if case == "rejects" else "confirmed",
+            "why": "Read.", "per_predicate": points}}, input_tokens=1, output_tokens=1)
+
+    result = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], repository_root=REPO_ROOT, infer=infer,
+        settings=settings, schemas=fx["schemas"], projection=fx["projection"],
+    )
+    # A provider that fails is asked once more within the same round.
+    rounds = sorted([*range(looks), *[1] * (case == "second_look_fails")] * verifiers)
+    assert [req.task_input["round"] for req in seen] == rounds
+    asked = [json.dumps(req.task_input["input"]) for req in seen]
+    assert "return cmd != nullptr" not in asked[0]
+    assert ("return cmd != nullptr" in asked[-1]) == (looks == 2 and case != "no_room_again")
+
+    record = read_bound_json(fx["run_root"], result.report_ref)["propositions"][0]
+    elsewhere = record.get("checks_elsewhere", {})
+    place = "limit_of() is in no index" if case == "in_no_index" else "src/service/limits.cpp:2 in command_allowed"
+    assert record["deciding_row"] == row
+    assert elsewhere.get("not_read", []) == ([place] if unread == "named" else [])
+    assert elsewhere.get("unread", []) == ([place] if unread == "blocks" else [])

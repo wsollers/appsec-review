@@ -149,6 +149,8 @@ from appsec_review.review.streaming_pipeline import (
     CooperatingStagePipeline,
     PipelineHandle,
     ReanalysisTicket,
+    ReanalysisTriggerReason,
+    checks_owed,
     evaluate_reanalysis_eligibility,
 )
 from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, project_score, read_job_outputs
@@ -181,7 +183,7 @@ from appsec_review.review.source_reads import source_reads
 from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
-from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts, checks_row, sole_answer, unread_places
+from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts, checks_row, sole_answer
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
@@ -2410,6 +2412,7 @@ class _VerifierSliceState:
     context: VerifierContext = VerifierContext()
     seen: tuple[Lines, ...] = ()  # the source that each verifier has been shown so far
     rows: tuple[Mapping[str, Any], ...] = ()  # with one verifier: its rows of the rounds before
+    before: _VerifiedPropositionWork | None = None  # with one verifier: what stands when a look at handed checks fails
 
 
 @dataclass(frozen=True, slots=True)
@@ -3797,7 +3800,13 @@ def preverify_independent_club_propositions(
                 rows=rows,
             )
 
-            if max_bounces > 0 and cell_run.outcome.record.status is CellStatus.SUCCEEDED:
+            succeeded = cell_run.outcome.record.status is CellStatus.SUCCEEDED
+            if state.before is not None and not succeeded:
+                work = replace(state.before, rows=rows, bounces_executed=state.round_index,
+                               rel_gaps=(*state.before.rel_gaps, *cell_run.outcome.gaps))
+            facts = VerifierFacts.from_rows(slots, rows or [run.row or {} for run in cell_run.verifiers])
+            handed = state.context.checks.handed
+            if succeeded and (max_bounces > 0 or facts is not None and facts.unread and not handed):
                 provisional_adj = adjudicate(
                     claim,
                     cell_run.relations,
@@ -3809,7 +3818,7 @@ def preverify_independent_club_propositions(
                     warrants=list(cell_run.claim_warrants.values()) if warrants_enabled else None,
                     warrant_policy_enabled=warrants_enabled,
                     verifier_panel=VerifierPanel.from_rows(slots, [run.row or {} for run in cell_run.verifiers]),
-                    verifier_facts=VerifierFacts.from_rows(slots, rows or [run.row or {} for run in cell_run.verifiers]),
+                    verifier_facts=facts,
                 )
                 if provisional_adj.deciding_row in {DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:
                     raw_requests = tuple(
@@ -3822,8 +3831,11 @@ def preverify_independent_club_propositions(
                         )
                         if isinstance(req, Mapping)
                     )
-                    source, seen = _source_for_next_round(state, cell_run) if state.round_index < max_bounces else (None, ())
-                    if source is not None and source.owed and unread_places(provisional_adj.checks_elsewhere):
+                    owed = checks_owed(provisional_adj, facts, handed=handed)
+                    source, seen = (_source_for_next_round(state, cell_run) if owed or state.round_index < max_bounces
+                                    else (None, ()))
+                    owed = owed and source is not None
+                    if owed:
                         source = replace(source, new=True)
                     found = source is not None and source.new
                     decision = evaluate_reanalysis_eligibility(
@@ -3836,8 +3848,12 @@ def preverify_independent_club_propositions(
                         prior_digests=() if found else state.prior_digests,
                         open_requests=raw_requests or ([{"question": "source lines"}] if found else ()),
                     )
-                    if decision.eligible:
+                    if decision.eligible or owed:
                         next_bounce = state.round_index + 1
+                        if not decision.eligible:       # only the checks are handed over, no further evidence is looked for
+                            raw_requests = ()
+                            decision = replace(decision, missing_predicates=(),
+                                               trigger_reasons=(ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE,))
                         frontier_entities = tuple(dict.fromkeys(
                             eid
                             for eid in (
@@ -3863,6 +3879,7 @@ def preverify_independent_club_propositions(
                             state,
                             seen=seen,
                             rows=rows,
+                            before=work if owed and not cell_run.verifiers else None,
                             prior_digests=(*state.prior_digests, decision.evidence_digest),
                             prior_verifier_actors=(
                                 *state.prior_verifier_actors,
@@ -4139,6 +4156,7 @@ def preverify_independent_club_propositions(
                 context=state.context.with_source(env.source),
                 seen=state.seen,
                 rows=state.rows,
+                before=state.before,
             )
             handle.record_transition(
                 "reanalysis_scope_expanded",

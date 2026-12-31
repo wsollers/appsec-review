@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,7 +24,7 @@ from appsec_review.config.independent_club import (
     semantic_club_settings_view,
 )
 from appsec_review.config.inference_review import semantic_settings_sha256, semantic_settings_view
-from appsec_review.review.adjudication import adjudicate
+from appsec_review.review.adjudication import DecidingRow, adjudicate
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
     Admissibility,
@@ -41,10 +42,13 @@ from appsec_review.review.streaming_pipeline import (
     PipelineHandle,
     ReanalysisTicket,
     ReanalysisTriggerReason,
+    checks_owed,
     compute_claim_evidence_digest,
     evaluate_reanalysis_eligibility,
     sanitize_reanalysis_questions,
 )
+from appsec_review.review.verifier_facts import VerifierFacts
+from appsec_review.review.verifier_models import UNCHECKED
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from tests.config_support import toml_document
 
@@ -450,3 +454,25 @@ def test_an_error_ends_an_elastic_run_and_is_raised(fault: str) -> None:
 def test_pool_sizes_are_either_numbers_or_follow_capacity(options: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         CooperatingStagePipeline(on_discovery=lambda *_: None, on_verify_refute=lambda *_: None, **options)
+
+
+@pytest.mark.parametrize(("change", "owed"), [
+    ({}, True),
+    ({"panel": ("confirmed", "confirm", "confirm")}, True),
+    ({"panel": ("verifiers_undecided", "confirm", "undecided")}, True),
+    ({"panel": (UNCHECKED, "confirm", "confirm")}, True),
+    ({"panel": ("verifiers_disagree", "confirm", "reject")}, False),
+    ({"panel": ("verifiers_confirm_different_faults", "confirm", "confirm")}, False),
+    ({"objection": {"verifier": "verifier"}}, False),
+    ({"row": DecidingRow.DIRECT_CONTRADICTION}, False),
+    ({"handed": True}, False),
+    ({"in_no_index": ("src/limits.cpp:2 in check",)}, False),
+    ({"unread": ()}, False),
+])
+def test_checks_are_owed_once_while_they_can_still_decide_the_claim(change: dict[str, Any], owed: bool) -> None:
+    outcome, *results = change.get("panel", ("",))
+    adjudication = SimpleNamespace(
+        deciding_row=change.get("row", DecidingRow.SUPPORTED), verifier_objection=change.get("objection"),
+        verifier_panel={"outcome": outcome, "verifiers": [{"result": item} for item in results]} if results else None)
+    facts = VerifierFacts(unread=change.get("unread", ("src/limits.cpp:2 in check",)), in_no_index=change.get("in_no_index", ()))
+    assert checks_owed(adjudication, facts, handed=change.get("handed", False)) is owed

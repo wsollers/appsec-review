@@ -417,7 +417,10 @@ Blue and verifier pools cooperate concurrently with discovery via `review/stream
   `ReanalysisTicket` (`appsec-review/reanalysis-ticket/1`) back to the Analysis pool for 1-hop
   evidence fulfillment and targeted Red re-analysis, short-circuiting immediately if the canonical
   evidence digest is unchanged and always re-verifying in a fresh blinded `independent_verifier`
-  session checked by `verify_independence()` across all prior bounce actors and markers. All
+  session checked by `verify_independence()` across all prior bounce actors and markers. Independent
+  of the setting, a claim gets one round of its verifiers alone when a check that can decide it had
+  no room in their request
+  ([rules](../operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code)). All
   published records and ledger shards are canonically sorted regardless of worker completion order.
 
 Model/provider independence is enforced by actor identities and policy. A verifier cell cannot use

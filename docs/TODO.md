@@ -7203,7 +7203,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Why:** The search for the checks of a claim's values covers only C and C++; for other languages the section only says that. A member that no code sets, or
   that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
   construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
+  A claim whose hand-over round for left-out checks can't run, because the budget is used up or the verifier call fails, stays open.
 - **Scope:** Give the search the other languages that the syntax index has. Decide whether a single verifier may refute a claim with lines that need reading.
+  Decide whether a restart repeats a hand-over round that could not run.
 - **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.
 - **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
   `review/value_checks.py`, `review/verifier_facts.py`

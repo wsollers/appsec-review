@@ -397,8 +397,15 @@ such check". Two rules hold for the outcome, in the review lanes and in the club
 - A claim isn't confirmed while the code of a check where the value comes in was neither shown nor read. It stays `supported`
   with the gap "not confirmed: code where the value comes in, with its checks, was neither shown nor read" and the places,
   its guard counts as unresolved, and the trackers show it as undetermined. The next round's request holds these places
-  before anything else; if they are still unread after it, they are only named. Without a further round
-  (`max_reanalysis_bounces = 0`) the claim stays open.
+  before anything else; if they are still unread after it, they are only named and don't hold the claim back.
+
+A required check that had no room in the request gets one hand-over round for exactly that reason, whatever
+`max_reanalysis_bounces` says (`checks_owed` in `review/streaming_pipeline.py`). Only the verifiers are asked in it: no red, blue
+or judge call, no further search. A claim has it once, and only while the check can still decide it: not when a verifier rejects
+the claim, when two verifiers confirm different faults, or when no index has the check. An undecided verifier counts, because the
+missing check may be why. In the lanes the stage event is `checks_handed_over`. The claim stays open, with the place named, when
+the round can't take place because the budget is used up or the run stops, and when its verifier call fails; the round before it
+stands then.
 
 Checks in the callers of the claimed function count for the second rule only when every known caller checks the value. If one
 way in is open already, checks on the other ways can't prevent the fault; they are listed, not required.
