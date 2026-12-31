@@ -1,6 +1,8 @@
 """Which questions the body of a declared handler raises, and where a detected problem is only logged."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from appsec_review.owasp_workbench import c_subjects, handler_code as h
@@ -50,7 +52,12 @@ def test_a_handler_that_does_nothing_raises_no_question(body) -> None:
     ("  if (item->count < 0)\n    LogWarning(\"invalid count\");\n  Store(item);\n", [2]),
     ("  if (item->ok) {\n    Prepare(item);\n  } else {\n    LOG_ERROR(\"bad item\");\n  }\n  Store(item);\n", [4]),
     ("  for (;;) {\n    if (!item->ok) {\n      LOG_ERROR(\"bad item\");\n    }\n    Store(item);\n  }\n", [3]),
-], ids=["block", "single", "else", "loop"])
+    ("  if (item->count < 0) {\n    LOG(ERROR) << \"count \" << item->count;\n  }\n  Store(item);\n", [2]),
+    ("  if (item->count < 0)\n    std::cerr << \"count\";\n  Store(item);\n", [2]),
+    ("  if (item->count < 0) {\n    syslog(LOG_ERR, \"count %d\", item->count);\n  }\n  Store(item);\n", [2]),
+    ("  if (item->count < 0) {\n    fprintf(stderr, \"count\");\n  }\n  Store(item);\n", [2]),
+    ("  if (item->count < 0) {\n    LOG_ERROR(\"count\");\n  }\n  RETURN_IF_ERROR(Store(item));\n", [2]),
+], ids=["block", "single", "else", "loop", "stream", "cerr", "syslog", "stderr", "conditional-return"])
 def test_a_problem_that_is_only_logged_is_found(body, lines) -> None:
     assert logged(body) == lines
 
@@ -65,7 +72,15 @@ def test_a_problem_that_is_only_logged_is_found(body, lines) -> None:
     "  if (a) {\n    if (!item->ok) {\n      LOG_ERROR(\"bad item\");\n    }\n  } else if (b) {\n    Store(item);\n  }\n",
     "  if (item->count > 9) {\n    LOG_DEBUG(\"not small\");\n  }\n  Store(item);\n",
     "  if (item->count > 9) {\n    LOG_INFO(\"many items\");\n  }\n  Store(item);\n",
-], ids=["returns", "corrects", "last", "leaves", "else-goes-on", "other-branch", "debug", "remark"])
+    "  if (item->count > 9) {\n    LOG(INFO) << \"many items\";\n  }\n  Store(item);\n",
+    "  if (item->count > 9) {\n    fprintf(out, \"wrong\");\n  }\n  Store(item);\n",
+    "  if (item->count < 0) {\n    fprintf(stderr, \"count\");\n  }\n  fprintf(stderr, \"done\");\n",
+    # These may end the function or the program.
+    "  if (item->count < 0) {\n    LOG_FATAL(\"invalid count\");\n  }\n  Store(item);\n",
+    "  if (item->count < 0) {\n    LOG(FATAL) << \"invalid count\";\n  }\n  Store(item);\n",
+    "  if (item->count < 0) {\n    LOG_ERROR_AND_RETURN(\"invalid count\");\n  }\n  Store(item);\n",
+], ids=["returns", "corrects", "last", "leaves", "else-goes-on", "other-branch", "debug", "remark", "stream-remark",
+        "file", "only-logs-on", "fatal", "stream-fatal", "and-return"])
 def test_a_problem_that_is_dealt_with_or_a_remark_is_not(body) -> None:
     assert logged(body) == []
 
@@ -80,3 +95,12 @@ def test_queued_work_is_followed_by_the_values_that_name_it() -> None:
                            ("if (next.type == Command::kStop) Stop();", keys),
                            ("if (colour == Command::kStop) Stop();", set())):
         assert h.handled_values(text, keys, str) == expected
+
+
+@pytest.mark.parametrize("piece", ["if (a) { LOG_ERROR(x); } ", "if (a) { ", "SetItem(itemId, ", "if (a) LOG(ERROR) << b "],
+                         ids=["branches", "nested", "calls", "unended"])
+def test_a_body_of_many_pieces_is_read_once_and_not_once_per_piece(piece) -> None:
+    body = f"  {piece * 6000}\n"
+    started = time.process_time()
+    logged(body), raised(body)
+    assert time.process_time() - started < 5
