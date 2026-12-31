@@ -326,6 +326,14 @@ def test_a_second_definition_without_room_leaves_the_first_only_possible(monkeyp
     assert (long["path"], long["match"], long["text"]) == ("lib/d.cpp", "possible", side_context.NO_ROOM)
 
 
+def test_code_that_another_function_was_given_counts_for_this_one_too(monkeypatch):
+    before = [{"definitions": [{"kind": "definition_by_name", "name": "Other::FreeRows", "path": "x.cpp", "lines": [1, 2],
+                                "match": "possible", "text": "x", "asked": ["Other::Run"]}]}]
+    files = {"a.cpp": "void One::FreeRows()\n{\n}\n", "b.cpp": "void Two::FreeRows()\n{\n}\n"}
+    found = given(monkeypatch, "The body of FreeRows is missing.", files, transcript=before)
+    assert found and all(entry["match"] == "possible" and entry["primary_evidence_ids"] for entry in found)
+
+
 def test_code_without_room_is_named_with_its_place_and_size_once(monkeypatch):
     entry, = given(monkeypatch, "The body of FreeRows is missing.", {"lib/d.cpp": LONG})
     assert (entry["name"], entry["path"], entry["lines"], entry["text"]) == ("FreeRows", "lib/d.cpp", [1, 113], side_context.NO_ROOM)

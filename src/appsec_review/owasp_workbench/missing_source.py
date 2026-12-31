@@ -216,8 +216,11 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                                        path, definitions, listed, source_of, classes, own)
             if whole is not None:
                 macros = {entry["name"] for entry in entries if "definitions" in entry}
+                # What another function was given is given again, so that its entry also counts for the answer about this one.
+                mine = [*(entry for entry in beside if record["evidence_id"] in entry["primary_evidence_ids"]),
+                        *(entry for entry in before if function in entry.get("asked", ()))]
                 has = [*(str((one.get("source_subject") or {}).get("name") or "") for one in (*records.values(), *read)),
-                       *(entry["name"] for entry in (*behind, *beside, *before) if entry.get("name") and entry.get("text")
+                       *(entry["name"] for entry in (*behind, *mine) if entry.get("name") and entry.get("text")
                          and "not_looked_for" not in entry), *macros]
                 entries += named_code.entries(
                     whole, named_code.wanted(said, _named(said), has), own=own, path=path, listed=listed, hide=_hide,
