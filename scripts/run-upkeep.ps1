@@ -11,6 +11,7 @@ Without switches it only shows what it would do. With -Apply it
 - checks that a review could start and writes a receipt.
 The last three happen only when they are needed. It refuses while the machine is in use or somebody
 placed a hold, and deletes or stops something only after nothing was running for -QuietMinutes.
+If a pass was cut off, only the next one with -Apply starts what is still off, and never during a review.
 No administrator rights are needed.
 See docs/operations/run-archive-and-disk-upkeep.md.
 .EXAMPLE
@@ -44,12 +45,14 @@ $StateFolder = Join-Path $env:LOCALAPPDATA 'AppSecReview\upkeep'
 $ConnectPauses = @(5, 15, 30, 60)
 $DiskWaitSeconds = 120  # WSL releases its disk a moment after it was shut down
 $Refusal = @()
-$StartProblems = @()
 $Selection = @($Also | ForEach-Object { '--also', $_ }) + @($Except | ForEach-Object { '--except', $_ })
 
 function Write-Step([string]$Text) { Write-Host "[run-upkeep] $Text" }
 
 function Format-GiB([double]$Bytes) { '{0:N1} GiB' -f ($Bytes / 1GB) }
+
+# Exists while Docker, WSL or the stack may be off because of a pass.
+function Get-RestartMarker { Join-Path $StateFolder 'restarting' }
 
 function Write-Json([string]$Path, $Value) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
@@ -219,8 +222,10 @@ function Start-Keepalive {
 }
 
 function Start-Everything {
-    # Each part is tried even when one before it failed.
+    # Each part is tried even when one before it failed. The marker goes as soon as all of it is up;
+    # that a review could not start yet is another problem.
     $problems = @()
+    $up = $false
     try {
         $docker = Invoke-Linux @('systemctl', 'start', 'docker') -Root
         if ($docker.Code -ne 0) { $problems += "Docker did not start: $($docker.Last)" }
@@ -228,10 +233,30 @@ function Start-Everything {
     try { Start-Keepalive } catch { $problems += "WSL will not stay open: $_" }
     try {
         $stack = Invoke-Upkeep @('start')
+        $up = -not $problems -and $stack.Result -and $stack.Result.up
         if ($stack.Code -ne 0) { $problems += $stack.Last }
     } catch { $problems += "$_" }
-    if (-not $problems) { Remove-Item -LiteralPath (Join-Path $StateFolder 'restarting') -ErrorAction SilentlyContinue }
+    if ($up) { Remove-Item -LiteralPath (Get-RestartMarker) -ErrorAction SilentlyContinue }
     , $problems
+}
+
+function Invoke-Repair($Receipt) {
+    # Starts what a cut-off pass left off, but nothing while a review may be active.
+    Write-Step 'An earlier pass was cut off after it stopped Docker or WSL'
+    $check = Invoke-Upkeep @('start', '--check')
+    if ($check.Code -ne 0) {
+        if ($check.Code -ne 3) {
+            $script:Refusal = @("it can't be checked whether a review is active: $($check.Last)")
+            Write-Step "refused: $Refusal"
+        }
+        return 'refused'
+    }
+    Write-Step 'Starting what is still off'
+    $problems = Start-Everything
+    $Receipt.problems += $problems
+    $Receipt.review_could_start = -not $problems
+    # Docker or the stack needs a person first, and a review must not wait for hours of archiving.
+    if (Test-Path -LiteralPath (Get-RestartMarker)) { 'failed' } else { 'done' }
 }
 
 function Get-Room($Result) {
@@ -255,8 +280,7 @@ function Invoke-DiskPass($Receipt, $Room) {
     if ($images.Code -ne 0) { $Receipt.problems += "images: $($images.Last)" }
     if ($images.Result) { $Receipt.images = @($images.Result.images) }
 
-    $marker = Join-Path $StateFolder 'restarting'
-    Write-Json $marker @{ since = [DateTime]::UtcNow.ToString('o') }
+    Write-Json (Get-RestartMarker) @{ since = [DateTime]::UtcNow.ToString('o') }
     $stopped = $true
     $outcome = 'done'
     $compacted = @{ ok = $false; empty_bytes = 0; at = [DateTime]::UtcNow.ToString('o') }
@@ -264,13 +288,13 @@ function Invoke-DiskPass($Receipt, $Room) {
         $stop = Invoke-Upkeep @('stop')
         if ($stop.Code -eq 3) {
             $stopped = $false
-            Remove-Item -LiteralPath $marker
+            Remove-Item -LiteralPath (Get-RestartMarker)
             return 'refused'
         }
         if ($stop.Code -ne 0) { throw $stop.Last }
         $null = Invoke-Linux @('systemctl', 'stop', 'docker.socket', 'docker', 'containerd') -Root
         Write-Step 'Marking the empty space in the WSL disk'
-        $trim = Invoke-Linux @('fstrim', '-av') -Root
+        $trim = Invoke-Linux @('/usr/sbin/fstrim', '-av') -Root     # wsl --exec looks only in /bin and /usr/bin
         if ($trim.Code -ne 0) { throw "fstrim failed: $($trim.Last)" }
         # Somebody may have started work since the first check; wsl --shutdown would end it.
         if (Test-InUse 0) { $outcome = 'refused' } else {
@@ -307,15 +331,19 @@ function Invoke-Pass {
     $receipt = [ordered]@{
         started_at = $started.ToString('o'); finished_at = $null; host = $env:COMPUTERNAME; distro = $Disk.Distro
         repository = $Repository; archived = @(); images = @(); disk = $Disk.Path; disk_before_bytes = $null
-        disk_after_bytes = $null; disk_freed_bytes = 0; review_could_start = $null; problems = @() + $StartProblems
+        disk_after_bytes = $null; disk_freed_bytes = 0; review_could_start = $null; problems = @()
     }
-    $archive = @('archive', '--apply', '--repository', $Repository, '--quiet-minutes', "$QuietMinutes") + $Selection
-    $first = Invoke-WithToken { Invoke-Upkeep $archive }
-    if ($first.Result) {
-        $receipt.archived = @($first.Result.archived)
-        $receipt.problems += @($first.Result.failed | ForEach-Object { "$($_.run): $($_.error)" })
-    } elseif ($first.Code -notin 0, 3) { $receipt.problems += "archive: $($first.Last)" }
-    $outcome = if ($first.Code -eq 3) { 'refused' } else { 'done' }
+    $first = $null
+    $outcome = if (Test-Path -LiteralPath (Get-RestartMarker)) { Invoke-Repair $receipt } else { 'done' }
+    if ($outcome -eq 'done') {
+        $archive = @('archive', '--apply', '--repository', $Repository, '--quiet-minutes', "$QuietMinutes") + $Selection
+        $first = Invoke-WithToken { Invoke-Upkeep $archive }
+        if ($first.Result) {
+            $receipt.archived = @($first.Result.archived)
+            $receipt.problems += @($first.Result.failed | ForEach-Object { "$($_.run): $($_.error)" })
+        } elseif ($first.Code -notin 0, 3) { $receipt.problems += "archive: $($first.Last)" }
+        if ($first.Code -eq 3) { $outcome = 'refused' }
+    }
 
     if ($outcome -eq 'done' -and $first.Result) {
         $room = Get-Room $first.Result
@@ -384,17 +412,14 @@ function Invoke-Main {
     try { $lock = [IO.File]::Open((Join-Path $StateFolder 'lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { Write-Step 'refused: another pass is running'; return 3 }
     try {
-        if (Test-Path -LiteralPath (Join-Path $StateFolder 'restarting')) {
-            Write-Step 'An earlier pass was cut off after it stopped Docker or WSL; starting them first'
-            $script:StartProblems = Start-Everything
-        }
         if ($Apply -and -not $Restore -and -not $Schedule) { return Invoke-Pass }
-        foreach ($problem in $StartProblems) { Write-Step "PROBLEM: $problem" }
-        $code = if ($Schedule) { Register-Upkeep } elseif ($Restore) {
+        if (Test-Path -LiteralPath (Get-RestartMarker)) {
+            Write-Step 'NOTE: an earlier pass was cut off after it stopped Docker or WSL. The next pass with -Apply starts what is still off.'
+        }
+        if ($Schedule) { Register-Upkeep } elseif ($Restore) {
             $command = @('restore', $Restore, '--repository', $Repository) + $(if ($Into) { @('--into', $Into) })
             (Invoke-WithToken { Invoke-Upkeep $command }).Code
         } else { Show-Plan }
-        if ($StartProblems -and $code -eq 0) { 1 } else { $code }
     } finally { $lock.Dispose() }
 }
 

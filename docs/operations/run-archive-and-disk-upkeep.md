@@ -57,9 +57,14 @@ Packing runs at about 45 MB/s, plus the upload and the download.
 
    **Run data contains copies of source code.** List a product only when its owner has said that this data may be
    stored in the archive. Reviews of all other products stay here.
-3. If scripts or notes outside the checkouts use runs, list their folders in the same way in
-   `~/.config/appsec-review/upkeep/reference-folders`. Every run named in them, or that a link in them leads to,
-   stays.
+3. List the folders outside the checkouts whose scripts or notes use runs, one per line, in
+   `reference-folders`. Every run named in them, or that a link in them leads to, stays. The file must exist, so
+   that nobody forgets this step. If there are no such folders, leave it empty:
+
+   ```bash
+   touch ~/.config/appsec-review/upkeep/reference-folders
+   ```
+
 4. Look at the list from `.\scripts\run-upkeep.ps1`. Put a file named `KEEP` with a reason into each run that must
    stay for another reason:
 
@@ -104,14 +109,14 @@ A run is archived when all of this is true:
 - it has no `KEEP` file
 - no settings file names it in `predecessor_databases`
 - the frozen configuration of no other run on this machine names it
-- nothing in the `reference-folders` names it or links to it. Copies of this repository are an exception: its own
-  files in `docs`, `src` and `tests` use run IDs as examples, so there only the path of a run counts, such as
-  `appsec-review/runs/<run-id>`
+- nothing in the `reference-folders` names it or links to it. There is one exception for copies of this
+  repository, because its files in `docs`, `src` and `tests` use run IDs as examples: a line doesn't count if this
+  checkout has the same line in the same file and the ID isn't part of a path in it
 
 Every other run stays, and the list says why. Failed and canceled runs stay because they can still be
 resumed, and partial runs because they have no report that would describe them. To archive one anyway, name
 it: `-Also <checkout>/<run-id>`. That skips only the first two points. `-Except <run-id>` leaves a run alone for
-this pass.
+this pass. Both must name exactly one existing run; otherwise the pass fails before it changes anything.
 
 This is checked again before each run and once more right before its originals are deleted. A `KEEP` file or a
 restart during a long upload therefore still saves the run; its uploaded copy stays in the archive. If the run
@@ -171,11 +176,14 @@ A pass refuses, says why and changes nothing while
 - a Dagster run is active
 - another WSL distribution runs (this blocks only the compaction)
 - somebody placed a hold
+- the file `reference-folders` doesn't exist
 - one of these points can't be checked
 
 It also waits for 15 quiet minutes before each deletion and before the disk pass, and checks once more right before
 it shuts down WSL. When you start it by hand and know that nobody works in WSL, `-QuietMinutes 0` skips the wait,
-but not the checks. The script can't see a chat that thinks longer than that between two commands. **If your work
+but not the checks. If the last check refuses, the stack has already been stopped and is started again.
+
+The script can't see a chat that thinks longer than that between two commands. **If your work
 must not be interrupted, or Docker must stay off, place a hold:**
 
 ```bash
@@ -191,9 +199,14 @@ before.
 WSL, Docker and the stack are started again after every failure. The disk file is never attached, so nothing has
 to be detached.
 
-**After a power cut or restart during a compaction, WSL and Docker stay off until this script runs again.** The
-scheduled task does that within an hour after you sign in. Without the task, call `.\scripts\run-upkeep.ps1`; every
-call starts them first, even one that only shows the list.
+**After a power cut or restart during a compaction, Docker and the stack may stay off until the next pass.** The
+scheduled task does that within an hour after you sign in. Without the task, run
+`.\scripts\run-upkeep.ps1 -Apply`. Every other call only says that an earlier pass was cut off.
+
+Before the pass starts anything, it checks that no review is active, and it leaves a stack alone that is already
+running. If it can't tell, it starts nothing and refuses. That happens when only a part of the stack runs: look at
+`scripts/stack-status.sh` and start the stack yourself with `scripts/stack-start.sh`. If the start fails, the pass
+ends there and the next one tries again.
 
 The next pass continues an interrupted upload, unless the run has changed since. It also finishes an interrupted
 deletion, unless the run has a `KEEP` file by now. It then deletes only files that are in the archive with the
@@ -229,7 +242,7 @@ For a single part, download its zip file from the release and open it.
 | `-Projects` | `~/projects` | folder with the checkouts |
 | `-Repository` | `appsec-review-run-data` of the archive account | archive repository |
 | `products` in `~/.config/appsec-review/upkeep` (WSL) | none | products whose run data may be uploaded |
-| `reference-folders` in the same folder | none | other folders that use runs |
+| `reference-folders` in the same folder | must exist, may be empty | other folders that use runs |
 | `-QuietMinutes` | 15 | quiet time before a pass deletes a run or stops WSL |
 | `$ConnectPauses` in `run-upkeep.ps1` | 5, 15, 30, 60 | seconds between attempts to reach WSL |
 | `$DiskWaitSeconds` in `run-upkeep.ps1` | 120 | how long WSL may take to release its disk file |
@@ -251,7 +264,7 @@ python3 scripts/run-upkeep.py archive            # list; add --apply to archive 
 python3 scripts/run-upkeep.py images             # list; add --apply to remove
 python3 scripts/run-upkeep.py idle --minutes 15  # exit code 3 with the reasons while in use
 python3 scripts/run-upkeep.py stop
-python3 scripts/run-upkeep.py start
+python3 scripts/run-upkeep.py start              # refuses while a review is active; --check only checks
 python3 scripts/run-upkeep.py restore <run-id>
 ```
 

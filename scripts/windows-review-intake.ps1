@@ -154,7 +154,13 @@ if (-not $upkeepTask) {
     Add-StepRecord 'run-upkeep' 'SKIPPED' "$whyNot; outstanding upkeep will be done after this review"
 } else {
     $projects = $WslCheckout -replace '/[^/]+/?$', ''
-    $restarted = if ($RunId) { @{ Except = $RunId } } else { @{} }
+    $restarted = @{}
+    if ($RunId) {
+        # The run goes on, so its data has to stay. The ID may also be that of a new run, which -Except refuses.
+        $place = $(if ($Product) { "$Product/" }) + $RunId
+        $known = Invoke-WslBash -Script "if [ -e $WslCheckout/runs/$place ]; then echo exists; else echo new; fi"
+        if ($known.Text -ne 'new') { $restarted.Except = "$($WslCheckout.TrimEnd('/') -replace '^.*/', '')/$place" }
+    }
     Write-Host ('[windows-review-intake] WAITING FOR SPACE: the disk is nearly full, so finished runs are archived and ' +
         'the WSL disk is compacted first. This can take hours; the review starts afterwards by itself.')
     & (Join-Path $PSScriptRoot 'run-upkeep.ps1') -Apply -Unattended -Distro $WslDistro -Projects $projects @restarted

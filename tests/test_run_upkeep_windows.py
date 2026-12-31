@@ -42,7 +42,7 @@ function Get-Answer([string]$Call) {
 function Invoke-Upkeep([string[]]$Arguments) {
     $code = Get-Answer ($Arguments -join ' ')
     if ($code -eq 3) { $script:Refusal = @("refused: $($Arguments[0])") }
-    $result = switch ($Arguments[0]) { 'archive' { $Archived } 'images' { @{ images = @() } } default { @{} } }
+    $result = switch ($Arguments[0]) { 'archive' { $Archived } 'images' { @{ images = @() } } 'start' { @{ up = $true } } default { @{} } }
     [pscustomobject]@{ Code = $code; Last = "last line of $($Arguments[0])"
         Result = $(if ($code -ne 3) { $result | ConvertTo-Json -Depth 5 | ConvertFrom-Json }) }
 }
@@ -58,7 +58,7 @@ function Invoke-Compaction([string]$Path) {
     try { $file.SetLength(4GB) } finally { $file.Dispose() }
 }
 """
-STOPPING = ["stop", "systemctl stop docker.socket docker containerd", "fstrim -av", "idle", "shutdown", "compact"]
+STOPPING = ["stop", "systemctl stop docker.socket docker containerd", "/usr/sbin/fstrim -av", "idle", "shutdown", "compact"]
 STARTING = ["systemctl start docker", "keepalive", "start"]
 REPOSITORY = "--repository william-sollers_xbox/appsec-review-run-data"
 ARCHIVE = f"archive --apply {REPOSITORY} --quiet-minutes 15"
@@ -110,8 +110,8 @@ def test_a_full_pass_compacts_and_starts_everything_again(powershell: Callable[.
 
 @pytest.mark.parametrize(("broken", "answer", "problem"), [
     ("stop", "1", "last line of stop"),
-    ("fstrim -av", "1", "fstrim failed: last line of fstrim"),
-    ("fstrim -av", "'no answer'", "no answer"),
+    ("/usr/sbin/fstrim -av", "1", "fstrim failed: last line of /usr/sbin/fstrim"),
+    ("/usr/sbin/fstrim -av", "'no answer'", "no answer"),
     ("shutdown", "'it broke'", "it broke"),
     ("compact", "'it broke'", "it broke"),
 ], ids=["stop", "fstrim", "no-answer", "shutdown", "compact"])
@@ -147,8 +147,8 @@ def test_a_refusal_stops_nothing(powershell: Callable[..., Any], tmp_path: Path,
 @pytest.mark.parametrize(("change", "reason"), [
     ("$Answers['idle'] = 3", "refused: idle"),
     ("$Answers['idle'] = 1", "it can't be checked whether WSL is in use: last line of idle"),
-    ("function Get-OtherDistros { if ($Calls -contains 'fstrim -av') { 'Debian' } }", "other WSL distributions are running: Debian"),
-    ("function Get-OtherDistros { if ($Calls -contains 'fstrim -av') { throw 'no list' } }", "no list"),
+    ("function Get-OtherDistros { if ($Calls -contains '/usr/sbin/fstrim -av') { 'Debian' } }", "other WSL distributions are running: Debian"),
+    ("function Get-OtherDistros { if ($Calls -contains '/usr/sbin/fstrim -av') { throw 'no list' } }", "no list"),
 ], ids=["in-use", "unknown", "other-distribution", "no-list"])
 def test_work_that_starts_during_the_pass_is_not_ended(powershell: Callable[..., Any], tmp_path: Path, change: str,
                                                         reason: str) -> None:
@@ -180,23 +180,62 @@ def test_only_an_explicit_switch_shortens_the_quiet_time(powershell: Callable[..
     assert done["calls"][:2] == [f"archive --apply {REPOSITORY} --quiet-minutes 0 --except 2026-01-02-0003", "idle"]
 
 
-def test_every_call_first_starts_what_a_cut_off_pass_left_stopped(powershell: Callable[..., Any], tmp_path: Path) -> None:
-    (tmp_path / "state").mkdir()
-    (tmp_path / "state/restarting").write_text("{}")
-    failed = powershell("$Answers['start'] = 1; $Out = Invoke-Main", "")
-    assert failed["out"] == 1 and failed["calls"][:3] == STARTING and "PROBLEM: last line of start" in failed["shown"]
-    restored = powershell("$Out = Invoke-Main", "-Restore 2026-01-02-0001")
-    assert restored["out"] == 0 and restored["calls"] == [*STARTING, f"restore 2026-01-02-0001 {REPOSITORY}"]
-    assert not (tmp_path / "state/restarting").exists()
+CHECK = "start --check"
 
 
-def test_a_pass_that_was_cut_off_is_followed_by_a_start(powershell: Callable[..., Any], tmp_path: Path) -> None:
-    (tmp_path / "state").mkdir()
-    (tmp_path / "state/restarting").write_text("{}")
-    failed = powershell("$Archived.compaction_due = $false; $Answers['start'] = 1; $Out = Invoke-Main")
-    assert failed["out"] == 1 and failed["calls"] == [*STARTING, ARCHIVE] and (tmp_path / "state/restarting").exists()
-    done = powershell("$Archived.compaction_due = $false; $Out = Invoke-Main")
-    assert done["out"] == 0 and done["calls"] == [*STARTING, ARCHIVE] and not (tmp_path / "state/restarting").exists()
+@pytest.fixture
+def cut_off(tmp_path: Path) -> Path:
+    """What a pass leaves behind that ended while Docker and WSL were stopped."""
+    marker = tmp_path / "state/restarting"
+    marker.parent.mkdir()
+    marker.write_text("{}")
+    return marker
+
+
+@pytest.mark.parametrize(("switches", "calls"), [
+    ("", [f"archive {REPOSITORY}", "images"]),
+    ("-Restore 2026-01-02-0001", [f"restore 2026-01-02-0001 {REPOSITORY}"]),
+    ("-Schedule", []),
+], ids=["list", "restore", "schedule"])
+def test_only_a_pass_that_may_change_something_repairs(powershell: Callable[..., Any], cut_off: Path, switches: str,
+                                                       calls: list[str]) -> None:
+    done = powershell("function Register-Upkeep { 0 }; $Out = Invoke-Main", switches)
+    assert done["out"] == 0 and done["calls"] == calls and cut_off.exists()
+    assert "an earlier pass was cut off" in done["shown"]
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    (3, "refused: start"), (1, "it can't be checked whether a review is active: last line of start")])
+def test_nothing_is_repaired_while_a_review_may_be_active(powershell: Callable[..., Any], tmp_path: Path, cut_off: Path,
+                                                          code: int, reason: str) -> None:
+    done = powershell(f"$Answers['{CHECK}'] = {code}; $Out = Invoke-Main")
+    assert done["out"] == 3 and done["calls"] == [CHECK] and cut_off.exists()
+    check = json.loads((tmp_path / "state/last-check.json").read_text(encoding="utf-8"))
+    assert (check["outcome"], check["refused_because"]) == ("refused", [reason])
+
+
+@pytest.mark.parametrize(("change", "problem", "up"), [
+    ("", None, True),
+    ("$Answers['start'] = 1", "last line of start", True),
+    ("$Answers['start'] = 1; $NotUp = 'start'", "last line of start", False),
+    ("$Answers['systemctl start docker'] = 1", "Docker did not start: last line of systemctl", False),
+    ("$Answers['keepalive'] = 'no session'", "WSL will not stay open: no session", False),
+], ids=["repaired", "up-but-not-ready", "stack-off", "docker-off", "no-session"])
+def test_the_next_pass_starts_what_a_cut_off_pass_left_stopped(powershell: Callable[..., Any], tmp_path: Path, cut_off: Path,
+                                                               change: str, problem: str | None, up: bool) -> None:
+    """The marker stays only while something is off; then the pass ends, so that it holds up no review."""
+    done = powershell(f"""{change}; $Archived.compaction_due = $false
+$answer = ${{function:Invoke-Upkeep}}
+function Invoke-Upkeep([string[]]$Arguments) {{
+    $given = & $answer $Arguments
+    if ((Test-Path variable:NotUp) -and "$Arguments" -eq $NotUp) {{ $given.Result = $null }}
+    $given
+}}
+$Out = Invoke-Main""")
+    assert done["out"] == (1 if problem else 0) and done["calls"] == [CHECK, *STARTING, *([ARCHIVE] if up else [])]
+    assert cut_off.exists() is not up
+    (receipt,) = receipts(tmp_path)
+    assert receipt["problems"] == ([problem] if problem else []) and receipt["review_could_start"] is (problem is None)
 
 
 def test_the_disk_is_compacted_only_when_it_helps(powershell: Callable[..., Any]) -> None:
@@ -229,9 +268,12 @@ $Out = Invoke-Main
     ("Ready", "False", ["check"], "SKIPPED: space is not short; outstanding upkeep will be done after this review"),
     ("Ready", "", ["check"], "SKIPPED: the free space could not be checked (exit code 1: no Python); outstanding"),
     ("Running", "True", ["check", "pass -Apply -Unattended"], "OK: run-upkeep.ps1 ended with exit code 0"),
-    ("Restart", "True", ["check", "pass -Apply -Unattended -Except 2026-01-02-0001"], "OK: run-upkeep.ps1 ended with exit code 0"),
+    ("Restart", "True", ["check", "check", "pass -Apply -Unattended -Except appsec-review/product-a/2026-01-02-0001"],
+     "OK: run-upkeep.ps1 ended with exit code 0"),
+    ("New run", "True", ["check", "check", "pass -Apply -Unattended"], "OK: run-upkeep.ps1 ended with exit code 0"),
+    ("Refused", "True", ["check", "pass -Apply -Unattended"], "SKIPPED: run-upkeep.ps1 ended with exit code 3"),
     ("Compacting", "True", [], "is compacting the WSL disk"),
-], ids=["not-set-up", "enough-space", "no-answer", "short", "restart", "compacting"])
+], ids=["not-set-up", "enough-space", "no-answer", "short", "restart", "new-run", "refused", "compacting"])
 def test_a_review_waits_for_upkeep_only_when_space_is_short(powershell: Callable[..., Any], tmp_path: Path, task: str,
                                                             answer: str, calls: list[str], record: str) -> None:
     intake = (SCRIPT.parent / "windows-review-intake.ps1").read_text(encoding="utf-8")
@@ -241,21 +283,26 @@ def test_a_review_waits_for_upkeep_only_when_space_is_short(powershell: Callable
     (tmp_path / "run-upkeep.ps1").write_text(
         "param([switch]$Apply, [switch]$Unattended, $Distro, $Projects, $Except)\n"
         "$Calls.Add(\"pass $(if ($Apply) { '-Apply' }) $(if ($Unattended) { '-Unattended' })$(if ($Except) { \" -Except $Except\" })\")\n"
-        "$Calls.Add(\"$Distro $Projects\")\nexit 0\n")
+        f"$Calls.Add(\"$Distro $Projects\")\nexit {3 if task == 'Refused' else 0}\n")
     if task == "Compacting":
         (tmp_path / "AppSecReview/upkeep").mkdir(parents=True)
         (tmp_path / "AppSecReview/upkeep/restarting").write_text("{}")
-    free = (2, 1) if task in {"Running", "Restart"} else (1, 2)
+    free = (1, 2) if task in {"", "Ready", "Compacting"} else (2, 1)
     done = powershell(f"""
 $env:LOCALAPPDATA = '{tmp_path}'
 $env:SystemDrive = 'C:'
-$RunId = '{"2026-01-02-0001" if task == "Restart" else ""}'
+$RunId = '{"2026-01-02-0001" if task in {"Restart", "New run"} else ""}'
+$Product = 'product-a'
 $DryRun = [switch]$false; $WslDistro = 'Test'; $WslCheckout = '/home/x/projects/appsec-review'
 function Get-ScheduledTask {{ {f"[pscustomobject]@{{ State = '{"Ready" if task == "Ready" else "Running"}' }}" if task else ""} }}
 function Get-ItemProperty {{ [pscustomobject]@{{ DistributionName = 'Test'; BasePath = '\\\\?\\D:\\WSL\\Test' }} }}
 function Get-PSDrive($Name) {{ [pscustomobject]@{{ Free = @{{ C = {free[0]}; D = {free[1]} }}[$Name] }} }}
 function Invoke-WslBash([string]$Script) {{
-    $Calls.Add('check'); $script:asked = $Script
+    $Calls.Add('check')
+    if ($Script -like '*/home/x/projects/appsec-review/runs/product-a/2026-01-02-0001*') {{
+        return [pscustomobject]@{{ ExitCode = 0; Text = '{"new" if task == "New run" else "exists"}'; ErrorText = '' }}
+    }}
+    $script:asked = $Script
     [pscustomobject]@{{ ExitCode = {0 if answer else 1}; Text = '{answer}'; ErrorText = 'no Python' }}
 }}
 function Add-StepRecord($Name, $Status, $Detail) {{ $script:Out = "${{Status}}: $Detail" }}

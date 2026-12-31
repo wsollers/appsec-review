@@ -5,7 +5,7 @@
     run-upkeep.py archive --apply         archive, compare the uploaded copy, delete the originals
     run-upkeep.py images [--apply]        temporary Docker images nothing refers to
     run-upkeep.py idle                    exit 3 with the reasons while the machine is in use
-    run-upkeep.py stop | start            stop or start the Dagster stack and check the host
+    run-upkeep.py stop | start            stop the Dagster stack, or start it if it is not up and check the host
     run-upkeep.py restore RUN [--into DIR]
 
 On Windows, ``run-upkeep.ps1`` runs all of it and also compacts the WSL disk. This part needs only
@@ -55,7 +55,7 @@ MARKER_SCHEMA = "appsec-review/run-archive/1"
 MARKER, KEEP = "ARCHIVED.json", "KEEP"
 SUMS, MANIFEST = "SHA256SUMS.txt", "manifest.json"
 RUN_ID = re.compile(r"\d{4}-\d{2}-\d{2}-\d{4}")
-RUN_PATH = re.compile(r"[^\s/\"']/runs/(?:[^\s/\"']+/)?(" + RUN_ID.pattern + ")")
+PLACE = re.compile(r"[/\\]|runs|path", re.IGNORECASE)     # in front of a run ID: it names the run's folder
 RESERVED = {"metadata", "run-readiness"}
 FINISHED = {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
 REPORT_JOB = "job_final_report_publication"
@@ -397,13 +397,31 @@ def copied_sources(folder: Path) -> Path | None:
     return copied_sources(folder.parent) if folder != folder.parent else None
 
 
-def only_gives_examples(path: Path) -> bool:
-    """This repository's own docs, sources and tests use run IDs as examples; in them only the path of a run counts."""
+def own_version(path: Path) -> Path | None:
+    """This checkout's version of a file from the docs, sources or tests of a copy of this repository."""
     top = copied_sources(path.parent)
     if top is None or path.suffix == ".toml":
-        return False
+        return None
     rel = path.relative_to(top)
-    return rel.parts[0] in {"docs", "src", "tests"} and (OWN_CHECKOUT / rel).is_file()
+    return OWN_CHECKOUT / rel if rel.parts[0] in {"docs", "src", "tests"} and (OWN_CHECKOUT / rel).is_file() else None
+
+
+def without_examples(path: Path, own: Path) -> Iterator[str]:
+    """The run IDs in a file, except the examples this repository itself has in it.
+
+    An ID is an example only if its whole line stands in this checkout's version too and nothing in front of it
+    looks like the place of a run. Anything else may be a run that somebody uses.
+    """
+    known = set(own.read_text(encoding="utf-8", errors="replace").splitlines())
+    before = ""
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for match in RUN_ID.finditer(line):
+            ahead = line[:match.start()]
+            if not ahead.strip(" \t\"'"):
+                ahead = before              # an argument on a line of its own
+            if line not in known or PLACE.search(ahead):
+                yield match[0]
+        before = line if line.strip() else before
 
 
 def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
@@ -413,8 +431,8 @@ def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
         try:
             if path.is_symlink():
                 text += f" {os.readlink(path)} {os.path.realpath(path)}"
-            elif path.is_file() and only_gives_examples(path):
-                text += " ".join(["", *RUN_PATH.findall(path.read_text(encoding="utf-8", errors="replace"))])
+            elif path.is_file() and (own := own_version(path)):
+                text += " ".join(["", *without_examples(path, own)])
             elif path.is_file():
                 info = path.stat()
                 yield from ((found, path) for found in run_ids_in(path, info.st_size, info.st_mtime_ns))
@@ -447,6 +465,15 @@ def used_runs(projects: Path) -> dict[str, str]:
     return used
 
 
+def missing_reference_folders() -> str | None:
+    """Why nothing may be deleted yet: an unknown user of a run would go unnoticed."""
+    path = STATE / REFERENCE_FOLDERS
+    if path.is_file():
+        return None
+    return (f"{path} does not exist. It lists the folders outside the appsec-review checkouts whose files use runs, "
+            "one path per line, so that those runs stay. Create it, empty if there is no such folder.")
+
+
 def not_allowed(run: Run, review: bool, allowed: Iterable[str]) -> str | None:
     """Why the run may not leave this machine: it holds copies of the source code it reviewed."""
     if review and not run.products:
@@ -455,16 +482,22 @@ def not_allowed(run: Run, review: bool, allowed: Iterable[str]) -> str | None:
     return f"not allowed to be uploaded: {', '.join(missing)} is not listed in {STATE / PRODUCTS}" if missing else None
 
 
-def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> tuple[list[Choice], list[Choice]]:
-    """Runs to archive and runs that stay, each with the reason."""
-    runs = find_runs(projects)
-    wanted: set[Run] = set()
-    for name in also:
+def named_runs(runs: list[Run], option: str, names: Iterable[str]) -> set[Run]:
+    """The runs an option names; a mistyped name must not go unnoticed."""
+    named: set[Run] = set()
+    for name in names:
         found = [run for run in runs if name in (run.run_id, run.label)]
         if len(found) != 1:
             shown = ", ".join(run.label for run in found) or "none"
-            raise UpkeepError(f"--also {name} must name exactly one run; found: {shown}")
-        wanted.add(found[0])
+            raise UpkeepError(f"{option} {name} must name exactly one run; found: {shown}")
+        named.add(found[0])
+    return named
+
+
+def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> tuple[list[Choice], list[Choice]]:
+    """Runs to archive and runs that stay, each with the reason."""
+    runs = find_runs(projects)
+    wanted, restarted = named_runs(runs, "--also", also), named_runs(runs, "--except", spared)
     allowed = host_list(PRODUCTS)
     todo: list[Choice] = []
     kept: list[Choice] = []
@@ -479,7 +512,7 @@ def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> t
             reason = " ".join(keep.read_text(encoding="utf-8", errors="replace").split())
             kept.append(Choice(run, f"{KEEP}: {reason or 'no reason given'}{cut_off}"))
             continue
-        if {run.run_id, run.label} & set(spared):
+        if run in restarted:
             kept.append(Choice(run, f"it is about to be restarted{cut_off}"))
             continue
         if marker:
@@ -505,6 +538,8 @@ def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> t
 
 def require_chosen(args: argparse.Namespace, run: Run) -> None:
     """Uploading takes hours; a run that somebody needs by now stays."""
+    if missing := missing_reference_folders():
+        raise Refused(missing)
     todo, kept = choose(Path(args.projects).expanduser(), args.also, args.spared)
     if not any(choice.run == run for choice in todo):
         raise NotChosen(next((choice.note for choice in kept if choice.run == run), "it is no longer there"))
@@ -656,11 +691,12 @@ def is_stack(container: dict[str, str]) -> bool:
     return container["project"].startswith("appsec-review-dagster")
 
 
+def checkout_of(container: dict[str, str]) -> Path:
+    return Path(container["files"].split(",")[0]).parents[2]
+
+
 def stack_checkout(everything: bool) -> Path | None:
-    for container in containers(everything):
-        if is_stack(container) and container["files"]:
-            return Path(container["files"].split(",")[0]).parents[2]
-    return None
+    return next((checkout_of(item) for item in containers(everything) if is_stack(item) and item["files"]), None)
 
 
 def stack_script(checkout: Path, *command: str) -> subprocess.CompletedProcess[str]:
@@ -672,18 +708,34 @@ def last_line(text: str) -> str:
     return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "no output")
 
 
+def active_review(running: list[dict[str, str]]) -> list[str]:
+    """Why the stack may not be touched. Its own guard refuses for an active run and when it can't tell."""
+    stack = [item for item in running if is_stack(item)]
+    reasons = [f"Dagster: container {item['name']} doesn't say which checkout it belongs to" for item in stack if not item["files"]]
+    for checkout in sorted({checkout_of(item) for item in stack if item["files"]}):
+        guard = stack_script(checkout, "stack-stop.sh", "--dry-run")
+        if guard.returncode != 0:
+            reasons.append(f"Dagster: {last_line(guard.stdout)}")
+    return reasons
+
+
+def require_no_review() -> None:
+    """Before anything is started. The reasons stay on one line, because run-upkeep.ps1 shows only the last one."""
+    try:
+        reasons = active_review(containers(False)) if docker_is_on() else []
+    except (UpkeepError, OSError, ValueError) as error:
+        reasons = [f"it can't be determined whether a review is active: {' '.join(str(error).split())}"]
+    if reasons:
+        raise Refused(f"nothing was started: {'; '.join(reasons)}")
+
+
 def busy_reasons() -> list[str]:
     reasons = holds() + working_processes()
     try:
         if docker_is_on():
             running = containers(False)
             reasons += [f"container {item['name']} is running" for item in running if not is_stack(item)]
-            checkout = stack_checkout(False)
-            if checkout is not None:
-                # The project's own guard: refuses for an active run and when it can't tell.
-                guard = stack_script(checkout, "stack-stop.sh", "--dry-run")
-                if guard.returncode != 0:
-                    reasons.append(f"Dagster: {last_line(guard.stdout)}")
+            reasons += active_review(running)
     except (UpkeepError, OSError, ValueError) as error:
         reasons.append(f"Docker can't be checked: {error}")
     return reasons
@@ -1456,11 +1508,14 @@ def write_result(args: argparse.Namespace, result: dict[str, Any]) -> None:
 
 def command_archive(args: argparse.Namespace) -> int:
     projects = Path(args.projects).expanduser()
+    missing = missing_reference_folders()
     if not args.apply:
         todo, kept = choose(projects, args.also, args.spared)
         for choice in todo + kept:
             measure(choice)
         freed = sum(choice.size - choice.stays for choice in todo)
+        if missing:
+            say(f"WARNING: nothing is archived or deleted yet, because {missing}")
         say(f"Would be archived in {args.repository} and then deleted: {len(todo)} runs, frees {gib(freed)}")
         for choice in todo:
             say(f"  {choice.run.label:<58} {gib(choice.size):>11}  {gib(choice.stays)} stays  {choice.note}")
@@ -1469,6 +1524,8 @@ def command_archive(args: argparse.Namespace) -> int:
             say(f"  {choice.run.label:<58} {gib(choice.size):>11}  {choice.note}")
         write_result(args, {"outstanding": len(todo), "archived": [], "failed": []})
         return OK
+    if missing:
+        raise Refused(missing)
     archived: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     with one_at_a_time():
@@ -1561,11 +1618,21 @@ def rollback_copies(names: dict[str, list[str]]) -> set[str]:
             if created[image] == max(created[other] for other in images)}
 
 
+def listed_images() -> dict[tuple[str, str], str]:
+    """The size of each image by ID and name. Since Docker 29 the plain list leaves out images without a name."""
+    listed: dict[tuple[str, str], str] = {}
+    for only in ([], ["--filter", "dangling=true"]):
+        for line in docker("image", "ls", "--no-trunc", "--format", "{{json .}}", *only).splitlines():
+            item = json.loads(line)
+            listed[item["ID"], f"{item['Repository']}:{item['Tag']}"] = item["Size"]
+    return listed
+
+
 def unneeded_images(projects: Path, gone: set[Path]) -> list[dict[str, str]]:
-    listed = [json.loads(line) for line in docker("image", "ls", "--no-trunc", "--format", "{{json .}}").splitlines()]
+    listed = listed_images()
     names: dict[str, list[str]] = {}
-    for item in listed:
-        names.setdefault(item["ID"], []).append(f"{item['Repository']}:{item['Tag']}")
+    for image, name in listed:
+        names.setdefault(image, []).append(name)
     # An image that also has a lasting name would free nothing.
     images = {image: tags for image, tags in names.items() if all(TEMPORARY_IMAGE.fullmatch(tag) for tag in tags)}
     for image in rollback_copies(names) & set(images):
@@ -1574,7 +1641,7 @@ def unneeded_images(projects: Path, gone: set[Path]) -> list[dict[str, str]]:
         for image, tags in list(images.items()):
             if image.removeprefix("sha256:") in text or any(tag in text for tag in tags if tag != "<none>:<none>"):
                 del images[image]
-    sizes = {item["ID"]: item["Size"] for item in listed}
+    sizes = {image: size for (image, _), size in listed.items()}
     return [{"id": image, "names": ", ".join(tags), "size": sizes[image]} for image, tags in sorted(images.items())]
 
 
@@ -1621,22 +1688,38 @@ def command_stop(args: argparse.Namespace) -> int:
     result = stack_script(checkout, "stack-stop.sh")
     say(result.stdout.rstrip())
     if result.returncode != 0:
-        kind = Refused if result.returncode == REFUSED else UpkeepError
-        raise kind(f"the Dagster stack was not stopped: {last_line(result.stdout)}")
+        problem = f"the Dagster stack was not stopped: {last_line(result.stdout)}"
+        if result.returncode == REFUSED:
+            raise Refused(problem)
+        # Half stopped, its guard could no longer tell whether a review is active, and nothing would start it again.
+        start_stack(checkout)
+        raise UpkeepError(problem)
     return OK
 
 
+def start_stack(checkout: Path) -> None:
+    """Starts the stack unless it is up; starting it once more could replace the containers of a review."""
+    if stack_script(checkout, "stack-status.sh").returncode == 0:
+        say("The Dagster stack is already running.")
+        return
+    # The model probe costs a paid request; review-start does it again before each review.
+    started = stack_script(checkout, "stack-start.sh", "--no-probe")
+    say(started.stdout.rstrip())
+    if started.returncode != 0:
+        raise UpkeepError(f"the Dagster stack did not start: {last_line(started.stdout)}")
+
+
 def command_start(args: argparse.Namespace) -> int:
+    require_no_review()
+    if args.check:
+        return OK
     checkout = stack_checkout(True)
     if checkout is None:
         say("No Dagster stack exists here; only Docker was started.")
         checkout = Path(args.projects).expanduser() / "appsec-review"
     else:
-        # The model probe costs a paid request; review-start does it again before each review.
-        started = stack_script(checkout, "stack-start.sh", "--no-probe")
-        say(started.stdout.rstrip())
-        if started.returncode != 0:
-            raise UpkeepError(f"the Dagster stack did not start: {last_line(started.stdout)}")
+        start_stack(checkout)
+    write_result(args, {"up": True})        # before the readiness check, whose failure is another problem
     if not (checkout / "scripts/run-readiness.sh").is_file():
         return OK
     ready = stack_script(checkout, "run-readiness.sh", "--only", "host")
@@ -1764,6 +1847,8 @@ def parser() -> argparse.ArgumentParser:
                                  help="delete a run only after nothing was running for this long (default: %(default)s)")
         if name == "idle":
             command.add_argument("--minutes", type=float, default=0, help="keep looking for this long")
+        if name == "start":
+            command.add_argument("--check", action="store_true", help="start nothing; exit 3 if a review may be active")
         if name == "restore":
             command.add_argument("run", help="run ID, CHECKOUT/RUN or release name")
             command.add_argument("--into", metavar="DIR", help="restore to this folder instead of the run's own place")

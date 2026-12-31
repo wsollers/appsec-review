@@ -205,6 +205,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     (tmp_path / "work").mkdir()
     (tmp_path / "state").mkdir()
     (tmp_path / "state/products").write_text("demo  # the only product that may leave this machine\n")
+    (tmp_path / "state/reference-folders").touch()
     yield here
     github.close()
 
@@ -276,7 +277,8 @@ def test_without_apply_it_lists_the_runs_and_changes_nothing(world: World, capsy
     shown = capsys.readouterr().out
     assert re.search(rf"then deleted: 1 runs.*{run.name}.*Kept: 1 runs.*0002 .*not finished: ended as CANCELED", shown, re.S)
     assert tree(world.projects) == before and not world.github.releases
-    assert [path.name for path in world.script.STATE.iterdir()] == ["products"]
+    assert sorted(path.name for path in world.script.STATE.iterdir()) == ["products", "reference-folders"]
+    assert "WARNING" not in shown
 
 
 def test_archive_deletes_after_comparison_and_restore_brings_everything_back(world: World) -> None:
@@ -633,25 +635,67 @@ def test_a_run_that_something_here_still_refers_to_stays(world: World, place: st
     assert not todo and {item.run.path: item.note for item in kept}[needed] == reason
 
 
-@pytest.mark.parametrize(("place", "text", "stays"), [
-    ("tests/test_run_upkeep.py", 'RUN = "{id}"; read("runs/{id}/run.json")', False),
-    ("src/appsec_review/cli.py", "for example {id}", False),
-    ("tests/test_run_upkeep.py", 'Path("{path}/run.json")', True),
-    ("docs/operations/recovery-repair.md", "less ~/projects/appsec-review/runs/{id}/run.json", True),
-    ("tests/test_new_trial.py", 'RUN = "{id}"', True),
-    ("scripts/run-upkeep.py", 'RUN = "{id}"', True),
-    ("notes.txt", "input: {id}", True),
-])
-def test_examples_in_a_copy_of_the_sources_hold_no_run(world: World, place: str, text: str, stays: bool) -> None:
+@pytest.mark.parametrize(("place", "own", "used", "stays"), [
+    ("tests/test_a.py", 'RUN = "{id}"', 'RUN = "{id}"', False),
+    ("src/appsec_review/cli.py", "for example {id}", "for example {id}", False),
+    ("docs/a.md", "a run\n    \"{id}\"", "a run\n    \"{id}\"", False),
+    # The same file, but the ID was added or the line changed for a trial.
+    ("tests/test_a.py", "", 'RUN = "{id}"', True),
+    ("tests/test_a.py", 'RUN = "{id}"', 'RUN = "{id}"  # read by the trial', True),
+    # Places of a run, whether this repository has the line too or not.
+    ("tests/test_a.py", 'ROOT / "runs" / "{id}"', 'ROOT / "runs" / "{id}"', True),
+    ("tests/test_a.py", 'ROOT.joinpath(\n    "runs",\n\n    "{id}")', 'ROOT.joinpath(\n    "runs",\n\n    "{id}")', True),
+    ("docs/a.md", "less runs/{id}/run.json", "less runs/{id}/run.json", True),
+    ("docs/a.md", "F:\\x\\runs\\{id}", "F:\\x\\runs\\{id}", True),
+    ("docs/a.md", "${{RUNS}}/{id}", "${{RUNS}}/{id}", True),
+    ("docs/a.md", "{path}/run.json", "{path}/run.json", True),
+    # Not a file this repository has, or none that only explains something.
+    ("tests/test_trial.py", None, 'RUN = "{id}"', True),
+    ("scripts/a.py", 'RUN = "{id}"', 'RUN = "{id}"', True),
+    ("docs/a.toml", 'run = "{id}"', 'run = "{id}"', True),
+    ("notes.txt", None, "input: {id}", True),
+], ids=["test", "source", "own-line", "added", "changed-line", "parts", "own-line-part", "relative", "windows", "variable",
+        "absolute", "new-file", "script", "settings", "notes"])
+def test_examples_in_a_copy_of_the_sources_hold_no_run(world: World, monkeypatch: pytest.MonkeyPatch, place: str,
+                                                       own: str | None, used: str, stays: bool) -> None:
     run = make_run(world)
-    copy = world.root / "keep/trial/code"
+    checkout, copy = world.root / "own", world.root / "keep/trial/code"
+    monkeypatch.setattr(world.script, "OWN_CHECKOUT", checkout)
     (copy / "src/appsec_review").mkdir(parents=True)
-    (copy / place).parent.mkdir(parents=True, exist_ok=True)
-    (copy / place).write_text(text.format(id=run.name, path=run))
+    for top, text in ((checkout, own), (copy, used)):
+        if text is not None:
+            (top / place).parent.mkdir(parents=True, exist_ok=True)
+            (top / place).write_text(text.format(id=run.name, path=run) + "\n")
     (world.script.STATE / "reference-folders").write_text(f"{world.root}/keep\n")
     todo, kept = world.script.choose(world.projects, [])
     assert [item.note for item in kept] == ([f"{copy / place} refers to it"] if stays else [])
     assert bool(todo) is not stays
+
+
+def test_nothing_is_deleted_before_the_folders_that_use_runs_are_listed(world: World,
+                                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(world)
+    before = tree(world.projects)
+    folders = world.script.STATE / "reference-folders"
+    folders.unlink()
+    explained = f"{folders} does not exist. It lists the folders outside the appsec-review checkouts whose files use runs"
+    assert world.run("archive") == 0
+    warning, first, *_ = capsys.readouterr().out.splitlines()
+    assert warning.startswith("WARNING: ") and explained in warning and first.startswith("Would be archived")
+    assert world.run("archive", "--apply") == 3
+    assert f"refused: {explained}" in capsys.readouterr().err
+    assert tree(world.projects) == before and not world.github.releases
+
+    folders.touch()
+    upload = world.script.own_secrets
+
+    def removed_meanwhile(*arguments: Any) -> Any:
+        folders.unlink(missing_ok=True)
+        return upload(*arguments)
+
+    world.script.own_secrets = removed_meanwhile
+    assert world.run("archive", "--apply") == 3
+    assert explained in capsys.readouterr().err and tree(world.projects) == before
 
 
 @pytest.mark.parametrize("case", ["missing", "closed", "linked-runs"])
@@ -687,6 +731,17 @@ def test_the_run_that_is_about_to_be_restarted_stays(world: World) -> None:
     assert tree(restarted) == before and not (other / "data/index").exists()
     (choice,) = world.script.choose(world.projects, [], [restarted.name])[1]
     assert choice.note == "it is about to be restarted"
+
+
+@pytest.mark.parametrize("option", ["--except", "--also"])
+def test_a_mistyped_run_does_not_go_unnoticed(world: World, option: str, capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(world)
+    make_run(world, checkout="appsec-review-other")
+    before = tree(world.projects)
+    for name, found in {"2026-01-02-0010": "none", "2026-01-02-0001": "appsec-review-other/2026-01-02-0001"}.items():
+        assert world.run("archive", "--apply", option, name) == 1
+        assert re.search(rf"{option} {name} must name exactly one run; found: .*{found}", capsys.readouterr().err)
+    assert tree(world.projects) == before and not world.github.releases
 
 
 def test_a_partial_run_is_archived_only_when_it_is_named(world: World) -> None:
@@ -809,6 +864,9 @@ def test_docker_counts_even_when_its_process_is_not_visible(world: World, monkey
     (world.root / "bin/systemctl").write_text("#!/bin/bash\necho inactive\necho inactive\nexit 3\n")
     (world.root / "bin/systemctl").chmod(0o755)
     monkeypatch.setattr(world.script, "docker_is_on", world.look_for_docker)
+    look = Path.read_text
+    # A real dockerd on the test machine would settle the question.
+    monkeypatch.setattr(Path, "read_text", lambda path, *a, **k: "x\n" if path.name == "comm" else look(path, *a, **k))
     monkeypatch.chdir(world.root)       # the path of a socket must be short
     monkeypatch.setattr(world.script, "DOCKER_SOCKET", "s" if case == "socket-only" else "s" * 200, raising=False)
     with socket.socket(socket.AF_UNIX) as engine:
@@ -842,8 +900,11 @@ def test_only_temporary_images_nothing_refers_to_are_removed(world: World, monke
     created = {"1": "2026-01-01T10:00:00.5Z", "2": "2026-01-02T10:00:00.123456789Z", "3": "2025-12-01T10:00:00Z"}
     images = "\n".join(json.dumps({"ID": f"sha256:{key * 64}", "Repository": name.rpartition(":")[0],
                                    "Tag": name.rpartition(":")[2], "Size": "1GB"}) for key, tags in names.items() for name in tags)
+    named = [line for line in images.splitlines() if "<none>" not in line]
     calls = fake_docker(world, monkeypatch, {
-        "image ls": images, "ps -aq": "c1\n", "inspect": f"sha256:{'e' * 64} demo\n",
+        # Docker 29 shows images without a name only when they are asked for.
+        "image ls --no-trunc --format {{json .}} --filter dangling=true": "\n".join(sorted({*images.splitlines()} - {*named})),
+        "image ls": "\n".join(named), "ps -aq": "c1\n", "inspect": f"sha256:{'e' * 64} demo\n",
         "image inspect": "".join(f"sha256:{key * 64} {when}\n" for key, when in created.items())})
     pins = world.projects / "appsec-review-other/deploy/dagster/host-pins.toml"
     pins.parent.mkdir(parents=True)
@@ -946,9 +1007,10 @@ def test_checkouts_elsewhere_protect_what_they_name(world: World, monkeypatch: p
 
 
 def stack(world: World, monkeypatch: pytest.MonkeyPatch, scripts: dict[str, str]) -> Path:
+    """A checkout whose stack scripts note their calls; without other words the stack is off and no review is active."""
     checkout = world.projects / "appsec-review"
     (checkout / "scripts").mkdir(parents=True)
-    for name, text in scripts.items():
+    for name, text in {"stack-stop.sh": "", "stack-status.sh": "exit 1", "stack-start.sh": "", **scripts}.items():
         (checkout / "scripts" / name).write_text(f'echo "{name} $*" >> {world.root}/calls\n{text}\n')
     fake_docker(world, monkeypatch, {
         "ps": f"web\tappsec-review-dagster\t{checkout}/deploy/dagster/docker-compose.yml\n"})
@@ -963,12 +1025,58 @@ def test_stop_passes_on_the_refusal_of_the_stack(world: World, monkeypatch: pyte
     assert (world.root / "calls").read_text() == "stack-stop.sh --dry-run\n"
 
 
+GUARD, STATUS, START = "stack-stop.sh --dry-run", "stack-status.sh ", "stack-start.sh --no-probe"
+READY = "run-readiness.sh --only host"
+
+
 def test_start_checks_that_a_review_could_start(world: World, monkeypatch: pytest.MonkeyPatch,
                                                 capsys: pytest.CaptureFixture[str]) -> None:
-    stack(world, monkeypatch, {"stack-start.sh": "", "run-readiness.sh": "echo 'too little memory'; exit 1"})
+    stack(world, monkeypatch, {"run-readiness.sh": "echo 'too little memory'; exit 1"})
     assert world.run("start") == 1
     assert "a review could not start: too little memory" in capsys.readouterr().err
-    assert (world.root / "calls").read_text() == "stack-start.sh --no-probe\nrun-readiness.sh --only host\n"
+    assert (world.root / "calls").read_text().splitlines() == [GUARD, STATUS, START, READY]
+    assert world.result()["up"] is True             # everything runs; only a review could not start yet
+
+
+def test_a_stack_that_is_up_is_not_started_again(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    stack(world, monkeypatch, {"stack-status.sh": "", "run-readiness.sh": ""})
+    assert world.run("start") == 0
+    assert (world.root / "calls").read_text().splitlines() == [GUARD, STATUS, READY]
+    assert world.result()["up"] is True
+
+
+@pytest.mark.parametrize("case", ["active", "docker", "no-checkout"])
+@pytest.mark.parametrize("arguments", [["start"], ["start", "--check"]], ids=["start", "check"])
+def test_nothing_is_started_while_a_review_may_be_active(world: World, monkeypatch: pytest.MonkeyPatch, arguments: list[str],
+                                                         case: str, capsys: pytest.CaptureFixture[str]) -> None:
+    stack(world, monkeypatch, {"stack-stop.sh": "echo 'run 2026-01-02-0001 is active'; exit 3" if case == "active" else ""})
+    if case == "docker":
+        def no_answer(*_: str) -> str:
+            raise world.script.UpkeepError("no answer\nfrom Docker")
+        monkeypatch.setattr(world.script, "docker", no_answer)
+    elif case == "no-checkout":
+        monkeypatch.setattr(world.script, "docker", lambda *_: "web\tappsec-review-dagster\t\n")
+    assert world.run(*arguments) == 3
+    reason = {"active": "Dagster: run 2026-01-02-0001 is active", "docker": "a review is active: no answer from Docker",
+              "no-checkout": "container web doesn't say which checkout it belongs to"}[case]
+    assert re.search(rf"^refused: nothing was started: .*{reason}$", capsys.readouterr().err, re.M)
+    calls = world.root / "calls"
+    assert (calls.read_text().splitlines() if calls.exists() else []) == ([GUARD] if case == "active" else [])
+    assert not (world.root / "result").exists()
+
+
+def test_the_check_before_a_start_starts_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    stack(world, monkeypatch, {"run-readiness.sh": ""})
+    assert world.run("start", "--check") == 0
+    assert (world.root / "calls").read_text().splitlines() == [GUARD]
+
+
+def test_a_stack_that_was_only_half_stopped_is_started_again(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                             capsys: pytest.CaptureFixture[str]) -> None:
+    stack(world, monkeypatch, {"stack-stop.sh": '[ "$1" ] || { echo "the webserver hangs"; exit 1; }'})
+    assert world.run("stop") == 1
+    assert "was not stopped: the webserver hangs" in capsys.readouterr().err
+    assert (world.root / "calls").read_text().splitlines() == [GUARD, "stack-stop.sh ", STATUS, START]
 
 
 def test_zip_files_open_on_their_own(world: World, tmp_path: Path) -> None:
