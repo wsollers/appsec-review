@@ -54,6 +54,8 @@ from tests.config_support import profile_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "d" * 64
+# Ends a test that is stuck. The events decide the order; on a busy host they may take a while.
+_STUCK_SECONDS = 60.0
 
 
 def _load_club_settings(*, with_astra: bool, teams: int) -> IndependentClubSettings:
@@ -652,11 +654,11 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
 
     def _tracked_claim(lead_token, area_id: str, reason: str):
         if area_id == "area:beta":
-            assert team_a_entered_gamma.wait(timeout=5.0)
+            assert team_a_entered_gamma.wait(timeout=_STUCK_SECONDS)
         res = orig_claim(lead_token, area_id, reason)
         if res[0] and area_id == "area:gamma":
             team_a_entered_gamma.set()
-            assert team_b_question_queued.wait(timeout=5.0)
+            assert team_b_question_queued.wait(timeout=_STUCK_SECONDS)
         return res
 
     def _tracked_enqueue(lead_token, **kwargs):
@@ -785,9 +787,7 @@ def test_open_team_post_followup_consumes_cross_team_answer_and_rejects_sast_lea
     )
 
     alpha_closed = threading.Event()
-    beta_claimed = threading.Event()
-    assign_lock = threading.Lock()
-    first_thread: list[int] = []
+    beta_offered = threading.Event()
     seen_answer_models: list[tuple[str, str]] = []
     seen_beta_d1_inbox: list[list[dict[str, Any]]] = []
 
@@ -817,21 +817,13 @@ def test_open_team_post_followup_consumes_cross_team_answer_and_rejects_sast_lea
             )
 
             if req.role == "club_team_lead" and task_name == "select_and_frame_area":
-                tid = threading.get_ident()
-                with assign_lock:
-                    if not first_thread:
-                        first_thread.append(tid)
-                    is_first = tid == first_thread[0]
-                if is_first:
-                    board_states = {str(b["area_id"]): str(b["state"]) for b in store.list_board()}
-                    if board_states["area:alpha"] == "available":
-                        chosen_id = "area:alpha"
-                    else:
-                        assert beta_claimed.wait(timeout=5.0)
-                        chosen_id = "area:beta"
+                # Each team is offered one of the two areas, and either may be offered first.
+                (chosen_id,) = {str(area["area_id"]) for area in inner["available_areas"]}
+                if chosen_id == "area:alpha":
+                    assert beta_offered.wait(timeout=_STUCK_SECONDS)
                 else:
-                    assert alpha_closed.wait(timeout=5.0)
-                    chosen_id = "area:beta"
+                    beta_offered.set()
+                    assert alpha_closed.wait(timeout=_STUCK_SECONDS)
                 payload: dict[str, Any] = {
                     "schema": "appsec-review/club-lead-selection/1",
                     "area_id": chosen_id,
@@ -941,20 +933,11 @@ def test_open_team_post_followup_consumes_cross_team_answer_and_rejects_sast_lea
 
         orig_close_area = store.close_area
 
-        orig_claim = store.claim_primary_area
-
-        def _notify_claim(lead_token, area_id: str, reason: str):
-            res = orig_claim(lead_token, area_id, reason)
-            if res[0] and area_id == "area:beta":
-                beta_claimed.set()
-            return res
-
         def _notify_close(lead_token, area_id: str) -> None:
             orig_close_area(lead_token, area_id)
             if area_id == "area:alpha":
                 alpha_closed.set()
 
-        monkeypatch.setattr(store, "claim_primary_area", _notify_claim)
         monkeypatch.setattr(store, "close_area", _notify_close)
 
         mgr = ClubManager(
