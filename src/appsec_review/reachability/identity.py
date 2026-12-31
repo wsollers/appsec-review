@@ -24,16 +24,27 @@ _IMPORT = re.compile(r"^\s*from \.(\w+) import", re.MULTILINE)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-@cache
-def builder_identity() -> str:
-    """The Python code that turns query results into a store: ``export.py`` and what it imports from this package."""
-    folder, needed, waiting = Path(__file__).parent, {}, ["export"]
+def _code(*modules: str) -> str:
+    """The hash of these modules and what they import from this package."""
+    folder, needed, waiting = Path(__file__).parent, {}, list(modules)
     while waiting:
         if (name := waiting.pop()) not in needed:
             text = (folder / f"{name}.py").read_bytes()
             needed[name] = hashlib.sha256(text).hexdigest()
             waiting += _IMPORT.findall(text.decode("utf-8"))
     return hashlib.sha256(canonical_json(needed)).hexdigest()
+
+
+@cache
+def builder_identity() -> str:
+    """The Python code that turns query results into a store."""
+    return _code("export")
+
+
+@cache
+def converter_identity() -> str:
+    """The Python code that turns the recording of a linked binary into evidence."""
+    return _code("binary_index", "recorded_index")
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,14 +70,17 @@ def binary_evidence(metadata_root: Path, database_identity: str) -> BinaryEviden
 
 def producer(*, pack_sha256: str, release: str, source_fingerprint: str, declared: Iterable[DeclaredEntryPoint],
              evidence: BinaryEvidence, missing: Iterable[str] = (), accepted_empty: Iterable[str] = (),
-             clean_full_build: bool = False) -> dict[str, Any]:
+             clean_full_build: bool = False, linked: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The ``producer`` of the manifest. ``missing`` names the queries without a result, ``accepted_empty`` the tables that the
-    operator accepts as empty. ``clean_full_build``: the operator says that the traced build compiled all its files."""
+    operator accepts as empty. ``clean_full_build``: the operator says that the traced build compiled all its files.
+    ``linked`` says what the run itself read from the linked binaries, if the store has it."""
     inputs = {"source": source_fingerprint, "declared": [asdict(entry) for entry in declared], "evidence": evidence.identity()}
     if accepted_empty := sorted(accepted_empty):
         inputs["accepted_empty"] = accepted_empty
     if clean_full_build:
         inputs["clean_full_build"] = True
+    if linked:
+        inputs["linked"] = linked
     return {"pack": pack_sha256, "codeql": release, "builder": builder_identity(), "format": FORMAT, "keys": KEY_VERSION,
             "inputs": hashlib.sha256(canonical_json(inputs)).hexdigest(), "missing": sorted(missing)}
 
@@ -93,4 +107,4 @@ def difference(found: object, expected: Mapping[str, Any]) -> str:
     return ""
 
 
-__all__ = ["BinaryEvidence", "binary_evidence", "builder_identity", "difference", "manifest_name", "producer"]
+__all__ = ["BinaryEvidence", "binary_evidence", "builder_identity", "converter_identity", "difference", "manifest_name", "producer"]

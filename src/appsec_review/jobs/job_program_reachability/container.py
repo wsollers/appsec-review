@@ -219,9 +219,7 @@ class Database:
             shutil.rmtree(root, ignore_errors=True)
 
 
-def open_database(unit: UnitContext, scope_id: str) -> Database:
-    run_root = unit.job.run_root
-    settings, raw = codeql_settings(run_root)
+def _scope_row(run_root: Path, scope_id: str) -> dict[str, Any]:
     scopes = [row for plan in _documents(run_root, CODEQL_PLAN_AND_SUMMARY, "plan.json") for row in plan.get("scopes") or ()]
     # A build that couldn't be replayed was analysed without it, in a scope that only the graph export lists.
     scopes += [row for document in _documents(run_root, CODEQL_GRAPH_EXPORT, "graph-exports.json")
@@ -229,6 +227,19 @@ def open_database(unit: UnitContext, scope_id: str) -> Database:
     found = next((row for row in scopes if row.get("scope_id") == scope_id), None)
     if found is None:
         raise ValueError(f"the CodeQL job's plan has no scope {scope_id}")
+    return found
+
+
+def captured_database(run_root: Path, scope_id: str) -> str | None:
+    """The name of the captured or imported database that the scope uses, or None if the run made the database."""
+    row = _scope_row(run_root, scope_id)
+    return str(row["external_database_id"]) if row.get("mode") == "imported" and row.get("external_database_id") else None
+
+
+def open_database(unit: UnitContext, scope_id: str) -> Database:
+    run_root = unit.job.run_root
+    settings, raw = codeql_settings(run_root)
+    found = _scope_row(run_root, scope_id)
     folder = next((item.path / "database" for item in resolve_artifact_inputs(run_root, CODEQL_DATABASE)
                    if item.instance == sanitize_instance_slug(scope_id)), None)
     if folder is None or not folder.is_dir():
