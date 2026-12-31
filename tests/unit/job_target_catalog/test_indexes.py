@@ -22,7 +22,7 @@ def test_path_index_preserves_text_locations_scope_and_inventory_gaps(tmp_path, 
     unit = context(tmp_path, INDEX_UNITS[0])
     entry = source(unit, raw="def café():\n    return 1\n".encode(), generated=True)
     excluded = source(unit, "platform.py", scope_role="supplied_platform")
-    unknown = source(unit, "README", b"no language", None)
+    unknown = source(unit, "README", b"no language\nbut text\n", None)
     large = source(unit, "large.py", size_bytes=16 * 1024 * 1024 + 1)
     gaps = [{"path": ".hg", "reason": "excluded_directory"}] if with_gap else []
     unit.outputs[PARTITION] = partition([entry, excluded, unknown, large], gaps)
@@ -42,8 +42,8 @@ def test_path_index_preserves_text_locations_scope_and_inventory_gaps(tmp_path, 
     assert row.payload["generated"] is True and row.payload["language"] == "Python"
     assert row.identity == LogicalIdentity.derive(EntityKind.SOURCE_FILE, "fixture-snapshot",
                                                  {"path": entry["path"], "sha256": entry["sha256"]})
-    assert [row.text for row in builder.entities[1:]] == ["", ""]
-    assert [row.location.end_line for row in builder.entities[1:]] == [1, 1]
+    assert [(row.text, row.location.end_line) for row in builder.entities[1:]] == [
+        ("no language\nbut text\n", 2), ("", 1)], "a readable file has its text, one above the limit has none"
     expected = [".hg: excluded_directory"] if with_gap else []
     assert [gap["reason"] for gap in result["gaps"]] == expected
     assert list(result["index_identity"]["gaps"]) == expected
