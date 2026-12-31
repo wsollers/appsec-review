@@ -189,7 +189,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 
 | Tier | Files or selectors |
 | --- | --- |
-| acceptance | `tests/test_remediation_jobs.py::test_real_review_produces_exact_confirmed_only_proposals_and_regression_specs` |
+| acceptance | `tests/test_remediation_jobs.py::test_real_review_plans_confirmed_then_supported_findings_with_regression_specs` |
 | integration | None declared |
 | live | None declared |
 | unit | `tests/unit/job_remediation_planning/test_source_context_failures.py`<br>`tests/test_remediation_models.py`<br>`tests/test_remediation_patches.py`<br>`tests/unit/job_remediation_planning/test_coverage_edges.py`<br>`tests/unit/job_remediation_planning/test_t174_risk_first_planning.py` |

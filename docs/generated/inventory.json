@@ -41263,7 +41263,7 @@
       "strict_gaps": true,
       "tests": {
         "acceptance": [
-          "tests/test_remediation_jobs.py::test_real_review_produces_exact_confirmed_only_proposals_and_regression_specs"
+          "tests/test_remediation_jobs.py::test_real_review_plans_confirmed_then_supported_findings_with_regression_specs"
         ],
         "integration": [],
         "live": [],
@@ -57738,7 +57738,7 @@
     "src/appsec_review/threat_model/view.py": "142f56be307d3460601d750af2c8cbc5228c237735645f41c1ad35200e8357b1",
     "src/appsec_review/tool_inputs.py": "e6bad441b866f9319ea92b1b23e786c692fccfa0f63f8e87ef53f52b139dbe2d",
     "tests/acceptance_review_stages.py": "4ebdaf2e6a7c9918d38ee55194962a8ab8472b4aa72d24fbd4eb322b670c57d1",
-    "tests/job-test-map.json": "19af96e1ffa5d2c25f1780c8189f9e4bcb2cde5a073b54ac23a5d73136dee685"
+    "tests/job-test-map.json": "8135f7fdf4f610b7c2cda0bacf7a92c96d4957e7881f9c2c1f40f378a693d238"
   },
   "tool_policy": {
     "disable_grype": true,

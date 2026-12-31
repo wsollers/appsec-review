@@ -64,11 +64,11 @@ def run(runner: JobRunner, job: Job, target: Path, run_id: str | None = None, **
 def test_builtin_registry_contracts_and_wave1_dependencies_are_aligned() -> None:
     registry = builtin_registry(validate=True)
     jobs = registry.build_all(validate=True)
-    assert len(jobs) == 51
+    assert len(jobs) == 70
     assert [j.job_id for j in jobs if j.dispatch is DispatchClass.MAINTENANCE] == ["job_third_party_data_sync"]
     assert [j.job_id for j in jobs if j.dispatch is DispatchClass.INTERNAL_TRANSACTION] == ["job_build_iteration"]
     review_jobs = [j for j in jobs if j.dispatch is DispatchClass.REVIEW_GRAPH]
-    assert len(review_jobs) == 49
+    assert len(review_jobs) == 68
 
     sem = semantic_dependencies(review_jobs)
     graph = graph_dependencies(review_jobs)

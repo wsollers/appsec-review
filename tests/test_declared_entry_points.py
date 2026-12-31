@@ -13,8 +13,9 @@ from appsec_review.runtime.resume import job_config_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = {"function": "Receiver::HandleMessage", "path": "src/Receiver.cpp"}
-# The code graph and tagging read the list. No job before the code graph does, so a restart can keep those.
-READERS = {"job_code_graph_index", "job_security_tagging"}
+# The code graph, tagging and the program stores read the list. No job before the code graph does, so a restart
+# can keep those.
+READERS = {"job_code_graph_index", "job_program_reachability", "job_security_tagging"}
 
 
 def test_a_frozen_run_accepts_the_extended_fields(tmp_path, monkeypatch) -> None:

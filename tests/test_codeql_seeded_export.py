@@ -198,7 +198,7 @@ def _raw() -> dict[str, Any]:
 
 def test_central_toml_defaults_to_seeded_mode_and_validates_the_depth_bounds() -> None:
     export = parse_codeql_settings(_raw()).export_queries
-    assert (export.mode, export.seed_depth, export.max_seed_depth, export.seed_limit) == ("seeded", 3, 8, 200)
+    assert (export.mode, export.seed_depth, export.max_seed_depth, export.seed_limit) == ("seeded", 3, 8, 400)
     assert SEED_DEPTH_CEILING == 8
     assert CodeQLExportSettings(mode="whole_program", seed_depth=0).seed_depth == 0
     assert CodeQLExportSettings(seed_depth=8, max_seed_depth=8).seed_depth == 8
@@ -393,7 +393,7 @@ def test_seeded_export_stages_the_seeds_and_publishes_the_ledger_from_the_report
     seeded = record["seeded"]
     assert {key: seeded[key] for key in ("mode", "depth", "seed_limit", "seed_count", "resolved_seed_count",
                                          "neighborhood_function_count", "depth_histogram")} == {
-        "mode": "seeded", "depth": 3, "seed_limit": 200, "seed_count": 3, "resolved_seed_count": 2,
+        "mode": "seeded", "depth": 3, "seed_limit": 400, "seed_count": 3, "resolved_seed_count": 2,
         "neighborhood_function_count": 6, "depth_histogram": {"0": 3, "1": 2, "2": 1}}
     ledger = {(item["path"], item["start_line"], item["end_line"]): item for item in seeded["seeds"]}
     assert list(ledger) == [("a.cpp", 10, 12), ("b.cpp", 1, 1), ("b.cpp", 40, 40)]

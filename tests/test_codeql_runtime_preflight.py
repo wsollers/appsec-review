@@ -246,6 +246,7 @@ def test_helper_matches_the_environment_database_one_resolves(harness, monkeypat
         "runtime_user": expected[2],
         "scope_id": scope.scope_id,
         "build_image_derived_from": None,
+        "windows": False,
     }
 
 
