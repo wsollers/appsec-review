@@ -27,7 +27,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from appsec_review.storage import canonical_json
+from appsec_review.storage import canonical_json, run_folder
 
 from . import coverage_adapter, history, labels, lead_adapter, lifecycle, run_adapter, scorecard, slices
 from .crash import bind_all, corroborate, ingest, metrics as crash_metrics, missed_buckets, publish_evidence
@@ -214,7 +214,7 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
 
     snapshot = commands.add_parser("snapshot", help="publish one accepted run's finding snapshot")
-    snapshot.add_argument("--run", type=Path, required=True, help="run directory (runs/<run-id>)")
+    snapshot.add_argument("--run", type=run_folder, required=True, help="run directory (runs/<run-id>)")
     snapshot.add_argument("--target-id", required=True, help="stable target name, [a-z0-9][a-z0-9._-]*")
     snapshot.add_argument("--source-revision", required=True, help="the reviewed commit or changelist")
     snapshot.add_argument("--history", type=Path, required=True, help="finding-history store root")
@@ -231,7 +231,7 @@ def parser() -> argparse.ArgumentParser:
                                              "'none' to skip the comparison")
     card.add_argument("--key", type=Path, help="answer key (expectations.toml) for a corpus run")
     card.add_argument("--run-summary", type=Path, help="the run's telemetry summary.json (triage_reduction section)")
-    card.add_argument("--run", type=Path, help="run directory (runs/<run-id>): derive the lead records, and with "
+    card.add_argument("--run", type=run_folder, help="run directory (runs/<run-id>): derive the lead records, and with "
                                                "--key their labels, from the run instead of --leads/--lead-labels; "
                                                "also the entry-point catalogue unless --entry-points is given")
     card.add_argument("--leads", type=Path, help="lead records for labelled triage effectiveness")
@@ -266,7 +266,7 @@ def parser() -> argparse.ArgumentParser:
     from appsec_review.review.decision_audit.query import Template
     from appsec_review.review.models import Predicate, Role
     decisions = commands.add_parser("decision-audit", help="bounded protected operator query; not a worker grant")
-    decisions.add_argument("--run", type=Path, required=True, help="accepted run directory, never a manifest path")
+    decisions.add_argument("--run", type=run_folder, required=True, help="accepted run directory, never a manifest path")
     decisions.add_argument("--template", choices=[item.value for item in Template], required=True)
     decisions.add_argument("--lead-id")
     decisions.add_argument("--claim-id")
@@ -279,7 +279,7 @@ def parser() -> argparse.ArgumentParser:
     decisions.add_argument("--cursor", help="continuation from this exact accepted manifest and query")
     decisions.set_defaults(handler=_decision_audit)
     club = commands.add_parser("bounded-club", help="inspect approved questions and human referrals; no dispatch")
-    club.add_argument("--run", type=Path, required=True, help="accepted run directory")
+    club.add_argument("--run", type=run_folder, required=True, help="accepted run directory")
     club.add_argument("--question", help="show one question, its evidence inventory, origins and outcome")
     club.set_defaults(handler=_bounded_club)
 
@@ -287,7 +287,7 @@ def parser() -> argparse.ArgumentParser:
         "independent-club",
         help="inspect accepted SAST-blind independent review club artifacts; no dispatch",
     )
-    ind_club.add_argument("--run", type=Path, required=True, help="accepted run directory")
+    ind_club.add_argument("--run", type=run_folder, required=True, help="accepted run directory")
     ind_club.add_argument("--team", default=None, help="filter to one opaque team ID")
     ind_club.add_argument("--area", default=None, help="filter to one board area ID")
     ind_club.add_argument("--proposition", default=None, help="filter to one neutral proposition ID")

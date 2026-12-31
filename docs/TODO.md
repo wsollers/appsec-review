@@ -562,6 +562,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 | T-5325 | [Close the open points of the OWASP rule for passes that rest on callers](#t-5325-close-the-open-points-of-the-owasp-rule-for-passes-that-rest-on-callers) | review | open |
 | T-5326 | [Refute findings about code that no input can reach](#t-5326-refute-findings-about-code-that-no-input-can-reach) | native | open |
+| T-5327 | [Complete memory introspection after its first runs](#t-5327-complete-memory-introspection-after-its-first-runs) | scanners | open |
 
 ## Active entries
 
@@ -7358,6 +7359,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Prove that the place is never reached, on a model in which every compiled definition of the place ends with an error instead. A definition where that changes nothing leaves the finding undecided. The error must be one that the frozen statement forbids, not one it excuses. Every path to the place needs a branch that an agreed input ran and left the other way, because otherwise the model of the branch itself is untested. Any run of the compiled program that reaches the place contradicts the proof, also one of the input search and one that proves nothing else. Give such a refutation its own mark in the result.
 - **Done when:** unit tests show a refutation for an unreachable place, and that a wrong model of the branch before it, an excused error, a definition without the place and a native run that reaches it each prevent one.
 - **Refs:** `src/appsec_review/lean/determination/reached.py`, `src/appsec_review/lean/determination/acceptance.py`, `docs/operations/job_lean_determination.md`
+
+### T-5327 — Complete memory introspection after its first runs
+
+- **State:** open
+- **Area:** scanners
+- **Why:** `job_memory_introspection` ran on Smoke C++ and DDNet 20.2.1. Allocators that hand out a slot number are found, but the calls that take and return their slots aren't recorded as operations; the gap `memory_slot_number_uses_not_followed` names them. An allocator that returns its memory through an argument, such as `SMemoryHeap::Allocate` in DDNet's Vulkan code, is found only in part. No job reads the records yet. Fills and comparisons have no tag in `owasp_workbench/c_subjects.py`, so tagging doesn't see them. Only Clang evidence has a reader. The job has no visual dossier, because the generator needs a browser for the PDF.
+- **Scope:** Follow slot numbers from the allocator to their uses and their release; recognise allocators that return through an argument; let `job_lean_finding_verification` look up the operation, its roles and the allocator of a memory finding through `memory_introspection/lookup.py`; ask the user whether fills and comparisons get a tag; add a reader for MSVC evidence that fills the same records once T-041 to T-043 have delivered the build capture; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`.
+- **Done when:** A test program shows allocation and release of a slot number and of an allocator with an out parameter as operations, a Lean finding check uses the lookup, the user has decided on the tag, MSVC evidence gives the same records for the same code, and the job has its dossier.
+- **Refs:** `docs/operations/job_memory_introspection.md`, `src/appsec_review/memory_introspection/allocators.py`, `src/appsec_review/memory_introspection/records.py`, `src/appsec_review/memory_introspection/lookup.py`, `scripts/generate-job-dossiers.py`, T-041, T-042, T-043.
 
 ## Legacy backlog
 

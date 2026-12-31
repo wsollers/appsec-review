@@ -189,7 +189,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `review_empty` | gap | The review status is `EMPTY`; an empty result is not a clean verdict. |
 | `review_incomplete` | gap | The gap ratio of the whole review or of one lane exceeded `lanes.incomplete_gap_ratio`; the statement names each one that did. No consumer may present the review as complete. |
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
-| `jobs_lost` | gap | An optional job failed twice and the review went on without its result. The statement names each such job and what was not checked because of it. |
+| `jobs_lost` | gap | An optional job failed twice and the review went on without its result. The statement names each such job and what was not checked because of it. If that is longer than the 2000 characters a statement may have, all job names come first and the last reasons are left out. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
 | `packages_not_checked` | gap | The model provider gave no answer about these packages, also when asked again. The statement counts and names them for the inference review, the review club and the OWASP assessment. |

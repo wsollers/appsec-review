@@ -330,7 +330,7 @@ def test_query_receipt_reports_timeout_and_bounds_without_changing_hashes(tmp_pa
         call, oversized, narrow = turns[0]["retrievals"]
         assert (call["status"], call["duration_ms"], call["gaps_truncated"]) == ("timeout", ms, True)
         shown = infer.requests[1].transcript[-1]["responses"]
-        assert shown[0]["status"] == "ok" and all("duration_ms" not in item for item in shown)
+        assert [item["status"] for item in shown] == ["timeout", "ok", "ok"] and all("duration_ms" not in item for item in shown)
         assert oversized["status"] == "executed" and oversized["oversized_item"] == shown[1]["oversized_item"]
         assert oversized["oversized_item"]["item_bytes"] > 640 and not oversized["narrowing_hint_emitted"]
         assert narrow["oversized_item"] is None and narrow["narrowing_hint_emitted"] and shown[2]["narrowing_hint"]

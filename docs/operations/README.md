@@ -135,6 +135,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Saving a finished round of Lean decisions](job_lean_round_record.md) | scanners and evidence collection | current |
 | [Checking what each Lean statement says](job_lean_statement_check.md) | review inference and guidance | current |
 | [Known vulnerabilities in bundled libraries](job_library_reachability.md) | scanners and evidence collection | current |
+| [memory_introspection](job_memory_introspection.md) | code intelligence | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |
@@ -187,6 +188,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Review prioritization operations](review-prioritization.md) | review inference and guidance | current |
 | [Starting an appsec review: features and flags](review-startup.md) | testing and operations | current |
 | [Leaving known results out of the reports (risk exceptions)](risk-exceptions.md) | reporting and metrics | current |
+| [Run archive and disk upkeep](run-archive-and-disk-upkeep.md) | testing and operations | current |
 | [Five-minute review monitoring](run-monitor.md) | reporting and metrics | current |
 | [Run readiness: preparing a host for review runs](run-readiness.md) | images and deployment | current |
 | [Operating the sanitizer build](sanitizer-build.md) | target acquisition and build | current |

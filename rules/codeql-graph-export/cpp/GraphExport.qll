@@ -324,6 +324,125 @@ module GraphExport {
     input.isParameter(arg) or input.isParameterDeref(arg)
   }
 
+  /** The integer type of parameter `i` of `f`, which is passed by value. */
+  private IntegralType integerParameter(Function f, int i) {
+    result = f.getParameter(i).getType().getUnspecifiedType() and
+    not result instanceof BoolType
+  }
+
+  /**
+   * A project's own allocator: its name contains `alloc`, it returns a pointer and it takes at least one
+   * integer, but CodeQL has no model of it. The size is chosen from the parameter names, see
+   * `getSizeParameter`; CodeQL's own heuristic takes the only unsigned parameter, whatever it means.
+   * `dealloc` and `unalloc` are left out only as words of the name: `NodeAlloc` and `RunAllocator` stay.
+   */
+  private class ProjectAllocator extends Function {
+    ProjectAllocator() {
+      not this instanceof AllocationFunction and
+      this.getName().regexpMatch(".*(alloc|Alloc|ALLOC).*") and
+      not this.getName()
+          .regexpMatch("(.*_)?(de|un)[aA]lloc.*|.*(Dealloc|DeAlloc|Unalloc|UnAlloc).*|(.*[^A-Z])?(DE|UN)ALLOC.*") and
+      this.getUnspecifiedType() instanceof PointerType and
+      exists(integerParameter(this, _))
+    }
+
+    /**
+     * The name of integer parameter `i` as lower-case words without a type prefix (`numBytes` is
+     * `num_bytes`, `in_uSize` is `size`), "" without a name.
+     */
+    private string words(int i) {
+      exists(integerParameter(this, i)) and
+      if this.getParameter(i).isNamed()
+      then
+        result =
+          this.getParameter(i)
+              .getName()
+              .regexpReplaceAll("([a-z0-9])([A-Z])", "$1_$2")
+              .toLowerCase()
+              .regexpReplaceAll("^_*(in_)?((u|ui|ul|n|i|dw)_)?(?=[a-z])", "")
+      else result = ""
+    }
+
+    /**
+     * What the name of integer parameter `i` says: "size", "count" (of elements), "companion" (an
+     * alignment, a flag and the like, which stand beside a size), "other" (an identity or a former size,
+     * for example) or "unclear".
+     */
+    private string meaning(int i) {
+      exists(string name | name = this.words(i) |
+        if
+          name.regexpMatch(".*align.*") or
+          name.regexpMatch("(.*_)?(flags?|tags?|types?|mode|line|hint|heap|pool|pool_?id|instance)_*[0-9]*")
+        then result = "companion"
+        else
+          if
+            name.regexpMatch(".*log2.*") or
+            name.regexpMatch("(old|prev|previous|cur|current|orig|original)_?(size|bytes|length|len|sz|count|num).*") or
+            name.regexpMatch("(.*_)?(ref|reference|strong|weak|use|usage)_?(count|cnt)_*") or
+            name.regexpMatch("(.*_)?(class|index|idx|shift|bits|mask|hash|offset|id|key|slot|frame|handle|node|priority|prio)_*[0-9]*")
+          then result = "other"
+          else
+            if
+              name.regexpMatch(".*(size|bytes|length|len)_*[0-9]*") or
+              name.regexpMatch("(size|bytes|length|len|cb)_.*") or
+              name.regexpMatch("(.*_)?(sz|cb)_*")
+            then result = "size"
+            else
+              if
+                name.regexpMatch("(.*_)?(count|cnt|num|n|nmemb|nelems?|nitems|elements|elems|items|entries|capacity)_*[0-9]*") or
+                name.regexpMatch("num_.*")
+              then result = "count"
+              else result = "unclear"
+      )
+    }
+
+    /** Integer parameter `i` counts the elements of an allocation whose element size is another parameter. */
+    private predicate elementCount(int i) {
+      this.meaning(i) = "count" and
+      this.words(i)
+          .regexpMatch("(new_)?(n|num|count|cnt|nmemb|nelems?|nitems|elements|elems|items|capacity|num_(elements|elems|items|objects|entries)|(element|elem|item|object|entry|array)_(count|num))_*")
+    }
+
+    /**
+     * The parameter that gives the size, only where the names make it clear: the one named as a size
+     * (and a single element count beside it, a factor of the size), if no other integer may be the size
+     * or a factor of it; otherwise the only count; otherwise an unsigned parameter whose name says
+     * nothing, if all others are companions of a size. Without a result the size is unknown, and the
+     * call is a `sizeUnknownAllocation`.
+     */
+    int getSizeParameter() {
+      strictcount(int i | this.meaning(i) = "size") = 1 and
+      not this.meaning(_) = "unclear" and
+      count(int i | this.meaning(i) = "count") <= 1 and
+      not exists(int i | this.meaning(i) = "count" and not this.elementCount(i)) and
+      this.meaning(result) = ["size", "count"]
+      or
+      not this.meaning(_) = "size" and
+      strictcount(int i | this.meaning(i) = ["count", "unclear"]) = 1 and
+      (
+        this.meaning(result) = "count"
+        or
+        this.meaning(result) = "unclear" and
+        integerParameter(this, result).isUnsigned() and
+        not this.meaning(_) = "other"
+      )
+    }
+  }
+
+  /**
+   * A call of a project allocator whose size parameter is not clear. It is only a sink site without an
+   * operand: no argument is named, and no path, guard, range or flow summary is exported for it.
+   */
+  predicate sizeUnknownAllocation(Call call, string model, string api) {
+    inSource(call) and
+    exportedExpr(call) and
+    api = call.getTarget().getName() and
+    not apiSinkArgument(api, _) and
+    not exists(call.getTarget().(ProjectAllocator).getSizeParameter()) and
+    call.getTarget() instanceof ProjectAllocator and
+    model = "HeuristicAllocationFunction.size_unknown"
+  }
+
   /** Model-based sinks; a catalog API match suppresses every model match on the same call. */
   private predicate modelCallSink(Call call, Expr operand, int arg, string model) {
     not apiSinkArgument(call.getTarget().getName(), _) and
@@ -334,9 +453,7 @@ module GraphExport {
       or
       call.getTarget().(AllocationFunction).getSizeArg() = arg and model = "AllocationFunction"
       or
-      // A project allocator, recognized by its name, pointer result and only unsigned parameter.
-      not call.getTarget() instanceof AllocationFunction and
-      call.getTarget().(HeuristicAllocationFunction).getSizeArg() = arg and
+      call.getTarget().(ProjectAllocator).getSizeParameter() = arg and
       model = "HeuristicAllocationFunction"
       or
       call.getTarget().(ArrayFunction).hasArrayOutput(arg) and model = "ArrayFunction.output"

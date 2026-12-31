@@ -24,7 +24,7 @@ from appsec_review.observability.monitor_inputs import frozen_inputs, read_json
 from appsec_review.observability.monitor_scope import event_dispatch, observation_epoch, owns_event
 from appsec_review.observability.operator import OperatorFollower
 from appsec_review.reporting.telemetry.inputs import event_timestamp, JOB_TERMINALS, RUN_TERMINALS, STATUS_ALIASES
-from appsec_review.storage import atomic_json
+from appsec_review.storage import atomic_json, run_folder
 
 SCHEMA = "appsec-review/run-monitor/1"
 _FINISHED = {"SUCCEEDED", "COMPLETED_WITH_GAPS", "NOT_APPLICABLE", "FAILED",
@@ -938,9 +938,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.run_id):
         parser.error("application run ID must be one safe path component")
     try:
-        effective_runs_root = resolve_runs_root(args.runs_root, args.run_id)
-        report = poll_run(effective_runs_root / args.run_id, dagster_run_id=args.dagster_run_id,
+        run_root = run_folder(str(resolve_runs_root(args.runs_root, args.run_id) / args.run_id))
+        report = poll_run(run_root, dagster_run_id=args.dagster_run_id,
                           save=args.save, pages=args.pages, max_rows=args.rows)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
     except (OSError, ValueError) as exc:
         parser.error(f"monitor input unavailable or invalid ({type(exc).__name__})")
     print(json.dumps(report, sort_keys=True) if args.json else render_report(report))

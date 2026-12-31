@@ -3,7 +3,7 @@ title: "Jobs and runtime"
 kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_memory_introspection", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Jobs and runtime
@@ -175,14 +175,15 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers **68** jobs, matching the 68 `[jobs.<job_id>]` tables in
+`runtime/registry.py` registers **69** jobs, matching the 69 `[jobs.<job_id>]` tables in
 `appsec-review.toml` and `ARTIFACTS_BY_JOB` in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
-job is named from that table's `name`. Sixty-six are `REVIEW_GRAPH` jobs, while
+job is named from that table's `name`. Sixty-seven are `REVIEW_GRAPH` jobs, while
 `job_build_iteration` (`INTERNAL_TRANSACTION`) and `job_third_party_data_sync`
-(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns 16
+(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns 17
 review-graph jobs off: `job_cbmc_analysis`, `job_esbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_analysis`,
-`job_library_reachability`, `job_results_repository_push` and the ten jobs that decide findings with Lean models.
+`job_library_reachability`, `job_results_repository_push`, `job_memory_introspection` and the ten jobs that decide
+findings with Lean models.
 
 | Job | Purpose | Operations |
 | --- | --- | --- |
@@ -211,6 +212,7 @@ review-graph jobs off: `job_cbmc_analysis`, `job_esbmc_analysis`, `job_cpg_analy
 | `job_cbmc_analysis` | Bounded function-entry analysis of exact accepted C/C++ scanner seeds, off in the checked-in recipe; conditional judgments, not security verdicts | [CBMC bounded analysis](../operations/job_cbmc_analysis.md) |
 | `job_esbmc_analysis` | Opt-in bounded function-entry analysis of exact accepted C and modern C++ scanner seeds; conditional judgments, not security verdicts; a host without the image records a gap | [ESBMC bounded analysis](../operations/job_esbmc_analysis.md) |
 | `job_svf_alias_analysis` | Opt-in SVF points-to cross-check producer over linked `-O0` bitcode | [svf-alias-analysis](../operations/svf-alias-analysis.md) |
+| `job_memory_introspection` | Opt-in map of C/C++ memory operations, wrappers and project allocators from IR, source text and object files | [memory introspection](../operations/job_memory_introspection.md) |
 | `job_sanitizer_build` | ASan/UBSan rebuild of accepted native units in a separate zero-copy `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`) clump; proves instrumentation from the ELF, never executes them | [sanitizer-build](../operations/sanitizer-build.md) |
 | `job_cpp_symbol_index` | clangd symbol index | [cpp-index-jobs](../operations/cpp-index-jobs.md) |
 | `job_cpg_analysis` | Joern code property graph (deprecated; shipped `settings.enabled = false`) | [cpp-index-jobs](../operations/cpp-index-jobs.md) |

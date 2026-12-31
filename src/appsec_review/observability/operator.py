@@ -20,7 +20,7 @@ from appsec_review.observability.telemetry import validate_event
 from appsec_review.reporting.telemetry.inputs import (
     JOB_TERMINALS, RUN_TERMINALS, job_spans, event_timestamp, STATUS_ALIASES,
 )
-from appsec_review.storage import canonical_json
+from appsec_review.storage import canonical_json, run_folder
 from appsec_review.storage.atomic import atomic_bytes
 
 SCHEMA = "appsec-review/operator-status/1"
@@ -308,7 +308,7 @@ class OperatorFollower:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", type=Path)
+    parser.add_argument("run", type=run_folder)
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--interval", type=float, default=5)
     parser.add_argument("--pages", type=int, default=1)

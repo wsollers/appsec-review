@@ -14,6 +14,9 @@ captured commands, workers, Docker builds, or models.
 
 ## Minimal rerun workflow
 
+A run with a file `ARCHIVED.json` has only its reports and job records left. Commands refuse it.
+[Restore it](run-archive-and-disk-upkeep.md#restore-a-run) before you plan anything with it.
+
 Prefer topological recovery of the existing application run (`runs/<run_id>/run.json`,
 `appsec-review/run-metadata/1`) when its frozen inputs remain compatible.
 Inspect the exact plan before restarting. `appsec-review plan-resume` gives `REUSE` or `RUN` and the
@@ -153,6 +156,7 @@ Every job that isn't in this table fails on a second fault.
 | `job_lean_round_record` | It only saves the Lean results for later runs. It changes no decision. |
 | `job_lean_statement_check` | A statement that nobody checked decides nothing, so the finding stays reported. |
 | `job_library_reachability` | Known vulnerabilities stay reported, without a statement about reachability. |
+| `job_memory_introspection` | It only describes how the code uses memory. No review reads it yet. |
 | `job_poc_generation` | It works on findings that are already reported. |
 | `job_post_build_security_assessment` | A separate area. The review of the code doesn't depend on it. |
 | `job_profile_data` | It only influences which code is reviewed first. |

@@ -1,0 +1,38 @@
+// A stand-in for the standard container: the same names and shape, without the size of the real header.
+#pragma once
+extern "C" void *malloc(unsigned long);
+extern "C" void free(void *);
+namespace std {
+template <class T> class vector {
+public:
+  vector() : first(nullptr), count(0), room(0) {}
+  T &operator[](unsigned long n) { return first[n]; }
+  T &back() { return first[count - 1]; }
+  T &emplace_back() {
+    grow();
+    return first[count++];
+  }
+  void push_back(const T &value) {
+    grow();
+    first[count++] = value;
+  }
+  void clear() { count = 0; }
+  unsigned long size() const { return count; }
+  bool empty() const { return count == 0; }
+
+private:
+  void grow();
+  T *first;
+  unsigned long count, room;
+};
+template <class T> void vector<T>::grow() {
+  if (count < room)
+    return;
+  room = room ? room * 2 : 4;
+  T *wider = (T *)malloc(room * sizeof(T));
+  for (unsigned long i = 0; i < count; i++)
+    wider[i] = first[i];
+  free(first);
+  first = wider;
+}
+} // namespace std

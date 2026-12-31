@@ -164,12 +164,22 @@ def _row_text(row: Mapping[str, Any]) -> str:
     return canonical(payload)
 
 
+def _rows_of(response: Mapping[str, Any]) -> list[Any]:
+    """The rows the model got: in full, or one line each once the page was shortened (``cells._shorten_read_lists``)."""
+    for name in ("results", "rows_read"):
+        if isinstance(rows := response.get(name), list) and rows:
+            return rows
+    return []
+
+
 def application_turn_boxes(turn: Mapping[str, Any], limits: Limits) -> list[Box]:
     number = scalar(turn.get("turn"))
     responses = [item for item in turn.get("responses", []) if isinstance(item, Mapping)] \
         if isinstance(turn.get("responses"), list) else []
-    ok = [item for item in responses if item.get("status") == "ok"]
-    problems = [item for item in responses if item.get("status") != "ok"]
+    # an answer that ran out of time can still carry rows, and the model has read those
+    served = [item.get("status") == "ok" or (item.get("status") == "timeout" and bool(_rows_of(item))) for item in responses]
+    ok = [item for item, answered in zip(responses, served) if answered]
+    problems = [item for item, answered in zip(responses, served) if not answered]
     meta_bits = [f"{scalar(turn.get('remaining_queries'))} queries left", f"{scalar(turn.get('remaining_turns'))} turns left"]
     if turn.get("final_required"):
         meta_bits.append("final answer required")
@@ -177,8 +187,9 @@ def application_turn_boxes(turn: Mapping[str, Any], limits: Limits) -> list[Box]
     if ok or not problems:
         rows = []
         for response in ok:
-            results = response.get("results") if isinstance(response.get("results"), list) else []
             flags = []
+            if response.get("status") == "timeout":
+                flags.append("ran out of time, incomplete")
             if response.get("truncated"):
                 flags.append("truncated")
             if response.get("withheld_out_of_scope"):
@@ -186,7 +197,7 @@ def application_turn_boxes(turn: Mapping[str, Any], limits: Limits) -> list[Box]
             gaps = response.get("coverage_gaps")
             if isinstance(gaps, list) and gaps:
                 flags.append(f"{len(gaps)} gaps")
-            rows.append((_ordinal(response.get("index")), response.get("tool"), len(results), ", ".join(flags) or "-"))
+            rows.append((_ordinal(response.get("index")), response.get("tool"), len(_rows_of(response)), ", ".join(flags) or "-"))
         items: list[Item] = [table(("#", "tool", "rows", "notes"), rows, limits, widths=(0.05, 0.30, 0.09, 0.52),
                                    mono=(False, True, False, False), max_rows=limits.requests_per_turn)] if rows else \
             [Para("The application returned no result rows this turn.", muted=True)]

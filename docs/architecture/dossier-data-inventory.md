@@ -473,6 +473,7 @@ sanitized public references do not make those bytes public.
 | [`job_cpp_symbol_index`](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py) | `clangd_symbols`, `clangd_coverage` | `clangd_summary` | `clangd_tool_io` |
 | [`job_binary_evidence_indexing`](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py) | `binary_functions` | `binary_pseudo_c`, `binary_evidence_summary` | none |
 | [`job_svf_alias_analysis`](../../src/appsec_review/jobs/job_svf_alias_analysis/job.py) | `svf_alias_sets`, `svf_alias_scope_coverage` | `svf_alias_summary` | `svf_alias_raw` |
+| [`job_memory_introspection`](../../src/appsec_review/jobs/job_memory_introspection/job.py) | none | `memory_operations`, `memory_wrappers`, `memory_allocators`, `memory_disagreements`, `memory_coverage`, `memory_summary` | `memory_tool_io` |
 | [`job_cpg_analysis`](../../src/appsec_review/jobs/job_cpg_analysis/job.py) | `cpg_graph_coverage`, `cpg_scope_coverage` | `cpg_summary` | `cpg_binary` |
 | [`job_sanitizer_build`](../../src/appsec_review/jobs/job_sanitizer_build/job.py) | none | `sanitizer_build_summary` | `sanitizer_build_workspaces` |
 | [`job_post_build_security_assessment`](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py) | `build_security` | `build_security_documents` | none |

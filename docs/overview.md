@@ -16,7 +16,7 @@ decisions, citations, named coverage gaps, and execution receipts. These make th
 they do not prove every claim is correct or every relevant behavior was checked.
 
 For the complete operator and engineering manual—covering host setup, container provisioning,
-all 68 semantic jobs, analyzer and language support matrices, the 18 runtime model profiles
+all 69 semantic jobs, analyzer and language support matrices, the 18 runtime model profiles
 (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`,
 `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
 Day-2 monitoring/recovery, and deliverable triage—read the
@@ -39,9 +39,10 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **68 jobs**: **66 `review_graph` declarations**,
+govern consumption. The checked-in recipe registers **69 jobs**: **67 `review_graph` declarations**,
 of which **50 are enabled** by default. Off by default are `job_cpg_analysis`, `job_svf_alias_analysis`,
-`job_library_reachability`, `job_results_repository_push`, `job_cbmc_analysis` (`--cbmc` turns it on),
+`job_library_reachability`, `job_results_repository_push`, `job_memory_introspection`,
+`job_cbmc_analysis` (`--cbmc` turns it on),
 `job_esbmc_analysis` (`--esbmc` turns it on) and the ten jobs that decide findings with Lean models; standalone
 maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
 have separate dispatch boundaries.
@@ -73,6 +74,8 @@ flowchart TB
     ev --> esbmc
     cat --> ctx["job_ci_configuration_analysis / job_source_history_analysis / job_artifact_security_analysis / job_binary_evidence_indexing"]
     retired["job_cpg_analysis / job_svf_alias_analysis: disabled by default; manual opt-in"]
+    cpp -.-> memi["job_memory_introspection: memory operations and allocators of C/C++; disabled by default"]
+    cat -.-> memi
   end
   subgraph S4["Stage 4: Unified Indexing, Prioritization, OWASP & Threat Model"]
     prio["job_review_prioritization: appsec-review/review-prioritization-signals/1"]

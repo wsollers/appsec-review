@@ -18,9 +18,11 @@ import json
 from pathlib import Path
 import shutil
 
+import pytest
+
 from appsec_review.codeql.runtime import CodeQLExecutor, graph_export_arguments, load_graph_exports
 from appsec_review.graph import contract
-from tests.fixtures.graph.expectations import SYNTHETIC, load_expectations, unmet
+from tests.fixtures.graph.expectations import ALLOCATORS, SYNTHETIC, load_expectations, unmet
 from tests.test_live_codeql_toolchains import LIVE_SCOPES, _write_replay, live_codeql_runtime  # noqa: F401
 
 ROOT = Path(__file__).parents[2]
@@ -89,14 +91,15 @@ def test_live_graph_export_pack_compiles_runs_and_matches_the_native_recording(l
     assert not differences, "refresh tests/fixtures/graph/codeql_export/native from this live export"
 
 
-def test_live_graph_export_pack_meets_the_synthetic_dataflow_expectations(live_codeql_runtime) -> None:
+@pytest.mark.parametrize("name, fixture", [("synthetic", SYNTHETIC), ("allocators", ALLOCATORS)])
+def test_live_graph_export_pack_meets_the_fixture_expectations(live_codeql_runtime, name: str, fixture: Path) -> None:
     settings, run_root, image_for = live_codeql_runtime
     _language, profile, mode, _subroot, _commands = next(item for item in LIVE_SCOPES if item[0] == "cpp")
-    commands = (("synthetic", ("c++", "-std=c++17", "-c", "synthetic.cpp", "-o", "synthetic.o"), {}),)
-    workspace = run_root / "synthetic-workspace"
-    shutil.copytree(SYNTHETIC / "source", workspace / "synthetic")
-    scratch = _export(settings, run_root, image_for, "synthetic", workspace, profile, mode, "synthetic", commands)
+    commands = ((name, ("c++", "-std=c++17", "-c", f"{name}.cpp", "-o", f"{name}.o"), {}),)
+    workspace = run_root / f"{name}-workspace"
+    shutil.copytree(fixture / "source", workspace / name)
+    scratch = _export(settings, run_root, image_for, name, workspace, profile, mode, name, commands)
     live = load_graph_exports(scratch / "exports", bytes_limit=contract.GraphSettings().max_export_bytes)
     assert not [query_id for query_id, document in live.items() if document["truncated"]]
-    failures = unmet(live, load_expectations())
+    failures = unmet(live, load_expectations(fixture))
     assert not failures, "\n".join(failures)

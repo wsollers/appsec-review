@@ -12,6 +12,7 @@ import pytest
 
 from appsec_review.reporting import Limits, Selection, load_document, render_html, render_latex
 from appsec_review.reporting.__main__ import main
+from appsec_review.reporting.interchange import application_turn_boxes
 from appsec_review.reporting.latex import default_template_dir
 from appsec_review.reporting.model import Box, Heading
 from appsec_review.reporting.text import clean, tex, tex_mono
@@ -249,3 +250,21 @@ def test_timeline_shows_who_spoke_with_tokens_models_and_denials(document) -> No
     assert "insufficient evidence" in html  # the blue stance badge
     assert "supported" in html and "Model call failed" in html
     assert CELL_B[:10] in html or "timed_out" in html
+
+
+def test_rows_of_an_answer_that_ran_out_of_time_are_shown_and_one_without_rows_was_not_served() -> None:
+    late = {"status": "timeout", "timed_out": True, "list_complete": False}
+    result, feedback = application_turn_boxes({"turn": 2, "from": "application", "responses": [
+        {"index": 0, "tool": "read_source", **late, "results": [{"path": "src/net.cpp", "excerpt": "4| parser.Read(p, n);"}]},
+        {"index": 1, "tool": "find_symbol", **late, "results": []},
+        {"index": 2, "tool": "find_callers", **late, "shortened": True, "results": [], "rows_read": ["call | idle", "call | on_packet"]},
+        {"index": 3, "tool": "find_file", "status": "ok", "results": [{"path": "src/parser.h"}]},
+    ]}, Limits())
+    assert (result.kind, feedback.kind) == (BoxKind.RESULT, BoxKind.FEEDBACK)
+    assert [[cell.text for cell in row] for row in result.items[0].rows] == [
+        ["1", "read_source", "1", "ran out of time, incomplete"],
+        ["3", "find_callers", "2", "ran out of time, incomplete"],
+        ["4", "find_file", "1", "-"]]
+    assert "parser.Read(p, n);" in result.items[2].rows[0][1].text
+    assert feedback.meta == "1 of 4 requests not served"
+    assert [[cell.text for cell in row] for row in feedback.items[1].rows] == [["2", "timeout", "-", "find_symbol"]]

@@ -1,6 +1,6 @@
 {
   "schema": "appsec-review/graph-catalog/1",
-  "revision": 5,
+  "revision": 6,
   "attacker_reachable_sources": [
     "argv",
     "environment",
@@ -383,6 +383,14 @@
           "rule_id": "cpp.sink.model.heuristicallocationfunction",
           "match": {
             "model": "HeuristicAllocationFunction"
+          },
+          "sink_class": "allocation_size",
+          "cwe_family": "CWE-789"
+        },
+        {
+          "rule_id": "cpp.sink.model.heuristicallocationfunction.size_unknown",
+          "match": {
+            "model": "HeuristicAllocationFunction.size_unknown"
           },
           "sink_class": "allocation_size",
           "cwe_family": "CWE-789"

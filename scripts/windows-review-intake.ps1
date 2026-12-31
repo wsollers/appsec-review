@@ -4,6 +4,8 @@
 Pre-Dagster Windows host intake orchestrator with explicit operator flags.
 .DESCRIPTION
 Prepares and verifies host prerequisites BEFORE launching a review in Dagster:
+- Upkeep first only when space is short, and only once it was set up with run-upkeep.ps1
+  -Schedule; otherwise its hourly task does what is outstanding after the review
 - Safe WSL recycling (refuses if an active Dagster review run is STARTED or if
   other non-Docker WSL distros such as lean-work are running on the host)
 - WSL keepalive (sleep infinity) + narrow mTLS context sync (127.0.0.1 + WSL IP)
@@ -104,6 +106,23 @@ function Invoke-WslBash {
     }
 }
 
+function Test-SpaceIsShort {
+    # The limit of the host readiness check, for the system drive and the drive with the WSL disk file.
+    $wsl = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss\*' |
+        Where-Object { $_.DistributionName -eq $WslDistro }
+    $free = @($env:SystemDrive, ($wsl.BasePath -replace '^\\\\\?\\', '')) |
+        ForEach-Object { (Get-PSDrive -Name $_.Substring(0, 1)).Free } | Sort-Object | Select-Object -First 1
+    $check = Invoke-WslBash -Script @"
+cd $WslCheckout
+. scripts/lib/common.sh
+python="`$(ops_find_python)"
+cd deploy/dagster/bin
+"`$python" -B -c 'import ops_readiness; print(ops_readiness.windows_drive_warning($free) is not None)'
+"@
+    if ($check.ExitCode -ne 0) { throw "exit code $($check.ExitCode): $(($check.ErrorText.Trim() -split '\r?\n')[-1])" }
+    $check.Text -eq 'True'
+}
+
 $startedUtc = [DateTime]::UtcNow
 $steps = [System.Collections.Generic.List[object]]::new()
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
@@ -114,6 +133,55 @@ function Add-StepRecord([string]$Name, [string]$Status, [string]$Detail) {
         step = $Name; status = $Status; detail = $Detail; timestamp_utc = [DateTime]::UtcNow.ToString('o')
     })
     Write-Host ("[windows-review-intake] [{0}] {1}: {2}" -f $Status, $Name, $Detail)
+}
+
+# 0. A pass can take hours, so it comes first only when space is short; the hourly task does the rest.
+# That task is also the owner's standing approval to delete.
+$upkeepTask = Get-ScheduledTask -TaskName 'AppSec-Review-Upkeep' -ErrorAction SilentlyContinue
+$spaceIsShort = $false
+$whyNot = 'space is not short'
+if ($upkeepTask -and -not $DryRun.IsPresent) {
+    if ($upkeepTask.State -eq 'Running' -and (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AppSecReview\upkeep\restarting'))) {
+        throw "The task 'AppSec-Review-Upkeep' is compacting the WSL disk, so WSL is off. Start the review when it is done."
+    }
+    try { $spaceIsShort = Test-SpaceIsShort } catch { $whyNot = "the free space could not be checked ($_)" }
+}
+if (-not $upkeepTask) {
+    Add-StepRecord 'run-upkeep' 'SKIPPED' 'not set up on this host; see docs/operations/run-archive-and-disk-upkeep.md'
+} elseif ($DryRun.IsPresent) {
+    Add-StepRecord 'run-upkeep' 'DRY_RUN' 'would archive finished runs and compact the WSL disk if space is short'
+} elseif (-not $spaceIsShort) {
+    Add-StepRecord 'run-upkeep' 'SKIPPED' "$whyNot; outstanding upkeep will be done after this review"
+} else {
+    $projects = $WslCheckout -replace '/[^/]+/?$', ''
+    $restarted = @{}
+    $unclear = ''
+    if ($RunId) {
+        # The run goes on, so its data has to stay. The ID may also be that of a new run, which -Except refuses.
+        $places = if ($Product) { "runs/$Product/$RunId" } else { "runs/$RunId runs/*/$RunId" }
+        $known = Invoke-WslBash -Script @"
+cd $WslCheckout
+for place in $places; do if [ -e "`$place" ]; then echo "`$place"; fi; done
+"@
+        $found = @($known.Text -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($known.ExitCode -ne 0) {
+            $unclear = "it could not be checked whether run $RunId exists (exit code $($known.ExitCode): $($known.ErrorText))"
+        } elseif ($found.Count -gt 1) {
+            $unclear = "run $RunId exists more than once ($($found -join ', ')); name the right one with -Product"
+        } elseif ($found) {
+            $restarted.Except = "$($WslCheckout.TrimEnd('/') -replace '^.*/', '')/$($found[0] -replace '^runs/', '')"
+        }
+    }
+    if ($unclear) {
+        Add-StepRecord 'run-upkeep' 'WARNING' "$unclear. No upkeep was done, although space is short"
+    } else {
+        Write-Host ('[windows-review-intake] WAITING FOR SPACE: the disk is nearly full, so finished runs are archived and ' +
+            'the WSL disk is compacted first. This can take hours; the review starts afterwards by itself.')
+        & (Join-Path $PSScriptRoot 'run-upkeep.ps1') -Apply -Unattended -Distro $WslDistro -Projects $projects @restarted
+        # A refusal or failure leaves the host usable, so the review may still start.
+        $upkeepStatus = switch ($LASTEXITCODE) { 0 { 'OK' } 3 { 'SKIPPED' } default { 'WARNING' } }
+        Add-StepRecord 'run-upkeep' $upkeepStatus "run-upkeep.ps1 ended with exit code $LASTEXITCODE"
+    }
 }
 
 # 1. Safe WSL recycle or wake + keepalive.

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from appsec_review.runtime.artifacts import completed_instances
+from appsec_review.storage import run_folder
 
 SCHEMA = "appsec-review/cell-outcomes/1"
 REVIEW_JOB = "job_inference_security_review"
@@ -238,12 +239,12 @@ def render(document: Mapping[str, Any]) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(prog="cell-outcomes", description=__doc__.splitlines()[0])
-    parser.add_argument("--run", required=True, help="run directory, e.g. runs/2026-11-15-0005")
+    parser.add_argument("--run", required=True, type=run_folder, help="run directory, e.g. runs/2026-11-15-0005")
     parser.add_argument("--attempt", default="attempt_0001")
     parser.add_argument("--write", action="store_true",
                         help="also write data/verification/cell-outcomes.json and .txt under the run")
     args = parser.parse_args(argv)
-    run_root = Path(args.run)
+    run_root = args.run
     if not ((run_root / "jobs" / REVIEW_JOB).is_dir() or (run_root / "data" / "jobs" / REVIEW_JOB).is_dir()):
         parser.error(f"{run_root} has no {REVIEW_JOB} data")
     document = summarize(run_root, args.attempt)

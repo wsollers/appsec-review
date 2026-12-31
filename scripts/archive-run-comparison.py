@@ -37,7 +37,7 @@ from appsec_review.reporting.suite import (  # noqa: E402
     SUITE_SUMMARY_FILENAME,
     write_report_suite,
 )
-from appsec_review.storage import atomic_bytes, atomic_json  # noqa: E402
+from appsec_review.storage import atomic_bytes, atomic_json, refuse_archived  # noqa: E402
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9._-]+")
@@ -453,6 +453,7 @@ def archive_run_comparison(
     run_root = (resolved_runs_root / clean_run_id).resolve()
     if not run_root.is_dir():
         raise FileNotFoundError(f"run directory does not exist: {run_root}")
+    refuse_archived(run_root)
 
     repo_root = Path(repository_root).resolve() if repository_root is not None else ROOT
     profile, provider, primary_model, primary_reasoning = _extract_run_identity(run_root)
