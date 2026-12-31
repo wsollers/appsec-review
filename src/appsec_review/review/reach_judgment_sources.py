@@ -59,6 +59,11 @@ class AcceptedFunctionSources(AcceptedLookSources):
         self._file_rows: dict[str, tuple[str, str]] = {}
         self._words_lock = threading.Lock()
         self._long_words: dict[str, str | None] | None = None
+        self._known_files: tuple[dict[str, int], bool] | None = None
+
+    def ran_out(self) -> int:
+        """How many lookups of this thread have run out of time so far. Nothing that one of them was part of is kept."""
+        return 0
 
     def block(self, path: str, first: int, last: int, *, name: str, limit: int, around: int | None = None
               ) -> SourceBlock | None:
@@ -139,7 +144,7 @@ class AcceptedFunctionSources(AcceptedLookSources):
     def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
         """The files with the word, maybe as part of a longer one or in another case, and whether these are all."""
         paths, searched = self._indexed_with(word)
-        _long, complete = self._long_files
+        _files, complete = self._source_files
         single = re.fullmatch(r"\w+", word) is not None
         for path, words in self._words_of_long_files().items():
             if words is None:
@@ -193,9 +198,18 @@ class AcceptedFunctionSources(AcceptedLookSources):
                 "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
         return {gap.rpartition(" ")[2] for gap in gaps} <= _NO_SOURCE_THERE
 
-    @cached_property
+    @property
     def _source_files(self) -> tuple[dict[str, int], bool]:
         """The files of the source index with their size, and whether these are all."""
+        if self._known_files is not None:
+            return self._known_files
+        before = self.ran_out()
+        found = self._read_source_files()
+        if self.ran_out() == before:
+            self._known_files = found
+        return found
+
+    def _read_source_files(self) -> tuple[dict[str, int], bool]:
         if self._source_shards is not None:
             return {str(row[0]): row[1] for shard in self._opened_source() for row in shard.execute(
                 "SELECT l.path, l.end_byte - l.start_byte FROM entities e JOIN locations l ON l.entity_id = e.identity "
@@ -204,20 +218,22 @@ class AcceptedFunctionSources(AcceptedLookSources):
         found = [row["location"] for row in rows if (row.get("location") or {}).get("path")]
         return {str(at["path"]): (at.get("end_byte") or 0) - (at.get("start_byte") or 0) for at in found}, cut is None
 
-    @cached_property
-    def _long_files(self) -> tuple[tuple[str, ...], bool]:
-        """The files that the source index may have only the beginning of, and whether these are all."""
-        files, complete = self._source_files
-        return tuple(sorted(path for path, size in files.items() if size > _INDEXED_CHARACTERS)), complete
-
     def _words_of_long_files(self) -> Mapping[str, str | None]:
-        """The different words of each long file as one text, read once for all searches. ``None``: unreadable."""
+        """The different words of each file that the source index may have only the beginning of, as one text.
+
+        They are read once for all searches. ``None``: unreadable."""
         with self._words_lock:
-            if self._long_words is None:
-                self._long_words = {
-                    path: "\n".join(sorted({word for line in lines for word in re.findall(r"\w+", line)}))
-                    if (lines := self.text(path)) is not None else None for path in self._long_files[0]}
-            return self._long_words
+            if self._long_words is not None:
+                return self._long_words
+            before = self.ran_out()
+            files, _complete = self._source_files
+            found = {
+                path: "\n".join(sorted({word for line in lines for word in re.findall(r"\w+", line)}))
+                if (lines := self.text(path)) is not None else None
+                for path in sorted(path for path, size in files.items() if size > _INDEXED_CHARACTERS)}
+            if self.ran_out() == before:
+                self._long_words = found
+            return found
 
     def facts(self, lead: Lead) -> dict[str, Any]:
         """What a question about the lead says of it, as fields of its item."""

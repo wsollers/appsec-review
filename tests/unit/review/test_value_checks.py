@@ -644,3 +644,32 @@ bool LoadImage(Image *pImage, const int *pSizes, int Number, int Size)
 }
 """
     assert at(checks({"src/load.cpp": load})) == ["src/load.cpp:6"]
+
+
+@pytest.mark.parametrize("slow", ["find", "search", "read_source_lines"])
+def test_a_lookup_that_ran_out_of_time_is_a_named_gap_and_the_next_claim_looks_again(slow):
+    core, late = Core(FILES, SYMBOLS), True
+    in_time = getattr(core, slow)
+
+    def lookup(**asked):
+        # The claimed function itself can be read, so there is a claim to look for checks of.
+        if not late or "src/draw.cpp" in (asked.get("path"), str(asked.get("identity")).rpartition(":")[2]):
+            return in_time(**asked)
+        if slow == "read_source_lines":
+            return None, "query execution-time budget exceeded"
+        return {"status": "timeout", "results": [], "pagination": {"next_cursor": None},
+                "coverage_gaps": ["query execution-time budget exceeded"]}
+
+    def package(reads):
+        return claim_context(reads, core, places=[("src/draw.cpp", 4, 4)], indexes=("source", "graph"), room=64 * 1024)
+
+    setattr(core, slow, lookup)
+    reads = SourceReads(core, job_id="job")
+    cut = package(reads).checks
+    assert "src/load.cpp:5" not in at(cut)
+    assert "a lookup ran out of time" in cut.task_input()[SECTION]["not_known"][0]
+    assert cut.doubts() and cut.gaps() and not cut.unread()     # it proves no missing check, and holds nothing back
+    late = False
+    again = package(reads)
+    assert required(again.checks) == ["src/load.cpp:5", "src/load.cpp:7"]
+    assert again == package(SourceReads(core, job_id="job"))

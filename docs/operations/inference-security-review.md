@@ -387,6 +387,8 @@ them again. The places where the value comes in come first, and among them the f
 values, so that one value with many checks doesn't take the room of the others. All other places together get a twentieth of the room.
 28 KB (or two fifths of a smaller room) stay free for source that the verifiers ask for later. What has no room is listed
 with file, line and function. `not_known` says what the search can't tell, for example callers or writers that it did not see.
+A lookup that ran out of time is named there first and with the outcome. What was not found then proves nothing, no result of
+that search is kept for the next claim, and it holds no claim back on its own.
 
 The question asks where the value comes in, what checks it there and whether every
 path to the claimed code passes that check. Both answers need the lines: "a check elsewhere prevents this" and "there is no

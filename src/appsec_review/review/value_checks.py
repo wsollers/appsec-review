@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 import json
 import re
+import threading
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -34,9 +35,12 @@ from appsec_review.review.source_windows import never_shown
 
 SECTION = "where_the_value_is_checked"
 CHECK, COMPARED, SET, ENTERS = "check", "compared", "set", "enters"
+_LATE = ("a lookup ran out of time: checks, callers and other places may be missing here, "
+         "and what is said not to be found or not to be indexed may exist")
 SHOWN, NOT_SHOWN = "in this request", "not shown; read_source gives it"
 
 _FAMILY = (".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".inc", ".tcc", ".m", ".mm")
+_PATIENCE = 8                   # lookups of one claim that run out of time before nothing more is looked up for it
 _RISK = 16                      # how much one step of risk counts, below it is the place of the function in the claim
 _CLAIMED = 96                   # the risk of a name at the claimed lines is below this, see ``_starts`` and ``find_checks``
 _MAX_HOPS = 4                   # from the claimed code back over arguments, assignments and fields
@@ -158,6 +162,11 @@ class ValueChecks:
         lines = lines_shown(asked)
         return replace(self, handed=True, shown=self.kept | {
             spot.place for spot in self.spots if spot.line in lines.get(spot.path, ())})
+
+    def cut_short(self) -> ValueChecks:
+        """The same after a lookup that ran out of time: what wasn't found proves nothing, and that is a gap with a name."""
+        return self if _LATE in self.open else replace(
+            self, open=(_LATE, *self.open), absent=(_LATE, *self.absent), hidden=())
 
     def fitted(self, room: int) -> ValueChecks:
         """With lists so short that the section fits, if that is possible. ``also_at`` names what they leave out."""
@@ -389,16 +398,30 @@ class _Program:
         self._pasted: dict[str, tuple[tuple[int, str, str], ...]] = {}
         self._lists: dict[str, tuple[tuple[_List, ...], tuple[str, ...]]] = {}
         self._maybe_raw: dict[str, dict[str, str]] = {}
+        self._before = threading.local()
+        self.late = False                       # something in here comes from a lookup that ran out of time
 
-    @staticmethod
-    def _keep(kept: dict[Any, Any], key: Any, value: Any, limit: int = _KEPT_FILES) -> Any:
+    def begin(self) -> None:
+        self._before.count = self.reader.ran_out()
+
+    def missed(self) -> int:
+        """How many lookups ran out of time in this thread since ``begin``. The first one ends the use for later claims."""
+        missed = self.reader.ran_out() - getattr(self._before, "count", 0)
+        if missed and not self.late:
+            self.late = True
+            if self.reader.kept.get("values") is self:
+                self.reader.kept.pop("values", None)
+        return missed
+
+    def _keep(self, kept: dict[Any, Any], key: Any, value: Any, limit: int = _KEPT_FILES) -> Any:
+        self.missed()                           # before others can see the value
         if len(kept) >= limit:
             kept.clear()
         kept[key] = value
         return value
 
     def file(self, path: str) -> Any | None:
-        if not path.lower().endswith(_FAMILY) or never_shown(path):
+        if not path.lower().endswith(_FAMILY) or never_shown(path) or self.missed() >= _PATIENCE:
             return None
         return self.reader.file(path)[0]
 
@@ -409,6 +432,8 @@ class _Program:
     def named_in(self, word: str) -> tuple[str, ...]:
         if (found := self._named.get(word)) is not None:
             return found
+        if self.missed() >= _PATIENCE:
+            return ()
         found = tuple(path for path in self.reader.named_in(word) if path.lower().endswith(_FAMILY) and not never_shown(path))
         if self._named_paths + len(found) > KEPT_PATHS:
             self._named.clear()
@@ -418,6 +443,8 @@ class _Program:
 
     def definitions(self, name: str) -> list[tuple[Any, int, int, str | None]] | None:
         """The definitions of the name. ``None``: the index has none, and the name is in too many files to look through."""
+        if self.missed() >= _PATIENCE:
+            return None
         if found := self.reader.indexed(name):
             return found
         return self.reader.definitions(name)[0] if len(self.named_in(name)) <= _MAX_FILES else None
@@ -1787,6 +1814,7 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
     many callers of a function the text search can't know of, -1 if that isn't sure.
     """
     program = reader.kept.get("values") or reader.kept.setdefault("values", _Program(reader))
+    program.begin()
     wanted, other = [], {}
     for file, first, _last, _name, _line in functions:
         if not file.path.lower().endswith(_FAMILY):
@@ -1795,7 +1823,7 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
             wanted.append(own)
     notice = f"this search reads C and C++ only, so nothing was looked for from {_names(list(other), 3)}" if other else ""
     if not wanted:
-        return ValueChecks(notice=notice)
+        return ValueChecks(notice=notice).cut_short() if program.missed() else ValueChecks(notice=notice)
     search = _Search(program, {own.key for own in wanted}, callers)
     search.claimed_names = {own.word for own in wanted}
     for number, own in enumerate(wanted):
@@ -1834,8 +1862,9 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
     for spot in spots:
         file = program.file(spot.path)
         code[spot.place] = reader.line_text(file, spot.line, spot.values[0].rpartition("::")[2], 160) if file is not None else ""
-    return ValueChecks(tuple(f"{owner}::{word}" for owner, word in search.members), tuple(spots), (*hidden, *search.absent, *search.open), code=code,
+    checks = ValueChecks(tuple(f"{owner}::{word}" for owner, word in search.members), tuple(spots), (*hidden, *search.absent, *search.open), code=code,
                        absent=tuple(search.absent), hidden=hidden, notice=notice)
+    return checks.cut_short() if program.missed() or program.late else checks
 
 
 def _starts(function: _Function, focus: set[int]) -> list[tuple[int, int]]:

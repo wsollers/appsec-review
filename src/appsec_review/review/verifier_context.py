@@ -123,6 +123,7 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
     route = _route(reachability)
     if reader is None:
         return VerifierContext(route=route)
+    before = reader.ran_out()
     places = [*places, *((item["path"], item["line"], item["line"]) for item in judged
                          if item.get("path") and item.get("line") and FINDER not in (item.get("from") or ()))]
     functions, bare = _claimed(reader, places, texts)
@@ -166,6 +167,8 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
         entry = _calls_of(reader, graph, known_callers, known_callees, file, first, last, name, left)
         calls.append(entry)
         left -= _bytes(entry)
+    if reader.ran_out() > before:
+        checks = checks.cut_short()
     return VerifierContext(tuple(rows), (), tuple(notes), tuple(calls), route, checks, check_rows)
 
 
@@ -230,8 +233,11 @@ def _claimed(reader: SourceReads, places: Sequence[Place], texts: Sequence[str])
 def _calls_of(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | None, known_callees: KnownCallees | None,
               file: Any, first: int, last: int, name: str, room: int) -> dict[str, Any]:
     word = short_name(name)
+    before = reader.ran_out()
     callers, more = _callers(reader, graph, known_callers, file, first, last, word)
     callees, unfinished = _callees(reader, graph, known_callees, file, first, last, word)
+    if reader.ran_out() > before:
+        more, unfinished = more or -1, unfinished or -1
     entry: dict[str, Any] = {"function": name, "path": file.path, "first_line": first, "last_line": last}
     for key, found, extra, share in (("callers", callers, more, room * 2 // 3), ("callees", callees, unfinished, room)):
         kept: list[dict[str, Any]] = []
