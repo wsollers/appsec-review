@@ -7,6 +7,7 @@ only named in the gaps.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -116,6 +117,14 @@ def opened(run_root: Path) -> Opened:
     result = Opened(tuple(builds), tuple(dict.fromkeys(gaps)), tuple(watched))
     _OPEN[key] = result
     return result
+
+
+@contextmanager
+def reading(run_root: Path) -> Iterator[tuple[tuple[Routes, ...], tuple[str, ...]]]:
+    """The routes of the run's builds for a caller other than the lookup, and what is missing."""
+    with _LOCK:
+        files = opened(run_root)
+        yield files.builds, files.gaps
 
 
 def population(core: Any) -> dict[str, Any]:

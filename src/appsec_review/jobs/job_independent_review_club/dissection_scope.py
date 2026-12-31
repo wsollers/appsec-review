@@ -32,6 +32,7 @@ from appsec_review.debug_symbols.filtering import (
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.cataloging import manifest_ecosystem
 from appsec_review.jobs.component_ownership import resolve_ownership
+from appsec_review.jobs.job_independent_review_club.area_input import by_outside_input, order_gaps
 from appsec_review.jobs.job_independent_review_club.area_slices import (
     SLICE_FILE_CHARS,
     AreaSlice,
@@ -1358,7 +1359,7 @@ def _paths_with_direct_facts(
 
 
 def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...]:
-    """Work order of the board: an area with more kinds of exposure comes first, then the one with more of each.
+    """Work order of the board among areas that are equally close to outside input (``area_input``): an area with more kinds of exposure comes first, then the one with more of each.
 
     A deadline or budget can end the club before the board is empty, so the areas left over must be the least
     exposed ones. SAST results may not decide it: the club works without them. Boundaries count last because their
@@ -2927,7 +2928,11 @@ def _assemble_dissection_board_impl(
         sized_items[position] = (replace(item, shared_boundaries=tuple(sorted(boundaries))), direct_facts)
 
     sized_items.sort(key=lambda entry: _review_order(*entry))
-    assembled_items = [item for item, _direct_facts in sized_items]
+    assembled_items, routed, missing_routes = by_outside_input(resolved_run_root, [item for item, _direct_facts in sized_items])
+    for text in order_gaps(missing_routes):
+        gaps.append(producer_gap(
+            GapCode.INPUT_UNAVAILABLE, text, unit_id=BOARD_UNIT_ID, scope_id="board_order", retryable=False,
+        ))
 
     covered_paths = {path for item in assembled_items for path in item.source_paths}
     skipped = tuple(row for path, row in sorted(skipped_sources.items()) if path not in covered_paths)
@@ -2972,10 +2977,12 @@ def _assemble_dissection_board_impl(
 
     if len(assembled_items) > (admitted := limit_count(max_areas, len(assembled_items))):
         omitted = len(assembled_items) - admitted
+        with_route = sum(item.area_id in routed for item in assembled_items[admitted:])
         assembled_items = assembled_items[:admitted]
         gaps.append(producer_gap(
             GapCode.TRUNCATED,
-            f"dissection board capped at {max_areas} areas; {omitted} eligible area(s) omitted",
+            f"dissection board capped at {max_areas} areas; {omitted} eligible area(s) omitted"
+            + (f", {with_route} of them with a known route of outside input" if routed else ""),
             unit_id=BOARD_UNIT_ID,
             scope_id="board_items",
             retryable=False,

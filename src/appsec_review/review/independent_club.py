@@ -228,6 +228,8 @@ class ComponentBoardItem:
     claimed_by_team: str | None = None
     # Files of ``source_paths`` this area reviews only in part. A path without a range is assigned whole.
     source_ranges: tuple[SourceRange, ...] = ()
+    # What is known about outside input getting to this area, in sentences for the reviewers.
+    outside_input: tuple[str, ...] = ()
 
     def ranges_for(self, path: str) -> tuple[SourceRange, ...]:
         return tuple(item for item in self.source_ranges if item.path == path)
@@ -243,6 +245,10 @@ class ComponentBoardItem:
             body["source_ranges"] = [item.to_dict() for item in self.source_ranges]
         else:
             del body["source_ranges"]
+        if self.outside_input:
+            body["outside_input"] = list(self.outside_input)
+        else:
+            del body["outside_input"]
         body["selection_provenance"] = self.selection_provenance.value
         body["state"] = self.state.value
         for key in ("behavior_tags", "available_sources", "missing_sources", "shared_boundaries",

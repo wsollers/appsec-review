@@ -7524,6 +7524,7 @@ class ClubManager:
                 "missing_sources": entry.get("missing_sources", ()),
                 **_shown_shared_boundaries(entry.get("shared_boundaries", ())),
                 "entity_count": len(entry.get("entity_ids", ())),
+                **({"outside_input": entry["outside_input"]} if entry.get("outside_input") else {}),
             })
 
         sel_pkg_sha = canonical_digest({"run_id": self._run_id, "board": compact_candidates})

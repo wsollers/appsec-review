@@ -25,6 +25,7 @@ from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     assemble_dissection_board,
 )
 from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
+from appsec_review.reachability import Edge, Function, Root
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -39,6 +40,8 @@ from appsec_review.retrieval import (
 from appsec_review.review.independent_club import ComponentBoardItem, SourceRange
 from appsec_review.storage import canonical_json, file_sha256
 from tests.config_support import toml_document
+from tests.reachability.test_reachability_core import build
+from tests.unit.retrieval.test_input_routes_lookup import _forget, publish  # noqa: F401
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "5" * 64
@@ -417,3 +420,26 @@ def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
     assert Counter(tasks) == Counter({
         "select_and_frame_area": 1, "outside_in_reading": 1, "inside_out_reading": 1, "reconcile_readings": 1,
     })
+
+
+def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_it_left_out(target: _Target) -> None:
+    sources = {"run_root": target.run_root, "manifest_path": target.scope.manifest_path,
+               "manifest_sha256": target.scope.manifest_sha256}
+    before = target.scope.board_items
+    assert any(gap["scope_id"] == "board_order" and "job_input_route_index" in gap["reason"] for gap in target.scope.producer_gaps)
+    last = next(area for area in reversed(before) if LONG in area.source_paths)
+    line = last.ranges_for(LONG)[0].start_line
+    functions = [Function("Read", "Read", LONG, line, line + 2, True, False), Function("Small", "Small", SMALL, 1, 3, True, False)]
+    store = build(target.run_root / "engine.sqlite", [Edge("Read", "Small", "direct_call", LONG, line + 1)],
+                  (Root("Read", "untrusted_input", source="network", detail="recv", path=LONG, line=line + 1),),
+                  functions=functions, name="engine")
+    publish(target.run_root, [store])
+    whole = assemble_dissection_board(**sources)
+    assert {area.area_id for area in whole.board_items} == {area.area_id for area in before}
+    assert whole.board_items[0].area_id == last.area_id and SMALL in whole.board_items[1].source_paths
+    assert whole.read_view_sha256 == target.scope.read_view_sha256 and not whole.leaked_sast_fields
+    assert not any(gap["scope_id"] == "board_order" for gap in whole.producer_gaps)
+    capped = assemble_dissection_board(**sources, max_areas=1)
+    assert [area.area_id for area in capped.board_items] == [last.area_id]
+    assert any(f"{len(before) - 1} eligible area(s) omitted, 1 of them with a known route" in gap["reason"]
+               for gap in capped.producer_gaps)
