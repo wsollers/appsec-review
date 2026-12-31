@@ -41,6 +41,7 @@ import sys
 from typing import Any
 
 from appsec_review.review.verifier_models import UNCHECKED
+from appsec_review.storage import refuse_archived
 
 from .answer_key import Defect, _relative, load_answer_key
 
@@ -980,9 +981,7 @@ def _flat(values: Mapping[str, int]) -> str:
 
 def resolve_run(value: str, repo_root: Path) -> Path:
     candidate = Path(value)
-    if candidate.is_dir():
-        return candidate
-    return repo_root / "runs" / value
+    return refuse_archived(candidate if candidate.is_dir() else repo_root / "runs" / value)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -993,7 +992,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="the answer key (default: the cpp-multivuln-v1 key)")
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     args = parser.parse_args(argv)
-    run_root = resolve_run(args.run, repo_root)
+    try:
+        run_root = resolve_run(args.run, repo_root)
+    except FileNotFoundError as error:
+        print(f"funnel: {error}", file=sys.stderr)
+        return 2
     if not ((run_root / "data").is_dir() or (run_root / "run.json").is_file() or (run_root / "jobs").is_dir()):
         print(f"funnel: no run tree at {run_root}", file=sys.stderr)
         return 2

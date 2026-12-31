@@ -1,0 +1,339 @@
+{
+  "schema": "appsec-review/graph-export-expected-facts/1",
+  "expectations": [
+    {
+      "case": "AllocAligned: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocAligned",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocSigned: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocSigned",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocTagged: argument 1 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocTagged",
+        "argument_index": 1,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "Realloc: argument 2 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_Realloc",
+        "argument_index": 2,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocArray: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocArray",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocArray: argument 1 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocArray",
+        "argument_index": 1,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocPlain: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocPlain",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocRequest: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocRequest",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocItems: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocItems",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocPair: size unknown, no operand",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocPair",
+        "argument_index": -1,
+        "model": "HeuristicAllocationFunction.size_unknown",
+        "operand_path": ""
+      }
+    },
+    {
+      "case": "AllocGrid: size unknown, no operand",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocGrid",
+        "argument_index": -1,
+        "model": "HeuristicAllocationFunction.size_unknown",
+        "operand_path": ""
+      }
+    },
+    {
+      "case": "AllocSlot: size unknown, no operand",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocSlot",
+        "argument_index": -1,
+        "model": "HeuristicAllocationFunction.size_unknown",
+        "operand_path": ""
+      }
+    },
+    {
+      "case": "AllocFlagged: size unknown, no operand",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocFlagged",
+        "argument_index": -1,
+        "model": "HeuristicAllocationFunction.size_unknown",
+        "operand_path": ""
+      }
+    },
+    {
+      "case": "NodeAlloc: argument 0 is the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "NodeAlloc",
+        "argument_index": 0,
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocPaged: size unknown, no operand",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocPaged",
+        "argument_index": -1,
+        "model": "HeuristicAllocationFunction.size_unknown",
+        "operand_path": ""
+      }
+    },
+    {
+      "case": "AllocRows: size unknown, no operand",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocRows",
+        "argument_index": -1,
+        "model": "HeuristicAllocationFunction.size_unknown",
+        "operand_path": ""
+      }
+    }
+  ],
+  "forbidden": [
+    {
+      "case": "AllocAligned: argument 1 is not the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocAligned",
+        "argument_index": 1
+      }
+    },
+    {
+      "case": "AllocAligned: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocAligned",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocSigned: argument 1 is not the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocSigned",
+        "argument_index": 1
+      }
+    },
+    {
+      "case": "AllocSigned: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocSigned",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocTagged: argument 0 is not the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocTagged",
+        "argument_index": 0
+      }
+    },
+    {
+      "case": "AllocTagged: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocTagged",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "Realloc: argument 0 is not the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_Realloc",
+        "argument_index": 0
+      }
+    },
+    {
+      "case": "Realloc: argument 1 is not the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_Realloc",
+        "argument_index": 1
+      }
+    },
+    {
+      "case": "Realloc: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_Realloc",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocArray: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocArray",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocPlain: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocPlain",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocRequest: argument 1 is not the size",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocRequest",
+        "argument_index": 1
+      }
+    },
+    {
+      "case": "AllocRequest: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocRequest",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocItems: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocItems",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    },
+    {
+      "case": "AllocPair: no guessed argument",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocPair",
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocGrid: no guessed argument",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocGrid",
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocSlot: no guessed argument",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocSlot",
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocFlagged: no guessed argument",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocFlagged",
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocNode: no row",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocNode"
+      }
+    },
+    {
+      "case": "Dealloc: no row",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_Dealloc"
+      }
+    },
+    {
+      "case": "AllocPaged: no guessed argument",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocPaged",
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "AllocRows: no guessed argument",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "Pool_AllocRows",
+        "model": "HeuristicAllocationFunction"
+      }
+    },
+    {
+      "case": "NodeAlloc: the size is known",
+      "query_id": "sink_sites",
+      "where": {
+        "api": "NodeAlloc",
+        "model": "HeuristicAllocationFunction.size_unknown"
+      }
+    }
+  ]
+}

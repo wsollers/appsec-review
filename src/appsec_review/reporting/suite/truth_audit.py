@@ -16,6 +16,8 @@ import re
 import sys
 from typing import Any
 
+from appsec_review.storage import run_folder
+
 from ._common import iter_jsonl_ro, read_json_ro
 from ._run_extractor import (
     _CODE_EXTS,
@@ -1609,7 +1611,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--run",
         required=True,
-        type=Path,
+        type=run_folder,
         help="Path to the target run directory (read-only).",
     )
     parser.add_argument(

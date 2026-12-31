@@ -13,6 +13,8 @@ from pathlib import Path
 import sys
 import tomllib
 
+from appsec_review.storage import run_folder
+
 from .harvest import snapshots
 from .inputs import add_shipped, read_run, sealed
 from .pipeline import MIB, Options, run
@@ -24,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m appsec_review.library_reachability", description=__doc__.split("\n\n")[1])
-    parser.add_argument("--run", required=True, type=Path, help="directory of a finished run; it is only read")
+    parser.add_argument("--run", required=True, type=run_folder, help="directory of a finished run; it is only read")
     parser.add_argument("--output-dir", required=True, type=Path, help="new or empty directory outside the run")
     parser.add_argument("--feeds-root", type=Path, default=ROOT / "data/feeds", help="synced vulnerability feeds (default: data/feeds)")
     parser.add_argument("--cache-dir", type=Path, default=ROOT / "data/caches/library-reachability", help="reusable intermediate files")

@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 from appsec_review.acceptance.scoring_model import SCORING_SCHEMA
 from appsec_review.review.evaluation import REPORT_SCHEMA, score
 from appsec_review.review.identity import sha256_hex
-from appsec_review.storage import canonical_json, protected_json
+from appsec_review.storage import canonical_json, protected_json, run_folder
 
 SCHEMA = "appsec-review/quality-trend/1"
 _IDENTITIES = ("corpus", "configuration", "prompts", "model")
@@ -241,7 +241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--model-sha256")
     parser.add_argument("--variant", default="full")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--run", type=Path,
+    parser.add_argument("--run", type=run_folder,
                         help="run directory whose frozen configuration and guidance identities must agree "
                              "with the report's recorded identities")
     args = parser.parse_args(argv)

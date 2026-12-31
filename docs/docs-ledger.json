@@ -3252,6 +3252,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/run-archive-and-disk-upkeep.md",
+      "reason": "Operator page for archiving finished runs, freeing their space and compacting the WSL disk, including holds and restore.",
+      "subsystem": "testing and operations"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/run-monitor.md",
       "reason": "Bounded five-minute one-shot run monitor over pipeline.jsonl, epoch/dispatch denominators, and usage caveats.",
       "subsystem": "reporting and metrics"

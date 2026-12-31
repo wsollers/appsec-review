@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.storage import run_folder
 from appsec_review.storage.whole_file import read_file_text
 
 JOB = "job_owasp_control_assessment"
@@ -53,7 +54,7 @@ def lines(folder: Path) -> Iterator[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="owasp-batches", description=__doc__)
-    parser.add_argument("--run", type=Path, required=True, help="run directory, e.g. runs/2026-11-15-0005")
+    parser.add_argument("--run", type=run_folder, required=True, help="run directory, e.g. runs/2026-11-15-0005")
     parser.add_argument("--attempt", help="e.g. attempt_0003; default: the newest one with a list of batches")
     options = parser.parse_args(argv)
     try:

@@ -209,9 +209,12 @@ thresholds is not evidence of production quality.
 
 Deletion is supported only for explicitly **sealed offline stores** under exclusive POSIX
 ownership, not active `runs/`, normal legacy run roots or build workspaces. Ordinary runtime
-stores return a named hold. There is no automatic enrollment, sealing, migration or production
-cleanup command. This narrow boundary is intentional: existing live writers do not all share a
-durable-artifact deletion lock, so general live-run deletion cannot currently be proved safe.
+stores return a named hold. There is no automatic enrollment, sealing or migration. This narrow
+boundary is intentional: existing live writers do not all share a durable-artifact deletion lock, so
+general live-run deletion cannot currently be proved safe.
+
+Whole finished runs are cleared by a different command, which works only while nothing runs on the machine and
+only after a checked copy is in the archive: [run archive and disk upkeep](run-archive-and-disk-upkeep.md).
 
 A `retention-catalog.json` with schema `appsec-review/retention-catalog/1` asserts
 `custody: sealed_offline`, an operator owner, a complete `runs` map and a complete `objects` list.
