@@ -851,7 +851,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 "chunk_bytes": settings.max_chunk_bytes, "parse_depth": settings.max_parse_depth,
                 "parse_nodes": settings.max_parse_nodes}},
             parser_identity=f"{PARSER_IDENTITY}:{unit.job.review_policy.releases.values.get('target_documents', 'undeclared')}",
-            normalizer_identity="retrieval-normalizer/1", mapping_identity="source-line-exact/1",
+            normalizer_identity="retrieval-normalizer/1", mapping_identity="source-line-exact/2",
         )
         path = _sqlite_output(unit, TARGET_DOCUMENTS, f"{fingerprint}.sqlite")
         result = collect_target_documents(
