@@ -103,10 +103,10 @@ def _unchecked(row: Mapping[str, Any], ship_block: Mapping[str, Any] | None) -> 
     if (panel is None or panel["outcome"] != UNCHECKED or row.get("state") != "supported"
             or any(item["result"] != "confirm" for item in panel["verifiers"])):
         return None
-    rated = ship_block or {}
+    rated = {} if ship_block is None else ship_block["inputs"]["technical_severity"]
     return {
-        "severity": {"rating": rated.get("technical_severity"), "floor": rated.get("technical_severity_floor"),
-                     "ceiling": rated.get("technical_severity_ceiling")},
+        "severity": {"rating": rated.get("rating"), "floor": rated.get("severity_floor"),
+                     "ceiling": rated.get("severity_ceiling")},
         "places": _places(panel["verifiers"]),
         "verifiers": [dict(item) for item in panel["verifiers"]],
         "reason": machine_check_words([item.get("machine_check") for item in panel["verifiers"]]),
@@ -123,7 +123,7 @@ def build(*, run_id: str, ledger_head_sha256: str, slots: Sequence[VerifierSlot]
           club: Iterable[Mapping[str, Any]] = (), chains: Iterable[Mapping[str, Any]] = (),
           ship_block_of: Callable[[str], Mapping[str, Any] | None] = lambda _claim_id: None) -> dict[str, Any]:
     """The document of one review: the count of each joint result, every claim without a joint one, and every claim
-    that all verifiers confirmed without a machine check. ``ship_block_of`` has the severity of a claim's finding."""
+    that all verifiers confirmed without a machine check. ``ship_block_of`` gives the ship decision of a claim's finding, with its severity."""
     sources = {"review": [(row, titles.get(str(row["claim_id"]), "")) for row in adjudications],
                "independent_club": [(row, str(row.get("statement") or "")) for row in club]}
     rows = [{"source": source, "claim_id": row["claim_id"], "title": title, **found}

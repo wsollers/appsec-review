@@ -23,7 +23,7 @@ def _claim(name, *answers, outcome=UNCHECKED, state="supported"):
 
 
 def _document(*claims, slots=SLOTS[:2], club=(), severities=None):
-    blocks = {claim_id: {"technical_severity": rating} for claim_id, rating in (severities or {}).items()}
+    blocks = {claim_id: {"inputs": {"technical_severity": {"rating": rating}}} for claim_id, rating in (severities or {}).items()}
     return view.build(run_id="r", ledger_head_sha256="0" * 64, slots=slots, adjudications=claims, club=club,
                       titles={claim["claim_id"]: claim["statement"] for claim in claims}, ship_block_of=blocks.get)
 

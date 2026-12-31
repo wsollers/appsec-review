@@ -248,6 +248,14 @@ def _read(run_root: Path, reference: Mapping[str, Any], *, rows: Sequence[str] =
     return read_document(path, rows) if rows else json.loads(path.read_text(encoding="utf-8"))
 
 
+def _ship_block_reader(run_root: Path, folder: Path, findings: Sequence[Mapping[str, Any]],
+                       club_report: Mapping[str, Any] | None) -> Callable[[str], dict[str, Any] | None]:
+    """Give a claim's ship decision, with its severity, from its finding package of the lanes or the club."""
+    packages = {**{row["claim_id"]: {"path": folder / row["file"], "sha256": row["sha256"]} for row in findings},
+                **{row["claim_id"]: row["finding_package"] for row in (club_report or {}).get("promoted_findings", ())}}
+    return lambda claim_id: _read(run_root, packages[claim_id])["ship_block"] if claim_id in packages else None
+
+
 def _write(unit: UnitContext, name: str, document: Any, *, artifact: Artifact | None = None) -> dict[str, Any]:
     path = (unit.job.output_dir(artifact) if artifact is not None else unit.unit_root) / name
     if isinstance(document, Mapping):
@@ -2021,14 +2029,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         club_report = None if irc_verification is None else _read(unit.job.run_root, irc_verification.report_ref)
         club_rows = () if club_report is None else club_report["propositions"]
         if verifier_results_view.needed(settings.verifier_slots(), adjudications, club_rows):
-            finding_dir = unit.job.output_dir(SCORES_AND_FINDINGS) / "findings"
-            packages = {
-                **{row["claim_id"]: {"path": finding_dir / row["file"], "sha256": row["sha256"]} for row in findings},
-                **{row["claim_id"]: row["finding_package"] for row in (club_report or {}).get("promoted_findings", ())}}
-
-            def ship_block_of(claim_id: str) -> dict[str, Any] | None:
-                return _read(unit.job.run_root, packages[claim_id])["ship_block"] if claim_id in packages else None
-
+            ship_block_of = _ship_block_reader(
+                unit.job.run_root, unit.job.output_dir(SCORES_AND_FINDINGS) / "findings", findings, club_report)
             results_ref = _write(unit, verifier_results_view.FILE_NAME, verifier_results_view.build(
                 run_id=unit.job.run_id, ledger_head_sha256=projection.head, slots=settings.verifier_slots(),
                 adjudications=adjudications,

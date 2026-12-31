@@ -12,6 +12,7 @@ import pytest
 from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.jobs import verifier_results_view
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.job_inference_security_review import independent_club_bridge
@@ -23,6 +24,7 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
     lookup_sast_blind_dfd_peer_entities,
     verify_independent_club_propositions,
 )
+from appsec_review.jobs.job_inference_security_review.job import _ship_block_reader
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_inference_security_review.teams import _qualify_blind_construct_relation, _relations
 from appsec_review.retrieval import (
@@ -926,14 +928,15 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(
     assert not bound_checks
 
     verifier = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER)
+    pair_settings = replace(
+        fx["settings"],
+        models={**fx["settings"].models, "verifier": replace(verifier, model="claude-opus-5.6"),
+                "verifier_second": replace(verifier, model="gemini-4-neon")},
+        verification=replace(fx["settings"].verification, independent_verifiers=("verifier", "verifier_second")))
     pair = verify_independent_club_propositions(
         unit=fx["unit"],
         scope=fx["scope"],
-        settings=replace(
-            fx["settings"],
-            models={**fx["settings"].models, "verifier": replace(verifier, model="claude-opus-5.6"),
-                    "verifier_second": replace(verifier, model="gemini-4-neon")},
-            verification=replace(fx["settings"].verification, independent_verifiers=("verifier", "verifier_second"))),
+        settings=pair_settings,
         repository_root=REPO_ROOT,
         infer=fake_infer,
         schemas=fx["schemas"],
@@ -954,6 +957,18 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(
         finding = published["prop-copy-unguarded"]
         assert finding["label"] == row["verifier_panel"]["outcome"]
         assert ("confirmed_by_all_verifiers_without_machine_check" in finding["ship_block"]["reasons"]) is not unguarded
+        # The list for a person has exactly the claims that no machine check could judge, with their finding's severity.
+        report = read_bound_json(fx["run_root"], pair.report_ref)
+        listed = verifier_results_view.build(
+            run_id="r", ledger_head_sha256="0" * 64, slots=pair_settings.verifier_slots(), adjudications=[], titles={},
+            club=report["propositions"], ship_block_of=_ship_block_reader(fx["run_root"], tmp_path, [], report),
+        )[verifier_results_view.UNCHECKED_LIST]
+        assert {entry["claim_id"]: entry["severity"]["rating"] for entry in listed} == {
+            published[item["proposition_id"]]["claim_id"]:
+                published[item["proposition_id"]]["ship_block"]["inputs"]["technical_severity"]["rating"]
+            for item in report["propositions"] if item["verifier_panel"]["outcome"] == unchecked[1]}
+        assert [entry["severity"]["rating"] for entry in listed if entry["claim_id"] == row["claim_id"]] == (
+            [] if unguarded else ["high"])
 
 
 @pytest.mark.parametrize("bounded,free", [("first", "second"), ("second", "first")])
