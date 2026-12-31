@@ -315,7 +315,7 @@ the function's control flow, show the cited code unguarded. `evidence.bound_chec
 not analysed, the data does not settle it, or a fact shows a bound. In the first two cases our data is missing, not the
 verifiers' proof: the claim is shown as confirmed by all verifiers with the missing check named, is never called
 machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
-with one verifier behaves as before.
+with one verifier has no such label.
 
 Judged are the sinks that the claim, the citation or the same answer names by identity and those at a single line that is
 cited or that the claim names, so a bound recorded at the cited guard line counts although another copy is named as the
@@ -364,7 +364,46 @@ Its first request already holds, as far as the run has them (`review/verifier_co
 | `source_lines` | the functions around the claim's places and those its text names, whole as far as they fit |
 | `calls_around_the_claim` | the direct callers and callees of those functions, each `exact` or `possible`. If none is recorded, the request says that this does not mean that there are none |
 | `route_from_untrusted_input` | the result of the reachability check if the claim had one before, with its path (`exact`, `possible` or none found). Steps in files that are not shown to reviewers are left out; the note counts them and the route is then only `possible`. A route does not show that the value is under outside control |
+| `where_the_value_is_checked` | where the values the claim depends on come in and are checked, see below |
 | `source_notes` | what could not be given, and why |
+
+#### Checks that are far from the claimed code
+
+A size that a loader rejects never reaches the function that uses it, so a verifier that sees only that function confirms
+a fault that cannot happen. `review/value_checks.py` therefore searches the source for the values in the claimed lines
+(members, parameters, results of calls) and lists, with the code as far as the request has room:
+
+- checks that leave the function or limit the value where it comes in, also in the callers of the claimed function;
+- other comparisons of the same member. A member counts with its type; where the type is not certain, the entry says so;
+- the code that sets the value or reads it from raw data.
+
+What has no room is listed with file, line and function. `not_known` says what the search can't tell, for example
+callers or writers that it did not see. The question asks where the value comes in, what checks it there and whether every
+path to the claimed code passes that check. Both answers need the lines: "a check elsewhere prevents this" and "there is no
+such check". Two rules hold for the outcome, in the review lanes and in the club, with one verifier or several:
+
+- A check elsewhere counts against a claim only when nothing in `not_known` leaves another path open. Otherwise the
+  citation is recorded as `not_counted` and the claim stays open.
+- A claim isn't confirmed while the code of a check where the value comes in was neither shown nor read. It stays `supported`
+  with the gap "not confirmed: code where the value comes in, with its checks, was neither shown nor read" and the places,
+  its guard counts as unresolved, and the trackers show it as undetermined.
+
+Generated code is searched and shown when the syntax job recorded it (`generated_code: true`). When the type that holds the
+value is in a generated or other project header that is missing from the index, the request says so by name, and "guard
+missing" isn't shown by any answer. The search covers C and C++; for other languages the section is absent.
+The adjudication records both rules as `checks_elsewhere`.
+
+#### When the only verifier rejects a claim
+
+With one verifier, its rejection used to vanish when none of its citations was direct evidence: the claim ended as plain
+`supported`. A citation that needs reading (`analyst_assessed`), one that only gives context (`indirect`) and a guard fact that is
+not shown to bound the operation (`qualifies`) still prove nothing. But the claim now ends as `insufficient_evidence`
+with "not confirmed: the verifier disagrees", the verifier's reason and the lines it cited (`verifier_objection` in the
+adjudication). It gets no finding package, so it is neither shipped, repaired, given a proof of concept nor stated in OpenVEX. The report
+lists it under "Not confirmed by the verifier", the trackers as undetermined. A rejection backed by evidence that counts as
+direct decides the claim as before.
+
+#### Code that a verifier asks for
 
 What a verifier names as missing at the end of a round (a file with lines, a function, the uses of a name) is given to all
 verifiers of the claim in the next round, together with what they had read before (`review/asked_source.py`). They see
@@ -381,7 +420,8 @@ A claim that a dependency's version rules out afterwards is recorded as `confirm
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The
 handoff lists the claims that were not confirmed by all in `verifier-results.json`; the reports show them under "Not
 confirmed by all verifiers", with their own count, never among the issues. Results of a run with one verifier have no such
-record and are labelled "one verifier checked this claim".
+record and are labelled "one verifier checked this claim"; `verifier-results.json` then exists only when that verifier rejected a claim or left
+code unread where a value comes in.
 
 Each verifier is one call per claim for limits and budgets; the review pool grows with their number. When the list changes
 in a run that has answers, the finders' and refuters' requests stay the same and their recorded answers are used

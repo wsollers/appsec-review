@@ -545,6 +545,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
 | T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 | T-5325 | [Close the open points of the OWASP rule for passes that rest on callers](#t-5325-close-the-open-points-of-the-owasp-rule-for-passes-that-rest-on-callers) | review | open |
+| T-5326 | [Close the open points of the search for checks far from the claimed code](#t-5326-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
 
 ## Active entries
 
@@ -7184,6 +7185,21 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   the list, both wordings have a test, and a format-string question gets the fact.
 - **Refs:** [a pass that rests on callers](architecture/owasp-control-workbench.md#a-pass-that-rests-on-callers),
   `owasp_workbench/known_callers.py`, `owasp_workbench/relied_on.py`
+
+### T-5326 — Close the open points of the search for checks far from the claimed code
+
+- **State:** open
+- **Area:** review
+- **Why:** The search for the checks of a claim's values covers only C and C++. A check that was named but not read keeps a claim
+  from being confirmed, and nothing hands that code to the verifier's next round by itself. A member that no code sets, or
+  that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
+  construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
+- **Scope:** Give the search the other languages that the syntax index has. Hand the unread places over like the code a verifier
+  names as missing. Decide whether a single verifier may refute a claim with lines that need reading.
+- **Done when:** a claim in a second language gets the section, a second round has the unread places of the first in its
+  request, and the decision on single rejections is recorded in the operations document with a test.
+- **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
+  `review/value_checks.py`, `review/verifier_facts.py`
 
 ## Legacy backlog
 

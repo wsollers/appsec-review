@@ -543,7 +543,7 @@ def evaluate_reanalysis_eligibility(
     # Another round of questions cannot supply a missing machine check of a point every verifier confirmed.
     open_points = [item for item in unresolved_required if item is not Predicate.MISSING_OR_INEFFECTIVE_GUARD
                    or not machine_check_missing(adjudication.verifier_panel)]
-    if adjudication.deciding_row is DecidingRow.SUPPORTED and open_points:
+    if (adjudication.deciding_row is DecidingRow.SUPPORTED or adjudication.supported_but_for_the_objection) and open_points:
         triggers.append(ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE)
     elif (
         adjudication.deciding_row is DecidingRow.INSUFFICIENT_EVIDENCE

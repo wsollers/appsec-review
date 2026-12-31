@@ -29,6 +29,8 @@ from appsec_review.review.secret_redaction import (
     redact_diff_for_people,
     redact_source_for_display,
 )
+from appsec_review.review.verifier_facts import objection_words
+from appsec_review.review.verifier_models import DISAGREES
 from appsec_review.storage import repository_root_of_run
 
 _MAX_INMEMORY_LOG_BYTES = 32 * 1024 * 1024
@@ -3475,6 +3477,8 @@ def _read_isr_bundle(
                 v_rats.append(rat)
         v_stance = v_stances[0] if v_stances else str(icv.get("verifier_status") or "").strip().lower()
         v_rationale = " | ".join(v_rats)
+        if (objection := objection_words(adj) or objection_words(icv)) is not None:
+            v_stance, v_rationale = DISAGREES, objection
 
         v_indep: bool | None = None
         for cand_ind in (

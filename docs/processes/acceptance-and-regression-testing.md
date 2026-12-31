@@ -320,6 +320,8 @@ all claim ids and states are listed.
 | `claim_not_adjudicated` | the claim is still `proposed` |
 | `claim_contradicted_by_blue`, `claim_contradicted_by_verifier`, `judge_sided_with_blue`, `verifier_insufficient_evidence`, `claim_contradicted`, `claim_insufficient_evidence`, `claim_not_reachable`, `claim_not_exploitable`, `claim_duplicate`, `claim_out_of_scope`, `claim_coverage_gap` | the claim ended in that state, with the verdict that explains it taken first from the judge, then blue, then the verifier |
 | `verifiers_disagree`, `verifiers_confirm_different_faults`, `verifiers_undecided`, `verifier_missing`, `no_verifier_answered`, `verifiers_are_finders` | several independent verifiers checked the claim and did not confirm or reject it together; the judge does not decide such a claim |
+| `verifier_disagrees` | the only verifier rejects the claim, but its citations do not prove it false |
+| `confirmed_with_a_check_elsewhere_unread` | confirmed, but code where the value comes in, with its checks, was neither shown nor read |
 | `final_report_absent`, `not_in_final_report` | the claim is `supported` or `confirmed` but did not reach the report |
 | `published_confirmed`, `published_without_machine_check`, `claim_supported_not_confirmed`, `published_withheld` | published as a finding, in the verification backlog (confirmed by every verifier without a machine check, or unconfirmed), or withheld |
 
