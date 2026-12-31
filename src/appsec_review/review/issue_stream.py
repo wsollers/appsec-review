@@ -21,7 +21,7 @@ import os
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import groupby
@@ -44,6 +44,8 @@ RECORD_SCHEMA = "appsec-review/issue-gate-record/1"
 SUMMARY_SCHEMA = "appsec-review/issue-gate/1"
 RECORDS_FILE = "records.jsonl"
 SUMMARY_FILE = "summary.json"
+#: Takes a damaged row of the gate: where it is, and the issue that it names, empty if it names none.
+Damaged = Callable[[str, str], None]
 SCORES_FILE = "scores.json"
 LANES = ("lead", "hunt", "club")
 SAST_LANES = ("lead", "hunt")
@@ -684,8 +686,28 @@ def _limits(attempt_root: Path, total: _Counts) -> list[str]:
     return found
 
 
-def _written_rows(rows: Path, lanes: Iterable[str] = LANES, *, live: bool = False) -> Iterator[tuple[IssueRecord, bytes]]:
-    """``live``: the lanes still write. A last line without its end isn't there yet, and a lane that starts again removes its files."""
+def _sound_record(line: bytes, where: str, damaged: Damaged) -> IssueRecord | None:
+    """The record of a line for a view that has to go on without a damaged one, which it reports to ``damaged``."""
+    row: Any = None
+    try:
+        row = json.loads(line)
+        record = IssueRecord.from_view(row)
+        if record.lane not in LANES or not all(
+                isinstance(text, str) for text in (record.issue_id, record.package_id, record.statement)):
+            raise ValueError("a field of the record is damaged")
+        return record
+    except (AttributeError, KeyError, TypeError, ValueError):
+        named = row.get("issue_id") if isinstance(row, Mapping) else None
+        damaged(where, named if isinstance(named, str) else "")
+        return None
+
+
+def _written_rows(rows: Path, lanes: Iterable[str] = LANES, *, live: bool = False,
+                  damaged: Damaged | None = None) -> Iterator[tuple[IssueRecord, bytes]]:
+    """``live``: the lanes still write. A last line without its end isn't there yet, and a lane that starts again removes its files.
+
+    A damaged row is an integrity error, unless the caller takes it with ``damaged``.
+    """
     for lane in lanes:
         for path in sorted((rows / lane).glob("*.jsonl")):
             try:
@@ -698,6 +720,10 @@ def _written_rows(rows: Path, lanes: Iterable[str] = LANES, *, live: bool = Fals
                 for number, line in enumerate(stream, start=1):
                     if live and not line.endswith(b"\n"):
                         continue
+                    if damaged is not None:
+                        if (sound := _sound_record(line, f"row {number} of {lane}/{path.name}", damaged)) is not None:
+                            yield sound, line
+                        continue
                     try:
                         record = IssueRecord.from_view(json.loads(line))
                     except (KeyError, TypeError, ValueError) as exc:
@@ -705,12 +731,12 @@ def _written_rows(rows: Path, lanes: Iterable[str] = LANES, *, live: bool = Fals
                     yield record, line
 
 
-def rows_so_far(attempts: Iterable[Path]) -> list[IssueRecord]:
+def rows_so_far(attempts: Iterable[Path], *, damaged: Damaged | None = None) -> list[IssueRecord]:
     """The issues in the rows of the review's and the club's running attempt, for views of a review that isn't done.
 
     A club claim gets the id that its statement has next to the lanes' claims so far.
     """
-    rows = [record for root in attempts for record, _line in _written_rows(_rows_root(root), live=True)]
+    rows = [record for root in attempts for record, _line in _written_rows(_rows_root(root), live=True, damaged=damaged)]
     own_id = ids_beside_lanes({item.issue_id: item.statement for item in rows if item.lane in SAST_LANES and not item.is_lead})
     groups: dict[str, list[IssueRecord]] = {}
     for record in rows:
@@ -953,18 +979,22 @@ def vetted_issues(source: Any, *, vetting: VettingSettings | None = None) -> Ite
     return _Stream(source, vetting).issues()
 
 
-def gate_records(source: Any) -> Iterator[IssueRecord]:
+def gate_records(source: Any, *, damaged: Damaged | None = None) -> Iterator[IssueRecord]:
     """Every record of the gate, sorted by id, for reports; none in a run without the gate."""
     from appsec_review.jobs.artifacts import ISSUE_GATE
 
     path = artifact_files(source, ISSUE_GATE).get(RECORDS_FILE)
-    return read_records(path) if path else iter(())
+    return read_records(path, damaged=damaged) if path else iter(())
 
 
-def read_records(path: Path) -> Iterator[IssueRecord]:
+def read_records(path: Path, *, damaged: Damaged | None = None) -> Iterator[IssueRecord]:
+    """The records in a file of the gate. A damaged one is an error, unless the caller takes it with ``damaged``."""
     with path.open("rb") as stream:
-        for line in stream:
-            yield IssueRecord.from_view(json.loads(line))
+        for number, line in enumerate(stream, start=1):
+            if damaged is None:
+                yield IssueRecord.from_view(json.loads(line))
+            elif (record := _sound_record(line, f"row {number} of {path.name}", damaged)) is not None:
+                yield record
 
 
 def set_aside_issues(source: Any) -> Iterator[IssueRecord]:

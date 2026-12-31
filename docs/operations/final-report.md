@@ -70,7 +70,8 @@ gate-derived JSON/SARIF and checks the Markdown and HTML renderings before accep
 
 SARIF source locations come only from gate-certified dossiers and the gate's certified
 [places of the issue](../architecture/filtered-issue-stream.md#the-places-that-reports-show), never a target scan or the
-run-owned finding-package filename. Records missing a usable severity or location are omitted
+run-owned finding-package filename. If SARIF can't hold the issue's first place, for example because of a colon in its path,
+the finding is exported at the dossier's place. Records missing a usable severity or location are omitted
 with explicit export gaps while valid siblings remain. Inspect `sarif-export-result.json`
 for missing records and required-data gaps even when the gate permits publication. A finding whose
 severity is still open uses its severity floor. Optional

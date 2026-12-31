@@ -2125,6 +2125,7 @@ def build_hunt_blind_tracker(
             "asvs_no_cwe": asvs_no_cwe,
         },
         "lanes": lanes_doc,
+        **({"place_gaps": list(downstream.places.gaps)} if downstream.places.gaps else {}),
         "source_digests": {
             "artifacts": dict(sorted(source_digests.items())),
             "asvs_modes": {

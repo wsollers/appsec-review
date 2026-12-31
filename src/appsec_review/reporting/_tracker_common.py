@@ -22,7 +22,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
 from appsec_review.review.secret_redaction import redact_diff_for_people, redact_source_for_people
-from appsec_review.review.shown_places import ShownPlaces, shown_places_so_far
+from appsec_review.review.shown_places import PlacesByClaim, shown_places_so_far
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.verifier_models import UNCHECKED, UNCHECKED_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row, standing_answers
@@ -568,7 +568,7 @@ class DownstreamDecisionSnapshot:
     poc_attempt: JobAttemptRef | None = None
     final_attempt: JobAttemptRef | None = None
     risk_exceptions: Any = None      # review.risk_exceptions.TrackerExceptions, when the run has a list
-    places: dict[str, ShownPlaces] = field(default_factory=dict)   # by claim, when the gate recorded places
+    places: PlacesByClaim = field(default_factory=PlacesByClaim)   # by claim, when the gate recorded places
 
     def link_claims(self, cid_a: str | None, cid_b: str | None) -> None:
         if cid_a and cid_b and cid_a != cid_b:

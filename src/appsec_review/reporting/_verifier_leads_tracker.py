@@ -745,6 +745,7 @@ def build_verifier_leads_tracker(
         "club_attempt_id": club_att.attempt_id,
         "club_terminal_status": club_att.terminal_status,
         "club_completed_at": club_att.completed_at,
+        **({"place_gaps": list(downstream.places.gaps)} if downstream.places.gaps else {}),
         "summary": {
             "total_leads": total_leads,
             **places,

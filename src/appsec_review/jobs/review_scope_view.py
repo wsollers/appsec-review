@@ -14,10 +14,12 @@ import re
 from bisect import insort
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from appsec_review.config.vetting import SEVERITY_LEVELS
+from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import ATTACK_CHAINS, ISSUE_GATE, OWASP_DOCUMENTS, REVIEW_SCOPE
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.issue_gate import FINDER
@@ -28,8 +30,9 @@ from appsec_review.review.issue_stream import (
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message_for_people
-from appsec_review.review.shown_places import ShownPlaces, places_to_show, shown_places
+from appsec_review.review.shown_places import PlacesByClaim, ShownPlaces, places_damage, places_to_show, shown_places
 from appsec_review.review.without_input import MISSING_FACT_KEPT
+from appsec_review.runtime import UnitContext
 from appsec_review.storage.rows import read_document
 
 SCHEMA = REVIEW_SCOPE.schema
@@ -136,15 +139,24 @@ def review_scope(source: Any, *, with_places: bool = False) -> dict[str, Any]:
     """The view of the accepted review of ``source``, a job context or a run root.
 
     ``with_places`` adds the places to show for each vetted issue. The publication gate certifies them for the other reports.
-    A review whose gate recorded no places has none.
+    A review whose gate recorded no places has none. ``place_gaps`` names what couldn't be read for them.
     """
     run_root = Path(source if isinstance(source, (str, Path)) else source.run_root)
-    shown = shown_places(source) if with_places else {}
+    shown = shown_places(source) if with_places else PlacesByClaim()
     view = {"schema": SCHEMA, "run_id": run_root.name, "issues": _issues(source, run_root, shown), "owasp": _owasp(source)}
     if shown:
         view["places"] = [{"claim_id": claim_id, **shown[claim_id].view()} for claim_id in sorted(
             {issue.issue_id for issue in vetted_issues(source)} & shown.keys())]
+    if shown.gaps:
+        view["place_gaps"] = list(shown.gaps)
     return view
+
+
+def record_place_gaps(unit: UnitContext, gaps: Iterable[str]) -> None:
+    """The reports then show the reported places of the issues in question. A new attempt would read the same data."""
+    for text in gaps:
+        unit.job.record_gap(producer_gap(GapCode.PRODUCER_REPORTED_GAP, text, unit_id=unit.unit_id),
+                            unit_id=unit.unit_id, code=GapCode.PRODUCER_REPORTED_GAP.value)
 
 
 class _Excerpt:
@@ -377,6 +389,8 @@ def _function(record: IssueRecord, place: Mapping[str, Any]) -> str:
 
 def _row(issue_id: str, lanes: Iterable[str], rating: Rating, basis: str, why: str, weaknesses: Iterable[str],
          record: IssueRecord | None, titles: Mapping[str, str], shown: Mapping[str, ShownPlaces]) -> dict[str, Any]:
+    if record and places_damage(record):
+        record = replace(record, places=())
     place: Mapping[str, Any] = next(iter(record.locations), {}) if record else {}
     # An issue that went on is shown where it was judged. Any other one stays where it was reported.
     if record and record.goes_on and record.places:

@@ -47,12 +47,13 @@ from appsec_review.jobs.completion_contracts import (
     DOSSIER_PUBLICATION_HANDOFF_SCHEMA, DOSSIER_PUBLICATION_JOB, DOSSIER_PUBLICATION_SCHEMA, DossierKind,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.jobs.review_scope_view import record_place_gaps
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.reporting.dossiers import DossierLimits, audit_relation_ids, build_dossier
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossier_receipts import verify_additional_formats
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.shown_places import ShownPlaces, excerpt_order, shown_places
+from appsec_review.review.shown_places import PlacesByClaim, ShownPlaces, excerpt_order, shown_places
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
@@ -390,13 +391,14 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         open_core = core_factory or partial(_core, limits=retrieval_limits(unit.job))
         core = open_core(root, document["source_manifest"]) if selected else None
         lean_view = load_lean_verification_context(root) if selected else None
-        places = shown_places(root) if selected else {}
+        places = shown_places(root) if selected else PlacesByClaim()
+        record_place_gaps(unit, places.gaps)
         limits = DossierLimits(settings.max_text_chars, settings.max_code_lines, settings.max_code_chars,
                                settings.max_evidence_rows, settings.max_source_excerpts)
         repo_root = repo(unit)
         prepared_dossiers: list[tuple[str, str, str, Mapping[str, Any], int]] = []
         isolated_omitted: list[dict[str, Any]] = []
-        isolated_gaps: list[str] = []
+        isolated_gaps: list[str] = list(places.gaps)
         try:
             for kind, key in selected:
                 finding = findings[key]

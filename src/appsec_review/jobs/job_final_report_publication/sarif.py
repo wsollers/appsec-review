@@ -8,6 +8,7 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import REMEDIATION_VALIDATION_SCHEMA, verify_nonexecution_assurance
 from appsec_review.jobs.review_scope_view import certified_places
+from appsec_review.reporting.sarif import can_locate
 from appsec_review.reporting.sarif_contracts import SarifExportBundle
 from appsec_review.reporting.sarif_export import export_sarif_bundle
 from appsec_review.review.models import IntegrityError
@@ -15,6 +16,7 @@ from appsec_review.review.shown_places import SET_ASIDE, ShownPlaces
 
 from .pdf import bind_dossiers
 
+NOT_LOCATED = "the place that the other reports show first can't be written in this format, so this is the reported one"
 _CHECK_DIMENSIONS = ("patch_applicability", "policy", "semantic_review", "static_checks", "build",
                      "regression_compile", "runtime_regression")
 # Missing certification or unsupported required artifacts are not optional enrichment limits.
@@ -94,16 +96,21 @@ def chain_manifest_items(run_root: Path, gate: Mapping[str, Any]) -> list[dict[s
 
 
 def _located(shown: ShownPlaces | None) -> dict[str, Any]:
-    """The place of the finding, and the other ones with what a reader has to know about each. SARIF needs a line."""
-    places = [place for place in shown.places if place.line] if shown else []
-    if shown is None or not places:
+    """The place of the finding, and the other ones with what a reader has to know about each.
+
+    SARIF needs a line and doesn't take every path. If the first place can't be written, the finding stays at the dossier's place.
+    """
+    if shown is None or not any(place.line for place in shown.places):
         return {}
+    main = next(place for place in shown.places if place.line)
+    located = can_locate(main.path, main.line)
+    places = [place for place in shown.places if place is not main and can_locate(place.path, place.line)]
     first = shown.first_reported_at
-    others = [(place, f"Also at this place: {place.note}" if place.note else "Also at this place") for place in places[1:]]
-    if first and first.line:
+    others = [(place, f"Also at this place: {place.note}" if place.note else "Also at this place") for place in places]
+    if first and can_locate(first.path, first.line):
         others.append((first, "First reported here" + (f". {SET_ASIDE}: {first.note}" if first.note else "")))
-    return {"path": places[0].path, "start_line": places[0].line, "end_line": places[0].end_line,
-            "symbol": places[0].function, "location_note": places[0].note,
+    return {**({"path": main.path, "start_line": main.line, "end_line": main.end_line, "symbol": main.function,
+                "location_note": main.note} if located else {"location_note": NOT_LOCATED}),
             "related_places": [{"path": place.path, "start_line": place.line, "end_line": place.end_line, "text": text}
                                for place, text in others]}
 

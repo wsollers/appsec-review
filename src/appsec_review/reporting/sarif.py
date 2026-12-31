@@ -62,6 +62,14 @@ def _normalize_uri(raw_path: Any) -> str:
     return text
 
 
+def can_locate(path: str, line: int) -> bool:
+    """Whether a result can be at this place. The export leaves out a finding that is at any other one."""
+    try:
+        return bool(_normalize_uri(path)) and _pos_int(line) == line
+    except ValueError:
+        return False
+
+
 def _pos_int(value: Any, default: int | None = None) -> int:
     if value is None and default is not None:
         return default
