@@ -129,9 +129,10 @@ class Frame:
     def words(self) -> str:
         """What may change without a condition, for a reader. Empty if nothing may."""
         same = (*self.own, *self.kept)
+        whose = "" if self.keeps_all else "the library's own "
         rows = (f"every variable of the program that is not constant, also one that the statement does not name"
                 f"{f', except {_called(same)},' if same else ','}" if self.others else
-                f"{'' if self.keeps_all else "the library's own "}{_called(self.changed)}" if self.changed else "")
+                f"{whose}{_called(self.changed)}" if self.changed else "")
         return " and ".join(filter(None, (rows, "errno" if self.errno or self.others else "")))
 
     def spared(self, name: str, ranges: bool) -> str | None:
