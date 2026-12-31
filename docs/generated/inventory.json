@@ -55774,7 +55774,7 @@
     },
     "query_input_routes": {
       "declared_dataset_indexes": [],
-      "description": "Where outside input (network, ipc, file, command line, environment) enters the C/C++ builds and which functions it is known to reach, worked out before the review. mode=entries lists the entry places; mode=routes gives known routes from an entry place to a function, or the best one for each function of a file; mode=reaches lists what the input of an entry place, a file or a function leads to, nearest first. Each step says where it is called and whether it is exact or possible. folder keeps results below that folder. No known route never means that input can't get there, and a route does not show which value arrives.",
+      "description": "Where outside input enters C/C++ builds and which functions it is known to reach. entries lists entry places; routes gives known routes to a function, line or file; reaches lists what a place leads to, nearest first. Each step says where it is called and whether it is exact or possible. No known route never means that input can't get there; a route does not show which value arrives.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -56691,7 +56691,7 @@
     "src/appsec_review/graph/settings.py": "304f2a5772eadf4ed8d155f78da0553b009ea149ed833a331485eca2cd19cbc1",
     "src/appsec_review/graph/svf_crosscheck.py": "7df745a37071db87d1a0875a2dde93c116c2fcb58e46172fadc2dd3b8cc1f71d",
     "src/appsec_review/guidance/__init__.py": "d0872a53c488984113a073a6ed1f108e4b8b6886a117f5275e9dee7598b83df1",
-    "src/appsec_review/guidance/cards.py": "2cee12c8558ba011f5ec59bb285ff5c7c8b8b471f2e61b92dc0aa5f04abd5b0c",
+    "src/appsec_review/guidance/cards.py": "6799e963ba5bbe849b716c0800550b00e1f6ecbc4edf85b1f580c20093e9dbb0",
     "src/appsec_review/guidance/compose.py": "1e308951042b6f3702ff503187b538b1cea49878f507c5ee11c3d7a0f65a8e4c",
     "src/appsec_review/guidance/coverage.py": "7f1a00a615a78a0d17e93efe9a0b3273cbe4e74a47b7208397ee0949a13f7b92",
     "src/appsec_review/guidance/fixed_text.py": "bb475f3f150dcd436b88803c6fc8e4422e4daba203f97901e4619a2a31ba7e45",
@@ -57467,7 +57467,7 @@
     "src/appsec_review/mcp/operator.py": "61f626a7ae91c8b90c0bbefb801e3fe0c4173c1c852cdd22c6a73acc00a00261",
     "src/appsec_review/mcp/operator_schema.py": "75fec485a2ecf1a4329eaec5239fe0b2270833bd4f5baa4f1e70781b58264588",
     "src/appsec_review/mcp/owasp.py": "65ea525c559faab286c064ab15adde10daa4df4514b2b1eb8f003c201a82647a",
-    "src/appsec_review/mcp/schema.py": "7d883c2b2555c6aad979d77a0f80df4e81e8715395c785c466ac982b09778644",
+    "src/appsec_review/mcp/schema.py": "d2b9ea8a1e649d3b530798232ff13ac7917bbfad8a3a2d5b8eebb3febe1454db",
     "src/appsec_review/mcp/stdio.py": "c9b05dfb9eb7c402357b06fa4db509564647a90bf5e0395cb361a5da5ec52268",
     "src/appsec_review/media_assets.py": "6d59581ea676a27c99e40d3c74872e558562b09c49c8ce7935f05f5e7b6a408f",
     "src/appsec_review/memory_introspection/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

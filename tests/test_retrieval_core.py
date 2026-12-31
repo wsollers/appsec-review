@@ -1254,7 +1254,7 @@ def test_mcp_core_parity_schema_serialization_and_live_stdio_smoke(tmp_path: Pat
         "query_cfg_function", "query_guard_dominators", "query_cpg_slice", "query_call_paths",
         "query_threat_boundaries", "query_owasp_gaps", "query_doc_drift", "query_engineering_signals",
         "query_sca_reachability", "query_sanitizer_readiness",
-        "query_owasp_workbench"}
+        "query_input_routes", "query_owasp_workbench"}
     codeql = adapter.call("query_codeql", {"language": "cpp", "source_language": "C++",
                                             "build_unit": "native-main", "path": "src/auth.c"})
     assert [item["name"] for item in codeql["results"]] == ["cpp/unsafe-strcat"]

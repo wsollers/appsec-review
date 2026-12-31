@@ -34,8 +34,7 @@ REVIEW_SELECTORS = {
     "query_codeql_neighborhood": "database plus exactly one of seed, symbol, observation",
     "query_debug_symbols": "exact subject or artifact_identity; coverage and address require artifact_identity",
     "query_cfg_function": "subject, function_name or locator",
-    "query_input_routes": "mode routes and reaches need function_name or locator; input_kind and include_passed_on only with "
-                          "mode entries; folder narrows any mode",
+    "query_input_routes": "routes and reaches need function_name or locator; input_kind and include_passed_on only with entries",
     "query_guard_dominators": "subject, locator or node_id; line identifies a site",
     "query_cpg_slice": "criterion_node_id, locator, line or function_name",
 }

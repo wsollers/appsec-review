@@ -267,12 +267,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
          "cursor": {"type": "string", "maxLength": 4096},
      }}},
     {"name": "query_input_routes",
-     "description": "Where outside input (network, ipc, file, command line, environment) enters the C/C++ builds and which "
-                    "functions it is known to reach, worked out before the review. mode=entries lists the entry places; "
-                    "mode=routes gives known routes from an entry place to a function, or the best one for each function of a file; "
-                    "mode=reaches lists what the input of an entry place, a file or a function leads to, nearest first. Each step "
-                    "says where it is called and whether it is exact or possible. folder keeps results below that folder. No "
-                    "known route never means that input can't get there, and a route does not show which value arrives.",
+     "description": "Where outside input enters C/C++ builds and which functions it is known to reach. "
+                    "entries lists entry places; routes gives known routes to a function, line or file; "
+                    "reaches lists what a place leads to, nearest first. Each step says where it is "
+                    "called and whether it is exact or possible. No known route never means that input can't get there; "
+                    "a route does not show which value arrives.",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["mode"], "properties": {
          "mode": {"type": "string", "enum": ["entries", "routes", "reaches"]},
          "function_name": {"type": "string", "minLength": 1, "maxLength": 4096},
