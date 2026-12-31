@@ -39,13 +39,16 @@ def missing_producer_reason(context: JobContext, producer: str) -> str:
     A producer that is switched on but failed or never ran, and one the configuration doesn't name,
     has no accepted output.
     """
+    return f"{producer} {'producer disabled' if producer_is_disabled(context, producer) else 'has no accepted output'}"
+
+
+def producer_is_disabled(context: JobContext, producer: str) -> bool:
+    """Whether this attempt's configuration switches ``producer`` off. One it doesn't name isn't switched off."""
     from appsec_review.graph.settings import run_configuration
 
     document = run_configuration(context.run_root, context.resolved_config_sha256) or {}
     job = (document.get("jobs") or {}).get(producer)
-    if isinstance(job, Mapping) and not resolved_job_is_enabled(producer, job):
-        return f"{producer} producer disabled"
-    return f"{producer} has no accepted output"
+    return isinstance(job, Mapping) and not resolved_job_is_enabled(producer, job)
 
 
 def resolved_job_is_enabled(job_id: str, job: Mapping[str, Any]) -> bool:

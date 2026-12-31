@@ -2824,10 +2824,14 @@ def supplement_scope_graph_facts(
         build_membership = {**build_membership, "compiled": frozenset(build_membership["compiled"])}
     collector.compiled_unit = (build_membership or {}).get("build_unit_id")
 
+    unread_gaps: list[str] = []
     for path in sorted(sources):
         if classify_disp is not None and classify_disp(path) != FIRST_PARTY:
             continue
         lang = _canonical_language(scope_lang, path)
+        if sources[path].utf_16 and lang in {"cpp", "python"}:
+            unread_gaps.append(f"syntactic_models: {path}: utf_16_source_not_parsed")
+            continue
         collector.membership = file_membership(build_membership, path) if native and lang == "cpp" else None
         if lang == "cpp":
             _extract_cpp_file(source=sources[path], path=path, collector=collector, max_depth=max_depth)
@@ -2841,7 +2845,8 @@ def supplement_scope_graph_facts(
             symbols=tuple(symbols),
             relations=tuple(relations),
             coverage=tuple(coverage),
-            summary={"rule": SYNTACTIC_MODELS_RULE, "added": {}},
+            summary={"rule": SYNTACTIC_MODELS_RULE, "added": {},
+                     **({"gaps": unread_gaps} if unread_gaps else {})},
         )
 
     cap = cfg.max_facts_per_family_per_scope
@@ -2917,7 +2922,8 @@ def supplement_scope_graph_facts(
         summary={
             "rule": SYNTACTIC_MODELS_RULE,
             "added": {k: v for k, v in sorted(collector.added_counts.items()) if v},
-            **({"gaps": gaps} if (gaps := [gap for values in member_gaps.values() for gap in values]) else {}),
+            **({"gaps": gaps} if (gaps := [
+                *unread_gaps, *(gap for values in member_gaps.values() for gap in values)]) else {}),
         },
     )
 

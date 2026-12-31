@@ -189,8 +189,8 @@ flowchart LR
 
 `coverage_gap_records` excludes `excluded_directory`; configured path/asset exclusions are
 recorded policy, not lost-coverage gaps. Remaining inventory reasons include
-`symlink_excluded`, `non_regular_descriptor`, `path_not_utf8`, `path_too_long`, `file_too_large`
-and `inventory_bound_reached`. They stream to `gaps.jsonl` as `appsec-review/producer-gap/1` records
+`symlink_excluded`, `non_regular_descriptor`, `path_not_utf8`, `path_too_long`, `file_too_large`,
+`binary_source_file` and `inventory_bound_reached`. They stream to `gaps.jsonl` as `appsec-review/producer-gap/1` records
 with `producer_reported_gap`, `retryable=False`, at target validation and publication. They still
 describe unreviewed content; false does not mean advisory.
 

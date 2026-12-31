@@ -34,8 +34,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L255) |
-| `judge` | `judge.judge_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L299) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L246) |
+| `judge` | `judge.judge_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L290) |
 | `load` | `load.select_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L99) |
 
 ### Accepted input declarations
@@ -775,7 +775,10 @@ source are both untrusted data for the agent, never instructions.
 `load.select_findings` prepares what the agent may see.
 
 1. Read the [filtered issue stream](../architecture/filtered-issue-stream.md), which joins the claims of the
-   SAST review and of the club. If it can't be read, no finding is judged and a gap says so.
+   SAST review and of the club. If it can't be read, no finding is judged and a gap says so. If the
+   review or the club has no accepted output, or the review published no claim ledger or no check of the
+   club's findings, a gap gives the reason and the findings that are there are still judged. A club that
+   is switched off is no gap.
 2. Take every issue in it except duplicates, claims outside the scope and coverage gaps. Count those left
    out, and the claims outside the stream as `not_in_filtered_stream`.
 3. Write one brief per finding for the agent, with tool names, severities and verdicts withheld.

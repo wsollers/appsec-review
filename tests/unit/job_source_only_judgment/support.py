@@ -109,12 +109,16 @@ def publish(run_root: Path, job_id: str, files: Mapping[str, Any]) -> Path:
 class Runs:
     """Builds runs under one temporary directory and executes the job in them."""
 
-    def __init__(self, tmp_path: Path, **settings: Any) -> None:
+    def __init__(self, tmp_path: Path, *, club: bool = True, **settings: Any) -> None:
         base = load_config(ROOT / "appsec-review.toml")
+        resolved = json.loads(base.resolved_json)
+        resolved["jobs"]["job_independent_review_club"]["settings"]["enabled"] = club
+        document = json.dumps(resolved, sort_keys=True).encode()
         mine = base.jobs[JOB]
         changed = {**mine.settings, "retry": {"max_attempts": 2, "backoff_seconds": [0]}, **settings}
         self.config = replace(
-            base, jobs=MappingProxyType({**base.jobs, JOB: replace(mine, settings=MappingProxyType(changed))}),
+            base, resolved_json=document, resolved_sha256=hashlib.sha256(document).hexdigest(),
+            jobs=MappingProxyType({**base.jobs, JOB: replace(mine, settings=MappingProxyType(changed))}),
             runtime=replace(base.runtime, runs_dir=tmp_path / "runs", data_dir=tmp_path / "data",
                             metadata_dir=tmp_path / "runs" / "metadata"))
         self.tmp_path = tmp_path
@@ -150,8 +154,9 @@ class Runs:
         self.publish("job_review_data_indexing", {"index_manifest/retrieval-manifest.json": manifest})
         return self
 
-    def review(self, events: Sequence[Mapping[str, Any]] = EVENTS, club: Mapping[str, Any] | None = None,
-               **more: Any) -> Runs:
+    def review(self, events: Sequence[Mapping[str, Any]] = EVENTS,
+               club: Mapping[str, Any] | None = MappingProxyType({"items": ()}), **more: Any) -> Runs:
+        """The accepted review, by default with a club that found nothing; ``club=None`` publishes no check of it."""
         files: dict[str, Any] = {
             **review_documents(events),
             "claim_ledger/ledger.jsonl": "".join(json.dumps(event) + "\n" for event in events),
@@ -160,7 +165,7 @@ class Runs:
         if club is not None:
             files["independent_club_verification/report.json"] = {
                 "propositions": club.get("propositions") or [item["claim"] for item in club["items"]]}
-            files["independent_club_verification/verification.json"] = club
+            files["independent_club_verification/verification.json"] = dict(club)
         self.publish("job_inference_security_review", files)
         return self
 

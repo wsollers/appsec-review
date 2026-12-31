@@ -31,20 +31,20 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `build_discovery` | `build_discovery.catalog_build_targets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L496) |
-| `build_discovery` | `build_discovery.discover_build_systems` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L420) |
-| `build_discovery` | `build_discovery.discover_compile_commands` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L484) |
-| `component_discovery` | `component_discovery.catalog_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L529) |
-| `component_discovery` | `component_discovery.catalog_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L541) |
-| `publish_catalog` | `publish_catalog.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1034) |
-| `publish_catalog` | `publish_catalog.validate_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1001) |
-| `repository_discovery` | `repository_discovery.census_languages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L379) |
-| `repository_discovery` | `repository_discovery.discover_projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L386) |
-| `repository_discovery` | `repository_discovery.partition_repository` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L305) |
-| `retrieval_indexes` | `retrieval_indexes.build_component_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L815) |
-| `retrieval_indexes` | `retrieval_indexes.build_path_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L613) |
-| `retrieval_indexes` | `retrieval_indexes.build_symbol_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L679) |
-| `retrieval_indexes` | `retrieval_indexes.build_target_documents` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L837) |
+| `build_discovery` | `build_discovery.catalog_build_targets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L497) |
+| `build_discovery` | `build_discovery.discover_build_systems` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L421) |
+| `build_discovery` | `build_discovery.discover_compile_commands` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L485) |
+| `component_discovery` | `component_discovery.catalog_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L530) |
+| `component_discovery` | `component_discovery.catalog_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L542) |
+| `publish_catalog` | `publish_catalog.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1039) |
+| `publish_catalog` | `publish_catalog.validate_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1006) |
+| `repository_discovery` | `repository_discovery.census_languages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L380) |
+| `repository_discovery` | `repository_discovery.discover_projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L387) |
+| `repository_discovery` | `repository_discovery.partition_repository` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L306) |
+| `retrieval_indexes` | `retrieval_indexes.build_component_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L818) |
+| `retrieval_indexes` | `retrieval_indexes.build_path_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L616) |
+| `retrieval_indexes` | `retrieval_indexes.build_symbol_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L682) |
+| `retrieval_indexes` | `retrieval_indexes.build_target_documents` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L840) |
 
 ### Accepted input declarations
 
@@ -158,6 +158,9 @@ The [retrieval architecture](../architecture/python-and-retrieval.md) defines re
 2. Partition every cataloged file with an explicit disposition (`FIRST_PARTY`, `THIRD_PARTY`,
    `GENERATED`, or `TEST`) alongside delivery/scope classifications so downstream analyzers can
    prioritize first-party code while retaining complete third-party, generated, and test coverage.
+   A file with a NUL byte is a binary candidate, unless it is readable UTF-16 with a byte order
+   mark: that file stays in the source list, whatever its suffix, with `encoding` `utf-16`. A binary
+   candidate with the suffix of a source language is also a `binary_source_file` gap.
    Re-read binary candidates and require their hashes and sizes to match before writing immutable
    `TARGET_ARTIFACT_INPUTS` (`out/target_artifact_inputs/`).
 3. Count languages across all cataloged files. Discover manifest roots across 100+ project layouts,
@@ -169,8 +172,9 @@ The [retrieval architecture](../architecture/python-and-retrieval.md) defines re
 
 ### `build_discovery`
 
-1. Read hash-bound descriptors through `descriptor_reader` and its per-descriptor byte ceiling.
-   Changed descriptors fail; oversized descriptors retain named unread coverage.
+1. Read hash-bound descriptors through `descriptor_reader` and its per-descriptor byte ceiling, as
+   UTF-8 or as UTF-16 with a byte order mark. Changed descriptors fail; oversized descriptors
+   retain named unread coverage.
 2. Run engine and build discovery across all discovered roots. Preserve build points, descriptor
    membership, driver relationships, folded roots, demoted markers, source-only scopes, and
    orphaned sources.
@@ -184,8 +188,8 @@ The [retrieval architecture](../architecture/python-and-retrieval.md) defines re
 
 1. Assign deterministic component IDs across all discovered projects (100+ projects and external
    library roots at AAA scale); use a root fallback component when no project manifest exists.
-2. Extract `dependencies` and `devDependencies` from `package.json`, preserving source and
-   declaration location. Mark development declarations as build dependencies; ordinary
+2. Extract `dependencies` and `devDependencies` from `package.json` (UTF-8, or UTF-16 with a byte
+   order mark), preserving source and declaration location. Mark development declarations as build dependencies; ordinary
    declarations alone leave delivery unknown.
 3. Record absent manifests, deferred non-Node parsers, and parsing failures in the dependency
    document. Non-object npm roots/sections and non-string constraints produce scoped
@@ -200,7 +204,7 @@ The [retrieval architecture](../architecture/python-and-retrieval.md) defines re
    Preserve decode failures and inventory gaps.
 2. Write `DECLARATION_SYMBOLS` (`out/declaration_symbols/<fingerprint>.sqlite`,
    `appsec-review/retrieval-index/2`) from the declaration scanner and dedicated C/C++ entity
-   extractor (`c_symbols.py`, `catalog-parser` version `4`), carrying each file's `disposition`
+   extractor (`c_symbols.py`, `catalog-parser` version `5`), carrying each file's `disposition`
    (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`) up to the AAA-scale ceiling of `5,000,000`
    symbols (`MAX_CPP_SYMBOLS = 5_000_000`). Name oversize or undecodable symbol sources and derive
    exact byte spans from the hash-verified original bytes, preserving CRLF. Text is read as strict
@@ -267,7 +271,7 @@ projects). SQLite coverage rows reference the observing unit's gap IDs.
 
 | Observing unit(s) | Causes retained by the implementation | Walk interpretation |
 | --- | --- | --- |
-| `repository_discovery.partition_repository` | VCS `excluded_directory`, symlink, nonregular descriptor, path/per-file byte bounds | Separate configured exclusions, disposition tags (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`), and binary candidates from omitted content; VCS exclusion is policy, not source coverage. |
+| `repository_discovery.partition_repository` | VCS `excluded_directory`, symlink, nonregular descriptor, path/per-file byte bounds, `binary_source_file` (suffix of a source language, but not readable text) | Separate configured exclusions, disposition tags (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`), and binary candidates from omitted content; VCS exclusion is policy, not source coverage. |
 | `repository_discovery.discover_projects` | Engine discovery gaps; no recognized project manifests | Check actual manifests/engine markers; fallback component is not discovery completeness. |
 | `build_discovery.discover_build_systems`, `build_discovery.catalog_build_targets` | Unsupported descriptors, unread descriptor byte bound, engine gaps, orphaned sources, no recognized build system | Unsupported/present input or missing coverage; orphaned code is not an executable build unit. |
 | `build_discovery.discover_compile_commands` | Compile database absent | Absent compile evidence, not proof compilation is unnecessary. |
@@ -305,7 +309,7 @@ Instances write to `jobs/job_target_catalog/default/attempt_<NNNN>/out/` and ato
 `--restart-from-job job_target_catalog` (or `job_review_intake`) topologically unlinks `current` on
 `job_target_catalog` and all downstream consumers while preserving historical `attempt_<NNNN>`
 directories and upstream `*/current` outputs. Content-addressed SQLite shard fingerprints bind
-producer artifact hashes, `catalog-parser` version `4` (`MAX_CPP_SYMBOLS = 5_000_000` and
+producer artifact hashes, `catalog-parser` version `5` (`MAX_CPP_SYMBOLS = 5_000_000` and
 disposition tagging), retrieval normalizer, delivery policy, and `target-documents/6` JSON-aware
 interface parsing. See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and

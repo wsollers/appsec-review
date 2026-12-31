@@ -73,7 +73,8 @@ class Scope:
 
 
 _MISSING = object()
-_EXCLUSION_REASONS = frozenset({"excluded_directory", "generated_file_excluded", "file_too_large"})
+EXCLUSION_REASONS = frozenset({"excluded_directory", "generated_file_excluded", "file_too_large",
+                               "binary_source_file"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +166,7 @@ def _index_exclusions(
     exact_map: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
     slash_map: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
     for item in gaps:
-        if not isinstance(item, Mapping) or item.get("reason") not in _EXCLUSION_REASONS:
+        if not isinstance(item, Mapping) or item.get("reason") not in EXCLUSION_REASONS:
             continue
         excl_idx = len(exclusions)
         exclusions.append(item)
@@ -187,6 +188,7 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
     Within a scope the files are ordered first-party first (T-5016), then by path, so the container's
     per-scope node budget and the chunking are spent on first-party code before vendored, SDK,
     generated or test code; each file carries its ``disposition`` for the normalizer's counts.
+    The parser container reads UTF-8, so a UTF-16 file is left out with a named reason.
     """
     if max_files_per_scope < 1 or max_source_bytes_per_scope < 1:
         raise ValueError("scope chunk bounds must be positive")
@@ -284,15 +286,19 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
         chunks: list[list[Mapping[str, Any]]] = []
         current: list[Mapping[str, Any]] = []
         current_bytes = 0
-        oversized = []
+        left_out = []
         ordered = sorted(buckets[key], key=lambda item: (item["disposition"] != FIRST_PARTY, str(item["path"])))
         for item in ordered:
             size = int(item.get("size_bytes", 0))
             if size < 0:
                 raise ValueError("source size must be nonnegative")
+            if item.get("encoding") == "utf-16":
+                left_out.append({"path": item["path"], "sha256": item["sha256"], "size_bytes": size,
+                                 "reason": "utf_16_source_not_parsed"})
+                continue
             if size > max_source_bytes_per_scope:
-                oversized.append({"path": item["path"], "sha256": item["sha256"], "size_bytes": size,
-                                  "reason": "scope_source_byte_limit", "limit_bytes": max_source_bytes_per_scope})
+                left_out.append({"path": item["path"], "sha256": item["sha256"], "size_bytes": size,
+                                 "reason": "scope_source_byte_limit", "limit_bytes": max_source_bytes_per_scope})
                 continue
             if current and (len(current) >= max_files_per_scope or
                             current_bytes + size > max_source_bytes_per_scope):
@@ -302,8 +308,8 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
             current_bytes += size
         if current:
             chunks.append(current)
-        if oversized:
-            relevant = (*relevant, *oversized)
+        if left_out:
+            relevant = (*relevant, *left_out)
             if not chunks:
                 chunks.append([])
         for chunk_index, chunk in enumerate(chunks):
@@ -341,13 +347,21 @@ def split_scope(scope: Scope) -> tuple[Scope, Scope]:
     return part(0, scope.files[:cut]), part(1, scope.files[cut:])
 
 
+def _unavailable_reason(scope: Scope) -> str:
+    if scope.files:
+        return "grammar unavailable"
+    if any(item.get("reason") == "utf_16_source_not_parsed" for item in scope.exclusions):
+        return "every file of the source scope is UTF-16 or exceeds the byte limit"
+    return "source scope byte limit excludes every file"
+
+
 def partition_scopes(scopes: Iterable[Scope], locks: Mapping[str, GrammarLock]) -> tuple[tuple[Scope, ...], tuple[Mapping[str, Any], ...]]:
     runnable, gaps = [], []
     for scope in scopes:
         if not scope.files or scope.language not in SUPPORTED_LANGUAGES or scope.language not in locks:
             gaps.append({"scope_id": scope.scope_id, "language": scope.language,
                          "terminal_status": "UNAVAILABLE",
-                         "reason": "source scope byte limit excludes every file" if not scope.files else "grammar unavailable",
+                         "reason": _unavailable_reason(scope),
                          "gaps": [f"{item.get('path')}: {item.get('reason')}"
                                   for item in scope.exclusions]})
         else:

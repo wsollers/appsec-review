@@ -55,7 +55,7 @@ from .cfg import (
     MAX_CFG_FUNCTIONS_PER_FILE,
     cfg_limits_context,
 )
-from .model import GrammarLock, is_vendor_source_path, partition_scopes, plan_scopes
+from .model import EXCLUSION_REASONS, GrammarLock, is_vendor_source_path, partition_scopes, plan_scopes
 from .normalize import NORMALIZER_SCHEMA
 from .scope_execution import (
     _ParserBatchCache,
@@ -376,7 +376,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         retained = {str(item.get("path")) for scope in scopes for item in scope.exclusions}
         orphaned = [item for item in loaded["accepted"]["gaps"]
                     if isinstance(item, Mapping)
-                    and item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large"}
+                    and item.get("reason") in EXCLUSION_REASONS
                     and str(item.get("path")) not in retained]
         if orphaned:
             orphan_gaps = list(dict.fromkeys(

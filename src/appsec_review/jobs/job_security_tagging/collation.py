@@ -235,7 +235,8 @@ class _Collector:
             except UnicodeError:
                 self.gaps.append(f"collation:source_unread:{path}: source is not decodable text")
                 continue
-            texts = [line[3] for line in lines]
+            # A byte order mark must not hide a match at the start of line 1; the locations keep it.
+            texts = [line[3].removeprefix("\ufeff") if line[0] == 1 else line[3] for line in lines]
             code = code_lines(texts) if any("code_only" in rule for rule in applicable) else texts
             for rule in applicable:
                 searched = code if "code_only" in rule else texts
