@@ -46,6 +46,7 @@ ALLOWED_OWNER = "william-sollers_xbox"      # game data may be uploaded to this 
 DEFAULT_REPOSITORY = f"{ALLOWED_OWNER}/appsec-review-run-data"
 API = "https://api.github.com"
 PART_BYTES = 2_000_000_000                  # GitHub accepts release files below 2 GiB
+OWN_CHECKOUT = Path(__file__).resolve().parents[1]
 CHUNK = 1 << 20
 RETRY_SECONDS = (5, 30, 120)
 IDLE_CHECK_SECONDS = 10
@@ -54,6 +55,7 @@ MARKER_SCHEMA = "appsec-review/run-archive/1"
 MARKER, KEEP = "ARCHIVED.json", "KEEP"
 SUMS, MANIFEST = "SHA256SUMS.txt", "manifest.json"
 RUN_ID = re.compile(r"\d{4}-\d{2}-\d{2}-\d{4}")
+RUN_PATH = re.compile(r"[^\s/\"']/runs/(?:[^\s/\"']+/)?(" + RUN_ID.pattern + ")")
 RESERVED = {"metadata", "run-readiness"}
 FINISHED = {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
 REPORT_JOB = "job_final_report_publication"
@@ -387,6 +389,23 @@ def everything_below(root: Path) -> Iterator[Path]:
             yield item
 
 
+@cache
+def copied_sources(folder: Path) -> Path | None:
+    """The top of the copy of this repository that a folder belongs to."""
+    if (folder / "src/appsec_review").is_dir():
+        return folder
+    return copied_sources(folder.parent) if folder != folder.parent else None
+
+
+def only_gives_examples(path: Path) -> bool:
+    """This repository's own docs, sources and tests use run IDs as examples; in them only the path of a run counts."""
+    top = copied_sources(path.parent)
+    if top is None or path.suffix == ".toml":
+        return False
+    rel = path.relative_to(top)
+    return rel.parts[0] in {"docs", "src", "tests"} and (OWN_CHECKOUT / rel).is_file()
+
+
 def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
     """Run IDs in the names, contents and link targets below a folder, each with its place."""
     for path in everything_below(root):
@@ -394,6 +413,8 @@ def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
         try:
             if path.is_symlink():
                 text += f" {os.readlink(path)} {os.path.realpath(path)}"
+            elif path.is_file() and only_gives_examples(path):
+                text += " ".join(["", *RUN_PATH.findall(path.read_text(encoding="utf-8", errors="replace"))])
             elif path.is_file():
                 info = path.stat()
                 yield from ((found, path) for found in run_ids_in(path, info.st_size, info.st_mtime_ns))

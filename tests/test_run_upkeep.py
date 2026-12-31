@@ -633,6 +633,27 @@ def test_a_run_that_something_here_still_refers_to_stays(world: World, place: st
     assert not todo and {item.run.path: item.note for item in kept}[needed] == reason
 
 
+@pytest.mark.parametrize(("place", "text", "stays"), [
+    ("tests/test_run_upkeep.py", 'RUN = "{id}"; read("runs/{id}/run.json")', False),
+    ("src/appsec_review/cli.py", "for example {id}", False),
+    ("tests/test_run_upkeep.py", 'Path("{path}/run.json")', True),
+    ("docs/operations/recovery-repair.md", "less ~/projects/appsec-review/runs/{id}/run.json", True),
+    ("tests/test_new_trial.py", 'RUN = "{id}"', True),
+    ("scripts/run-upkeep.py", 'RUN = "{id}"', True),
+    ("notes.txt", "input: {id}", True),
+])
+def test_examples_in_a_copy_of_the_sources_hold_no_run(world: World, place: str, text: str, stays: bool) -> None:
+    run = make_run(world)
+    copy = world.root / "keep/trial/code"
+    (copy / "src/appsec_review").mkdir(parents=True)
+    (copy / place).parent.mkdir(parents=True, exist_ok=True)
+    (copy / place).write_text(text.format(id=run.name, path=run))
+    (world.script.STATE / "reference-folders").write_text(f"{world.root}/keep\n")
+    todo, kept = world.script.choose(world.projects, [])
+    assert [item.note for item in kept] == ([f"{copy / place} refers to it"] if stays else [])
+    assert bool(todo) is not stays
+
+
 @pytest.mark.parametrize("case", ["missing", "closed", "linked-runs"])
 def test_what_cannot_be_searched_stops_the_pass(world: World, case: str, capsys: pytest.CaptureFixture[str]) -> None:
     make_run(world)

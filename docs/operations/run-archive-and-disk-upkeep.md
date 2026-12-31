@@ -104,7 +104,9 @@ A run is archived when all of this is true:
 - it has no `KEEP` file
 - no settings file names it in `predecessor_databases`
 - the frozen configuration of no other run on this machine names it
-- nothing in the `reference-folders` names it or links to it
+- nothing in the `reference-folders` names it or links to it. Copies of this repository are an exception: its own
+  files in `docs`, `src` and `tests` use run IDs as examples, so there only the path of a run counts, such as
+  `appsec-review/runs/<run-id>`
 
 Every other run stays, and the list says why. Failed and canceled runs stay because they can still be
 resumed, and partial runs because they have no report that would describe them. To archive one anyway, name
