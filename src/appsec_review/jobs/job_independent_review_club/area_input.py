@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -45,6 +46,7 @@ class AreaInput:
     hint: tuple[str, ...] = ()
     ways: tuple[Way, ...] = ()                  # in the order of GROUPS
     covered: bool = False                       # a build of the index has a file of the area
+    turn: str = ""                              # the kind whose turn gave the area its place in the work order
 
     @property
     def group(self) -> str:
@@ -56,17 +58,18 @@ class AreaInput:
 
 
 def by_outside_input(
-    run_root: Path, items: Sequence[ComponentBoardItem], exposure: Sequence[Any] | None = None,
+    run_root: Path, items: Sequence[ComponentBoardItem], exposure: Sequence[Any] | None = None, *,
+    builds: Sequence[Routes] | None = None,
 ) -> tuple[list[ComponentBoardItem], Mapping[str, AreaInput], list[str]]:
     """``items`` with hints and in the new order, what is known of each area by its id, and what is missing.
 
     ``exposure`` has a sort key for each item, the most exposed one first; without it their order counts. Without the index the
-    items stay as they are.
+    items stay as they are. ``builds`` replaces what the run's index job published.
     """
     if not items:
         return [], {}, []
     try:
-        with reading(run_root) as (builds, gaps):
+        with reading(run_root) if builds is None else nullcontext((builds, ())) as (builds, gaps):
             if not builds:
                 native = any(path.lower().endswith(_NATIVE) for item in items for path in item.source_paths)
                 return list(items), {}, list(gaps) if native else []
@@ -74,13 +77,9 @@ def by_outside_input(
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise_machine_fault(exc)
         return list(items), {}, [f"the index of outside-input routes can't be read ({type(exc).__name__})"]
-    ordered = [replace(items[at], outside_input=known[at].hint) for at in input_order(known, exposure)]
-    return ordered, {item.area_id: found for item, found in zip(items, known, strict=True)}, list(gaps)
-
-
-def input_order(known: Sequence[AreaInput], exposure: Sequence[Any] | None = None) -> list[int]:
-    """The positions of the areas in their work order."""
-    return [at for at, _group in turns(known, exposure)]
+    order = turns(known, exposure)
+    ordered = [replace(items[at], outside_input=known[at].hint) for at, _group in order]
+    return ordered, {items[at].area_id: replace(known[at], turn=group) for at, group in order}, list(gaps)
 
 
 def turns(known: Sequence[AreaInput], exposure: Sequence[Any] | None = None) -> list[tuple[int, str]]:

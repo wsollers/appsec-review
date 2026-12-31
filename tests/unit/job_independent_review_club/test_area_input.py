@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.jobs.job_independent_review_club.area_input import (
-    FROM_LOCAL, FROM_PASSED_ON, FROM_REMOTE, GROUPS, NO_KNOWN_ROUTE, AreaInput, Way, by_outside_input, input_order,
+    FROM_LOCAL, FROM_PASSED_ON, FROM_REMOTE, GROUPS, NO_KNOWN_ROUTE, AreaInput, Way, by_outside_input, turns,
 )
 from appsec_review.jobs.job_independent_review_club.area_slices import split_file
 from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
@@ -14,6 +14,10 @@ from appsec_review.retrieval.input_routes import NO_ROUTE
 from appsec_review.review.independent_club import ComponentBoardItem, SelectionProvenance, SourceRange
 from tests.reachability.test_reachability_core import build
 from tests.unit.retrieval.test_input_routes_lookup import EDGES, FUNCTIONS, RECEIVE, _forget, function, publish  # noqa: F401
+
+
+def input_order(*given) -> list[int]:
+    return [at for at, _group in turns(*given)]
 
 
 def area(name, *paths, ranges=()):

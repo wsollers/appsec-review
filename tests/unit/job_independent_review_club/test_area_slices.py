@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import pytest
@@ -13,6 +15,7 @@ import pytest
 from appsec_review.config.independent_club import IndependentClubSettings, parse_independent_club_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.job_independent_review_club import manager as club_manager
+from appsec_review.jobs.job_independent_review_club.area_preview import preview
 from appsec_review.jobs.job_independent_review_club.area_slices import (
     SLICE_FILE_CHARS,
     SLICE_ITEM_CHARS,
@@ -26,6 +29,7 @@ from appsec_review.jobs.job_independent_review_club.dissection_scope import (
 )
 from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
 from appsec_review.reachability import Edge, Function, Root
+from appsec_review.reachability.input_routes import Routes, build as build_routes
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -459,4 +463,16 @@ def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_i
     reason, = [gap["reason"] for gap in capped.producer_gaps if gap["reason"].startswith(AREAS_NOT_CHECKED)]
     assert f"{len(before) - 1} of {len(before)} areas were left out by max_areas_per_run = 1 and not checked, 1 of them with" in reason
     assert f"{len(unchecked)} file(s) are in none of the checked areas" in reason and all(path in reason for path in unchecked)
+    text = preview(whole, 1)
+    assert f"1 of {len(before)} areas" in text and last.area_id in text and capped.board_items[0].area_id == last.area_id
+    assert re.search(r"network, other process or unknown source +1 +1/2 +1/1 +\. +\. +0/1 ", text)
+    assert re.search(rf"no known route +0 +0/{len(before) - 2} ", text)
+    # A run without the index can be shown with files of its own.
+    index = target.run_root / "own-index.sqlite"
+    build_routes(store, index)
+    for published in (target.run_root / "jobs/job_input_route_index").glob("*/current"):
+        published.unlink()
+    assert assemble_dissection_board(**sources).known_input == {}
+    with closing(Routes(index, store)) as own:
+        assert preview(assemble_dissection_board(**sources, input_routes=[own]), 1) == text
     assert not whole.to_dict()["omitted_areas"] and whole.to_dict()["areas_before_limit"] == len(before)

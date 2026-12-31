@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import hmac
 from itertools import accumulate
@@ -45,6 +45,7 @@ from appsec_review.jobs.project_sources import ProjectListing, ProjectUnreadable
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.index import INDEX_NAMES, IndexSelection, load_verified_manifest
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_lines, source_native
+from appsec_review.reachability.input_routes import Routes
 from appsec_review.review.capability import (
     IN_PROCESS_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
@@ -292,6 +293,8 @@ class DissectionBoardScope:
     skipped_sources: tuple[dict[str, Any], ...] = ()
     # The areas after the last one that ``max_areas_per_run`` admits, in their work order. They aren't on the board.
     omitted_areas: tuple[dict[str, Any], ...] = ()
+    # What ``area_input`` knows of every area, also of the omitted ones; empty without an index. Not part of the document.
+    known_input: Mapping[str, AreaInput] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def terminal_status(self) -> ProducerStatus:
@@ -1410,8 +1413,12 @@ def assemble_dissection_board(
     manifest_sha256: str,
     max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
+    input_routes: Sequence[Routes] | None = None,
 ) -> DissectionBoardScope:
-    """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board."""
+    """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board.
+
+    ``input_routes`` replaces the index of outside-input routes of the run, for a preview of a run that has none yet.
+    """
     parse_count_limit(max_areas, "max_areas")
     from appsec_review.storage.validation import current_validation, validation_scope
 
@@ -1424,6 +1431,7 @@ def assemble_dissection_board(
                 manifest_sha256=manifest_sha256,
                 max_areas=max_areas,
                 source_dispositions=source_dispositions,
+                input_routes=input_routes,
             )
     return _assemble_dissection_board_impl(
         resolved_run_root,
@@ -1431,6 +1439,7 @@ def assemble_dissection_board(
         manifest_sha256=manifest_sha256,
         max_areas=max_areas,
         source_dispositions=source_dispositions,
+        input_routes=input_routes,
     )
 
 
@@ -1441,6 +1450,7 @@ def _assemble_dissection_board_impl(
     manifest_sha256: str,
     max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
+    input_routes: Sequence[Routes] | None = None,
 ) -> DissectionBoardScope:
     resolved_manifest_path = Path(manifest_path).resolve()
     dispositions = _resolve_source_dispositions(resolved_run_root, source_dispositions)
@@ -2963,7 +2973,7 @@ def _assemble_dissection_board_impl(
     sized_items.sort(key=lambda entry: (_exposure(*entry), entry[0].component_id, entry[0].area_id))
     assembled_items, known_input, missing_routes = by_outside_input(
         resolved_run_root, [item for item, _direct_facts in sized_items],
-        [_exposure(item, direct_facts) for item, direct_facts in sized_items],
+        [_exposure(item, direct_facts) for item, direct_facts in sized_items], builds=input_routes,
     )
     for text in order_gaps(missing_routes):
         gaps.append(producer_gap(
@@ -3069,6 +3079,7 @@ def _assemble_dissection_board_impl(
         leaked_sast_fields=leaked_sast_fields,
         skipped_sources=skipped,
         omitted_areas=omitted_areas,
+        known_input=known_input,
     )
 
 
