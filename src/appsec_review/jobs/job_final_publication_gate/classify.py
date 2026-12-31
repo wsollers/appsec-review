@@ -17,6 +17,7 @@ from appsec_review.jobs.lost_jobs import NOT_CHECKED
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.decision_audit import contracts as audit_contracts
 from appsec_review.review.decision_audit.reader import AcceptedAudit
+from appsec_review.review.independent_club import AREAS_NOT_CHECKED
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.provider_outage import NOT_CHECKED as NO_ANSWER
 
@@ -76,6 +77,15 @@ def unanswered_packages(gaps: Mapping[str, Iterable[ProducerGap]]) -> dict[str, 
     return found
 
 
+_AREAS_NOT_CHECKED = re.compile(rf"{re.escape(AREAS_NOT_CHECKED)}(?P<text>(?P<count>\d+) of .+)", re.DOTALL)
+
+
+def areas_not_checked(gaps: Iterable[ProducerGap]) -> dict[str, Any]:
+    """What the club recorded about the areas that its limit left out: their number, and the text for the reader."""
+    found = {match["text"]: int(match["count"]) for gap in gaps if (match := _AREAS_NOT_CHECKED.fullmatch(gap.reason))}
+    return {"count": max(found.values()), "text": max(found, key=lambda text: (found[text], text))} if found else {}
+
+
 _UNSCORED_CLAIMS = re.compile(r"(?:club_)?claim_scoring_(?:unrated|unfinished): .+", re.DOTALL)
 
 
@@ -88,7 +98,8 @@ def recorded_gaps(gaps_of: Callable[[str], Iterable[ProducerGap]]) -> dict[str, 
     """What ``classify`` reads from the gaps of earlier jobs. Whoever derives a gate again needs it next to the review."""
     return {"reference_feed_gaps": reference_feed_gaps(gaps_of(PRECOMPUTED_PRODUCTS.job)),
             "unscored_claim_gaps": unscored_claim_gaps(gaps_of(SCORES_AND_FINDINGS.job)),
-            "unanswered_packages": unanswered_packages({job: gaps_of(job) for job in ASKED_PACKAGES})}
+            "unanswered_packages": unanswered_packages({job: gaps_of(job) for job in ASKED_PACKAGES}),
+            "areas_not_checked": areas_not_checked(gaps_of("job_independent_review_club"))}
 
 
 def decision_audit_summary(audit: AcceptedAudit | None, handoff_sha256: str) -> dict[str, Any]:
@@ -266,7 +277,12 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("coverage_incomplete", "gap", f"{uncovered} of {verified['coverage']['rows']} lane B coverage cells are not "
             "reviewed (" + ", ".join(f"{key} {value}" for key, value in sorted(summary.items())) + "). "
             + verified["coverage"]["statement"] + ".", uncovered)
-    if unanswered := verified.get("unanswered_packages"):
+    unanswered, areas = verified.get("unanswered_packages"), verified.get("areas_not_checked")
+    not_checked, areas_count = "", 0
+    if areas:
+        areas_count = areas["count"]
+        not_checked = f"Review club: {areas['text']}. What is wrong there is unknown, not absent."
+    if unanswered:
         count = sum(map(len, unanswered.values()))
         # All counts come before the first name: a long statement is cut at its end.
         counts = ", ".join(f"{ASKED_PACKAGES[job]} {len(names)}" for job, names in unanswered.items())
@@ -274,8 +290,11 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
             f"{ASKED_PACKAGES[job]}: {', '.join(names[:_MAX_NAMED])}"
             + (f" and {len(names) - _MAX_NAMED} more" if len(names) > _MAX_NAMED else "")
             for job, names in unanswered.items())
-        add("packages_not_checked", "gap", f"{count} package(s) were not fully checked because the model provider gave no "
-            f"answer, also when asked again ({counts}). What is wrong there is unknown, not absent. {detail}.", count)
+        # The areas go first: their text is bounded, so the counts of both stay in the statement.
+        add("packages_not_checked", "gap", f"{not_checked} {count} package(s) were not fully checked because the model provider gave no "
+            f"answer, also when asked again ({counts}). What is wrong there is unknown, not absent. {detail}.".lstrip(), count + areas_count)
+    elif areas:
+        add("packages_not_checked", "gap", not_checked, areas_count)
     if unscored := verified.get("unscored_claim_gaps", ()):
         add("claims_not_scored", "gap", "Some claims have no severity rating. They were held and not vetted, except those that "
             "are known to be exploited or about an open password or key. That is not evidence that the target is free of "

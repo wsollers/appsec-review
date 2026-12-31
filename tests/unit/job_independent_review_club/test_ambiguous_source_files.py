@@ -239,7 +239,7 @@ def test_a_limit_ranks_the_areas_and_counts_what_it_leaves_out(tmp_path: Path) -
     limited = _board(tmp_path / "limited", files=files, max_areas=3)
     assert [item.area_id for item in limited.board_items] == [item.area_id for item in every.board_items[:3]]
     left_out = len(every.board_items) - 3
-    assert any(gap["code"] == "truncated" and f"{left_out} eligible area(s) omitted" in str(gap)
+    assert any(gap["code"] == "truncated" and f"{left_out} of {left_out + 3} areas were left out by max_areas_per_run = 3" in str(gap)
                for gap in limited.producer_gaps)
 
 

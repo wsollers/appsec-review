@@ -37,7 +37,7 @@ from appsec_review.retrieval import (
     index_fingerprint,
     write_manifest,
 )
-from appsec_review.review.independent_club import ComponentBoardItem, SourceRange
+from appsec_review.review.independent_club import AREAS_NOT_CHECKED, ComponentBoardItem, SourceRange
 from appsec_review.storage import canonical_json, file_sha256
 from tests.config_support import toml_document
 from tests.reachability.test_reachability_core import build
@@ -369,7 +369,7 @@ def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
         "resolved": {"path": "resolved.json", "sha256": digest},
     }))
     area = next(item for item in target.scope.board_items if len(item.ranges_for(LONG)) == 2)
-    scope = replace(target.scope, board_items=(area,))
+    scope = replace(target.scope, board_items=(area,), omitted_areas=({"area_id": "over the limit"},))
 
     tasks: list[str] = []
 
@@ -412,6 +412,8 @@ def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
     assert named and named <= set(manager._cached_area_constructs(area))
     result = manager.run()
 
+    counts = result.accounting.to_dict()
+    assert (counts["areas_available"], counts["areas_over_limit"], result.board_document["areas_before_limit"]) == (1, 1, 2)
     unshown = [gap for gap in result.producer_gaps if "did not show all of the area's source" in str(gap["reason"])]
     states = {row["area_id"]: row["state"] for row in result.board_document["board_items"]}
     assert bool(unshown) is cut
@@ -428,9 +430,12 @@ def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_i
     before = target.scope.board_items
     assert any(gap["scope_id"] == "board_order" and "job_input_route_index" in gap["reason"] for gap in target.scope.producer_gaps)
     last = next(area for area in reversed(before) if LONG in area.source_paths)
-    line = last.ranges_for(LONG)[0].start_line
-    functions = [Function("Read", "Read", LONG, line, line + 2, True, False), Function("Small", "Small", SMALL, 1, 3, True, False)]
-    store = build(target.run_root / "engine.sqlite", [Edge("Read", "Small", "direct_call", LONG, line + 1)],
+    line = last.ranges_for(LONG)[0].start_line + 30  # Past the lines that the area before it shows too.
+    chain = ["Read", "Parse", "Check", "Small"]  # Three calls: up to two count as equally close.
+    functions = [*(Function(name, name, LONG, line, line + 2, True, False) for name in chain[:3]),
+                 Function("Small", "Small", SMALL, 1, 3, True, False)]
+    store = build(target.run_root / "engine.sqlite",
+                  [Edge(a, b, "direct_call", LONG, line + 1) for a, b in zip(chain, chain[1:])],
                   (Root("Read", "untrusted_input", source="network", detail="recv", path=LONG, line=line + 1),),
                   functions=functions, name="engine")
     publish(target.run_root, [store])
@@ -441,5 +446,17 @@ def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_i
     assert not any(gap["scope_id"] == "board_order" for gap in whole.producer_gaps)
     capped = assemble_dissection_board(**sources, max_areas=1)
     assert [area.area_id for area in capped.board_items] == [last.area_id]
-    assert any(f"{len(before) - 1} eligible area(s) omitted, 1 of them with a known route" in gap["reason"]
-               for gap in capped.producer_gaps)
+    document = capped.to_dict()
+    omitted = document["omitted_areas"]
+    assert document["areas_before_limit"] == len(before)
+    assert [row["area_id"] for row in omitted] == [area.area_id for area in whole.board_items[1:]]
+    assert {row["status"] for row in omitted} == {"not checked"}
+    assert (omitted[0]["outside_input"], omitted[0]["steps_from_outside_input"]) == ("network, other process or unknown source", 3)
+    # A file with another area on the board is no unchecked file; the omitted area has the lines.
+    unchecked = {row["path"] for row in document["skipped_sources"] if "omitted_areas" in row["reason"]}
+    assert unchecked == {path for area in before for path in area.source_paths} - {LONG}
+    assert any(row["source_paths"] == [LONG] and row["source_ranges"] for row in omitted)
+    reason, = [gap["reason"] for gap in capped.producer_gaps if gap["reason"].startswith(AREAS_NOT_CHECKED)]
+    assert f"{len(before) - 1} of {len(before)} areas were left out by max_areas_per_run = 1 and not checked, 1 of them with" in reason
+    assert f"{len(unchecked)} file(s) are in none of the checked areas" in reason and all(path in reason for path in unchecked)
+    assert not whole.to_dict()["omitted_areas"] and whole.to_dict()["areas_before_limit"] == len(before)

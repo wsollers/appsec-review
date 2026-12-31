@@ -1,111 +1,185 @@
 """Where outside input is known to enter or reach the areas of the club's board, and the work order that follows from it.
 
-This only orders the areas and tells the reviewers what is known. A missing route proves nothing, so no area is left out for it,
-and areas without one keep a fixed share of the places at every length of the list.
+This only orders the areas and tells the reviewers what is known. A missing route proves nothing, so no area is left out for it.
+Each kind of area (``GROUPS``) has a share of the places at every length of the list, because the list can be cut anywhere.
 """
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections import defaultdict, deque
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
-import math
 from pathlib import Path
 import sqlite3
+from typing import Any
 
 from appsec_review.machine_faults import raise_machine_fault
-from appsec_review.reachability.input_routes import DECLARED, FAR, PASSED_ON, READ, Entry, Routes, rank
+from appsec_review.reachability.input_routes import DECLARED, FAR, LOCAL, PASSED_ON, READ, Entry, Route, Routes, rank
+from appsec_review.reachability.sweep import CERTAIN, DATA
 from appsec_review.retrieval.input_routes import NO_ROUTE, reading
 from appsec_review.review.independent_club import ComponentBoardItem
 from appsec_review.review.source_windows import never_shown
 
-_SHARE = Fraction(1, 4)         # of the places, at least, for areas without a known route
+FROM_REMOTE, FROM_LOCAL, FROM_PASSED_ON, NO_KNOWN_ROUTE = (
+    "network, other process or unknown source", "file, command line or environment", "data passed on", "no known route")
+#: The kinds of areas and their parts of the places. A kind that has no area left leaves its part to the others. An area that
+#: both a network and a file get to waits in both kinds; data passed on counts only for areas that nothing else is known to reach.
+GROUPS = {FROM_REMOTE: 3, FROM_LOCAL: 1, FROM_PASSED_ON: 1, NO_KNOWN_ROUTE: 1}
+_BANDS = 2, 5                   # calls up to which areas count as equally close
 _PLACES = 3                     # entry places that a hint names
 _NAME = 120
 _NATIVE = (".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp", ".ixx", ".cppm")
-_NOT_COVERED = ("The routes of outside input cover C and C++ builds only, and no file of this area is in one. "
-                "Nothing is known about how input gets here.")
+_NOT_COVERED = ("No index of outside-input routes covers this area: it is made for C and C++ builds only, and can be missing for "
+                "one. Nothing is known about how input gets here.")
+
+
+@dataclass(frozen=True, slots=True)
+class Way:
+    group: str
+    distance: int                               # calls from where the input comes in, or is passed on, to the closest function
+    exact: bool = True                          # every step to that function is established
 
 
 @dataclass(frozen=True, slots=True)
 class AreaInput:
     hint: tuple[str, ...] = ()
-    distance: tuple[int, int] | None = None     # calls from where input comes in, and from where it is only passed on
+    ways: tuple[Way, ...] = ()                  # in the order of GROUPS
     covered: bool = False                       # a build of the index has a file of the area
+
+    @property
+    def group(self) -> str:
+        return self.ways[0].group if self.ways else NO_KNOWN_ROUTE
+
+    @property
+    def distance(self) -> int | None:
+        return self.ways[0].distance if self.ways else None
 
 
 def by_outside_input(
-    run_root: Path, items: Sequence[ComponentBoardItem],
-) -> tuple[list[ComponentBoardItem], frozenset[str], list[str]]:
-    """``items`` (in their work order) with hints and in the new order, the areas with a known route, and what is missing.
+    run_root: Path, items: Sequence[ComponentBoardItem], exposure: Sequence[Any] | None = None,
+) -> tuple[list[ComponentBoardItem], Mapping[str, AreaInput], list[str]]:
+    """``items`` with hints and in the new order, what is known of each area by its id, and what is missing.
 
-    Without the index the items stay as they are.
+    ``exposure`` has a sort key for each item, the most exposed one first; without it their order counts. Without the index the
+    items stay as they are.
     """
     if not items:
-        return [], frozenset(), []
+        return [], {}, []
     try:
         with reading(run_root) as (builds, gaps):
             if not builds:
                 native = any(path.lower().endswith(_NATIVE) for item in items for path in item.source_paths)
-                return list(items), frozenset(), list(gaps) if native else []
-            known = _known(builds, items)
+                return list(items), {}, list(gaps) if native else []
+            known = known_input(builds, items)
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise_machine_fault(exc)
-        return list(items), frozenset(), [f"the index of outside-input routes can't be read ({type(exc).__name__})"]
-    routed = frozenset(item.area_id for item, found in zip(items, known) if found.distance is not None)
-    return [replace(items[at], outside_input=known[at].hint) for at in input_order(known)], routed, list(gaps)
+        return list(items), {}, [f"the index of outside-input routes can't be read ({type(exc).__name__})"]
+    ordered = [replace(items[at], outside_input=known[at].hint) for at in input_order(known, exposure)]
+    return ordered, {item.area_id: found for item, found in zip(items, known, strict=True)}, list(gaps)
 
 
-def input_order(known: Sequence[AreaInput]) -> list[int]:
-    """The areas closest to outside input first; at the same distance they keep their order.
+def input_order(known: Sequence[AreaInput], exposure: Sequence[Any] | None = None) -> list[int]:
+    """The positions of the areas in their work order."""
+    return [at for at, _group in turns(known, exposure)]
 
-    At least every fourth place goes to an area without a known route. Where the index covers only a part of the areas, the
-    others keep the share they have in the whole list: nothing was measured there.
+
+def turns(known: Sequence[AreaInput], exposure: Sequence[Any] | None = None) -> list[tuple[int, str]]:
+    """The positions of the areas in their work order, each with the kind whose turn it was.
+
+    The kinds of areas take turns by their parts in ``GROUPS``. Within a kind, areas up to two calls from the input come first, then
+    those up to five; among these the exposure decides, and only then whether the way is established. Areas without a known route
+    never get more places than a kind with one that still has areas. If the index covers only a part of the areas, they get up to
+    the part that the others have in the list: nothing was measured there.
     """
-    near = sorted((found.distance, at) for at, found in enumerate(known) if found.distance is not None)
-    rest = [at for at, found in enumerate(known) if found.distance is None]
-    share = max(_SHARE, Fraction(sum(not found.covered for found in known), max(1, len(known))))
-    order: list[int] = []
-    used = 0
-    for place in range(1, len(known) + 1):
-        if used < len(rest) and (used < math.floor(place * share) or place - 1 - used == len(near)):
-            order.append(rest[used])
-            used += 1
-        else:
-            order.append(near[place - 1 - used][1])
+    queues: dict[str, list[tuple[Any, ...]]] = {group: [] for group in GROUPS}
+    for at, found in enumerate(known):
+        exposed = exposure[at] if exposure is not None else 0
+        for way in found.ways or (Way(NO_KNOWN_ROUTE, 0),):
+            queues[way.group].append((sum(way.distance > limit for limit in _BANDS), exposed, not way.exact, way.distance, at))
+    waiting = {group: deque(key[-1] for key in sorted(queue)) for group, queue in queues.items()}
+    outside = Fraction(sum(not found.covered for found in known), max(1, len(known)))
+    used = dict.fromkeys(GROUPS, 0)
+    order: list[tuple[int, str]] = []
+    taken: set[int] = set()
+    while len(order) < len(known):
+        for queue in waiting.values():
+            while queue and queue[0] in taken:
+                queue.popleft()
+        weights: dict[str, Fraction] = {group: Fraction(part) for group, part in GROUPS.items() if waiting[group] and group != NO_KNOWN_ROUTE}
+        if waiting[NO_KNOWN_ROUTE] and all(used[group] > used[NO_KNOWN_ROUTE] for group in weights):
+            evidence = sum(weights.values(), Fraction(0))
+            weights[NO_KNOWN_ROUTE] = max(Fraction(GROUPS[NO_KNOWN_ROUTE]), evidence * outside / (1 - outside) if outside < 1 else Fraction(0))
+        group = min(weights, key=lambda name: (used[name] + Fraction(1, 2)) / weights[name])
+        at = waiting[group].popleft()
+        taken.add(at)
+        order.append((at, group))
+        used[group] += 1
     return order
 
 
-def _known(builds: Sequence[Routes], items: Sequence[ComponentBoardItem]) -> list[AreaInput]:
+@dataclass(frozen=True, slots=True)
+class _Nearest:
+    distance: int
+    exact: bool
+    build: Routes
+    function: int
+
+
+def known_input(builds: Sequence[Routes], items: Sequence[ComponentBoardItem]) -> list[AreaInput]:
+    """What the index knows of each area."""
     places: list[dict[int, list[Entry]]] = []
     for build in builds:
         of_function: dict[int, list[Entry]] = defaultdict(list)
         for entry in build.entries(arrivals=(DECLARED, READ)):
             of_function[entry.function].append(entry)
         places.append(of_function)
-    result = []
-    for item in items:
-        covered = False
-        entries: dict[tuple[object, ...], tuple[Entry, str]] = {}
-        nearest: tuple[int, int, int, int] | None = None
-        for at, build in enumerate(builds):
-            near, far = build.near_distance, build.distance
-            for path in item.source_paths:
-                covered = covered or bool(build.program.files(path))
-                for number in build.inside(path, [(part.start_line, part.end_line) for part in item.ranges_for(path)]):
-                    for entry in places[at].get(number, ()):
-                        key = entry.path, entry.line, entry.arrival, entry.source, entry.detail
-                        entries.setdefault(key, (entry, build.gate.function(number)["name"]))
-                    if far[number] != FAR and (nearest is None or (near[number], far[number]) < nearest[:2]):
-                        nearest = near[number], far[number], at, number
-        if entries:
-            hint = _entry_hint(sorted(entries.values(), key=lambda found: (rank(found[0])[:4], found[0].detail, found[1])))
-        elif nearest is not None:
-            hint = _route_hint(builds[nearest[2]], nearest[3])
-        else:
-            hint = "No route of outside input to this area is known. " + NO_ROUTE if covered else _NOT_COVERED
-        result.append(AreaInput((hint,), nearest[:2] if nearest else None, covered))
-    return result
+    return [_area(builds, places, item) for item in items]
+
+
+def _area(builds: Sequence[Routes], places: Sequence[Mapping[int, Sequence[Entry]]], item: ComponentBoardItem) -> AreaInput:
+    covered = False
+    # A part of a long function can be in the area without the place in it where the input comes in.
+    here: dict[tuple[object, ...], tuple[Entry, str]] = {}
+    elsewhere: dict[tuple[object, ...], tuple[Entry, str]] = {}
+    nearest: dict[str, _Nearest] = {}
+    for build, entries in zip(builds, places, strict=True):
+        views = ((FROM_REMOTE, build.remote_distance, build.remote), (FROM_LOCAL, build.local_distance, build.local),
+                 (FROM_PASSED_ON, build.distance, build.gate))
+        for path in item.source_paths:
+            covered = covered or bool(build.program.files(path)) or bool(build.program.in_build(path))
+            ranges = [(part.start_line, part.end_line) for part in item.ranges_for(path)]
+            for number in build.inside(path, ranges):
+                for entry in entries.get(number, ()):
+                    function = build.step(number)
+                    line = entry.line if entry.path == function.path and entry.line else function.line
+                    found = here if not ranges or any(first <= line <= last for first, last in ranges) else elsewhere
+                    found.setdefault((entry.path, entry.line, entry.arrival, entry.source, entry.detail), (entry, function.name))
+                for group, distance, view in views:
+                    if distance[number] == FAR:
+                        continue
+                    way = _Nearest(distance[number], view.order[number] in (DATA, CERTAIN), build, number)
+                    known = nearest.get(group)
+                    if known is None or (way.distance, not way.exact) < (known.distance, not known.exact):
+                        nearest[group] = way
+    group = next((name for name in GROUPS if name in nearest), NO_KNOWN_ROUTE)
+    if group == NO_KNOWN_ROUTE:
+        return AreaInput(("No route of outside input to this area is known. " + NO_ROUTE if covered else _NOT_COVERED,), covered=covered)
+    hint = []
+    if here:
+        hint.append(_entry_hint(_ordered(here)))
+    if elsewhere and not here:
+        entry, name = _ordered(elsewhere)[0]
+        hint.append(f"A part of a function that takes in outside input is in this area, and the place is in another part of it: "
+                    f"{_kind(entry)} in {_place(name, entry.path, entry.line)}. Others can exist.")
+    remote_place = any(entry.source not in LOCAL for entry, _name in (*here.values(), *elsewhere.values()))
+    if not hint or group == FROM_REMOTE and not remote_place:
+        hint.append(_route_hint(group, nearest[group]))
+    ways = tuple(Way(name, nearest[name].distance, nearest[name].exact) for name in GROUPS if name in nearest)
+    return AreaInput(tuple(hint), ways[:-1] if len(ways) > 1 and ways[-1].group == FROM_PASSED_ON else ways, covered)
+
+
+def _ordered(entries: Mapping[tuple[object, ...], tuple[Entry, str]]) -> list[tuple[Entry, str]]:
+    return sorted(entries.values(), key=lambda found: (found[0].source in LOCAL, rank(found[0])[:4], found[0].detail, found[1]))
 
 
 def _entry_hint(entries: Sequence[tuple[Entry, str]]) -> str:
@@ -114,14 +188,25 @@ def _entry_hint(entries: Sequence[tuple[Entry, str]]) -> str:
     return f"Outside input enters this area at {len(entries)} known place(s): {'; '.join(shown)}{more}. Others can exist."
 
 
-def _route_hint(build: Routes, function: int) -> str:
-    route = next(build.routes(function, from_arrival=True))
-    first, last = route.steps[0], route.steps[-1]
-    start = f"{'data passed on to' if route.entry.arrival == PASSED_ON else _kind(route.entry) + ' in'} "
-    sure = route.established and not any(never_shown(step.path) for step in route.steps)
-    return (f"Nearest known route of outside input, {len(route.steps) - 1} step(s): from "
-            f"{start}{_place(first.name, route.entry.path, route.entry.line)} to {_place(last.name, last.path, last.line)}; "
-            f"{'every step is exact' if sure else 'not every step is established'}. Others can exist.")
+def _route_hint(group: str, nearest: _Nearest) -> str:
+    build, function = nearest.build, nearest.function
+    best = next(build.routes(function, from_arrival=True))
+    route = (build.nearest(function, remote=group == FROM_REMOTE) if group != FROM_PASSED_ON else None) or best
+    last, exact = route.steps[-1], _exact(route)
+    text = (f"Nearest known route of outside input, {len(route.steps) - 1} step(s): from {_start(route)} to "
+            f"{_place(last.name, last.path, last.line)}; {'every step is exact' if exact else 'not every step is established'}.")
+    if not exact and _exact(best):
+        text += f" Another one, {len(best.steps) - 1} step(s) from {_start(best)}, is exact in every step."
+    return text + " Others can exist."
+
+
+def _start(route: Route) -> str:
+    entry = route.entry
+    return ("data passed on to " if entry.arrival == PASSED_ON else f"{_kind(entry)} in ") + _place(route.steps[0].name, entry.path, entry.line)
+
+
+def _exact(route: Route) -> bool:
+    return route.established and not any(never_shown(step.path) for step in route.steps)
 
 
 def _kind(entry: Entry) -> str:

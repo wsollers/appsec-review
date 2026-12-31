@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.jobs.job_independent_review_club.area_input import AreaInput, by_outside_input, input_order
+from appsec_review.jobs.job_independent_review_club.area_input import (
+    FROM_LOCAL, FROM_PASSED_ON, FROM_REMOTE, GROUPS, NO_KNOWN_ROUTE, AreaInput, Way, by_outside_input, input_order,
+)
+from appsec_review.jobs.job_independent_review_club.area_slices import split_file
 from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
 from appsec_review.jobs.job_independent_review_club.manager import _shown_area
-from appsec_review.reachability import Edge, Root
+from appsec_review.reachability import Edge, Function, Root
 from appsec_review.retrieval.input_routes import NO_ROUTE
 from appsec_review.review.independent_club import ComponentBoardItem, SelectionProvenance, SourceRange
 from tests.reachability.test_reachability_core import build
@@ -21,8 +24,11 @@ def area(name, *paths, ranges=()):
         source_ranges=tuple(SourceRange(paths[0], *span) for span in ranges))
 
 
-NEAR, FAR_OFF = AreaInput(distance=(0, 0), covered=True), AreaInput(distance=(5, 5), covered=True)
-PASSED = AreaInput(distance=(0xFFFFFFFF, 0), covered=True)
+def reached(*ways):
+    return AreaInput(ways=tuple(Way(*way) for way in ways), covered=True)
+
+
+NETWORK, FILE, PASSED = (reached((group, 0)) for group in (FROM_REMOTE, FROM_LOCAL, FROM_PASSED_ON))
 NONE, OTHER = AreaInput(covered=True), AreaInput()
 
 
@@ -35,35 +41,63 @@ def board(tmp_path):
     return tmp_path
 
 
-def test_areas_are_ordered_by_distance_and_keep_their_order_at_the_same_one():
-    assert input_order([PASSED, FAR_OFF, NEAR, FAR_OFF, NEAR]) == [2, 4, 1, 3, 0]
+def counts(known, order, length):
+    chosen = [known[at].group for at in order[:length]]
+    return [chosen.count(group) for group in GROUPS]
 
 
-@pytest.mark.parametrize("missing", [NONE, OTHER])
-def test_areas_without_a_known_route_have_their_share_at_every_length_of_the_list(missing):
-    known = [FAR_OFF] * 12 + [missing] * 4
+def test_each_kind_of_area_has_its_share_wherever_the_list_is_cut():
+    known = [*[NONE] * 60, *[PASSED] * 60, *[FILE] * 60, *[NETWORK] * 60]
     order = input_order(known)
-    assert sorted(order) == list(range(16))
-    for length in range(1, 17):
-        assert sum(known[at] is missing for at in order[:length]) == length // 4
-    # With a cap of one or two the closest area is still there.
-    assert order[0] == 0
+    assert sorted(order) == list(range(240))
+    assert [counts(known, order, length) for length in (1, 6, 40, 120)] == [[1, 0, 0, 0], [3, 1, 1, 1], [20, 7, 7, 6], [60, 20, 20, 20]]
+    for length in range(1, 241):
+        network, file, passed, none = counts(known, order, length)
+        assert network == 60 or min(file, passed) >= length // 6 - 1 and network >= length // 2 - 1
+        assert none <= min(file, passed) or none > 0 and file == passed == 60
 
 
-def test_areas_that_no_build_covers_keep_their_part_of_the_list():
-    known = [NEAR] * 4 + [OTHER] * 12
+def test_areas_with_passed_on_data_come_before_those_without_a_route_at_every_cut():
+    known = [*[NONE] * 60, *[PASSED] * 60, *[NETWORK] * 60]
     order = input_order(known)
-    for length in range(1, 17):
-        assert sum(known[at] is OTHER for at in order[:length]) == length * 3 // 4
-    assert input_order([OTHER, NONE, OTHER]) == [0, 1, 2] and input_order([NEAR, NEAR]) == [0, 1] and input_order([]) == []
+    assert counts(known, order, 40) == [24, 0, 8, 8]
+    for length in range(1, 181):
+        _network, _file, passed, none = counts(known, order, length)
+        assert passed >= none or passed == 60
+
+
+def test_areas_that_no_build_covers_get_up_to_their_part_of_the_list():
+    known = [NETWORK] * 4 + [OTHER] * 12
+    assert [counts(known, input_order(known), length)[3] for length in range(1, 17)] == [0, 1, 1, 2, 2, 3, 3, 4, *range(5, 13)]
+    mostly = [NETWORK] * 12 + [OTHER] * 4
+    assert [counts(mostly, input_order(mostly), length)[3] for length in (4, 8, 16)] == [1, 2, 4]
+    assert input_order([OTHER, NONE, OTHER]) == [0, 1, 2] and input_order([NETWORK, NETWORK]) == [0, 1] and input_order([]) == []
+
+
+def test_a_file_reader_keeps_its_early_place_if_the_network_gets_there_from_far_off():
+    both = reached((FROM_REMOTE, 14), (FROM_LOCAL, 0))
+    known = [*[reached((FROM_REMOTE, 1))] * 30, both, *[reached((FROM_LOCAL, 7))] * 5]
+    assert input_order(known).index(30) < 5 and sorted(input_order(known)) == list(range(36))
+    # The other way round it's the network that puts the area first.
+    assert input_order([NETWORK, *[FILE] * 9, reached((FROM_REMOTE, 1), (FROM_LOCAL, 9))]).index(10) < 4
+
+
+def test_among_equally_close_areas_the_exposure_decides_and_then_whether_the_way_is_exact():
+    known = [reached((FROM_REMOTE, calls, exact))
+             for calls, exact in ((9, True), (0, True), (2, False), (1, True), (3, True))]
+    #  The area one call behind the input is the most exposed one; those with calls 0 and 2 are equal in that.
+    assert input_order(known, [(0,), (5,), (5,), (1,), (0,)]) == [3, 1, 2, 4, 0]
+    assert input_order(known) == [1, 3, 2, 4, 0]
 
 
 def test_each_area_says_where_input_enters_or_how_it_gets_there_or_that_nothing_is_known(board):
     items = [area("web", "web/index.js"), area("lonely", "src/lonely.c"), area("far", "src/far.c"),
              area("auth", "src/auth.c"), area("net", "src/net/socket.c")]
-    ordered, routed, gaps = by_outside_input(board, items)
-    assert [item.name for item in ordered] == ["net", "auth", "far", "web", "lonely"] and not gaps
-    assert routed == {"area_net", "area_auth", "area_far"}
+    ordered, known, gaps = by_outside_input(board, items)
+    assert [item.name for item in ordered] == ["net", "auth", "web", "far", "lonely"] and not gaps
+    assert {name: found.ways for name, found in known.items()} == {
+        "area_net": (Way(FROM_REMOTE, 0),), "area_auth": (Way(FROM_REMOTE, 2),), "area_far": (Way(FROM_REMOTE, 3),),
+        "area_lonely": (), "area_web": ()}
     hints = {item.name: item.outside_input[0] for item in ordered}
     assert hints["net"] == ("Outside input enters this area at 1 known place(s): network input in receive "
                             "(src/net/socket.c:12). Others can exist.")
@@ -71,13 +105,60 @@ def test_each_area_says_where_input_enters_or_how_it_gets_there_or_that_nothing_
                              "to authenticate (src/auth.c:1); every step is exact. Others can exist.")
     assert "not every step is established" in hints["far"]
     assert hints["lonely"].endswith(NO_ROUTE)
-    assert "C and C++ builds only" in hints["web"] and "Nothing is known" in hints["web"]
+    assert hints["web"].startswith("No index of outside-input routes covers this area") and "Nothing is known" in hints["web"]
+
+
+def test_an_area_of_a_build_without_an_index_is_not_said_to_be_in_no_build(tmp_path):
+    publish(tmp_path, [build(tmp_path / "server.sqlite", EDGES, (RECEIVE,), functions=FUNCTIONS, name="server",
+                             build_files=("src/auth.c", "src/net/socket.c", "src/net/limits.h"))],
+            gaps=["input routes: there is no index for the build client of client"])
+    ordered, _known, gaps = by_outside_input(tmp_path, [area("client", "client/view.cpp"), area("limits", "src/net/limits.h")])
+    hints = {item.name: item.outside_input[0] for item in ordered}
+    assert "can be missing for one" in hints["client"] and "is in one" not in hints["client"] and "build client" in gaps[0]
+    # A header without a function is in the build all the same.
+    assert hints["limits"].startswith("No route of outside input to this area is known") and hints["limits"].endswith(NO_ROUTE)
+
+
+def test_a_long_function_that_was_cut_has_its_input_in_the_part_with_the_place(tmp_path):
+    path, lines = "src/server.c", ["void on_message(int peer) {", *["    step(peer, buffer, sizeof buffer, state);  // one of many"] * 1198, "}"]
+    long_one = Function("on_message", "on_message", path, 1, 1200, True, False)
+    entry = Root("on_message", "untrusted_input", source="network", detail="recv, argument 1", path=path, line=900)
+    publish(tmp_path, [build(tmp_path / "server.sqlite", [Edge("on_message", "check", "direct_call", path, 950)], (entry,),
+                             functions=[*FUNCTIONS, long_one], name="server")])
+    parts = split_file(path, lines, [(1, 1200)], [(1, 1200)])
+    assert len(parts) > 2
+    items = [area(f"part{at}", path, ranges=[(part.start_line, part.end_line)]) for at, part in enumerate(parts)]
+    ordered, known, _gaps = by_outside_input(tmp_path, items)
+    assert {(found.group, found.distance) for found in known.values()} == {(FROM_REMOTE, 0)}
+    for item in ordered:
+        (part,), hint = item.source_ranges, item.outside_input[0]
+        assert "(src/server.c:900)" in hint
+        assert hint.startswith("Outside input enters this area" if part.start_line <= 900 <= part.end_line else "A part of a function")
+
+
+def test_the_nearest_route_is_named_and_an_exact_one_next_to_it(tmp_path):
+    edges = [*EDGES, Edge("receive", "authenticate", "pointer_call", "src/net/socket.c", 16)]
+    publish(tmp_path, [build(tmp_path / "server.sqlite", edges, (RECEIVE,), functions=FUNCTIONS, name="server")])
+    (item,), known, _gaps = by_outside_input(tmp_path, [area("auth", "src/auth.c")])
+    assert item.outside_input == (
+        "Nearest known route of outside input, 1 step(s): from network input in receive (src/net/socket.c:12) to authenticate "
+        "(src/auth.c:1); not every step is established. Another one, 2 step(s) from network input in receive (src/net/socket.c:12), "
+        "is exact in every step. Others can exist.",)
+    assert known["area_auth"].ways == (Way(FROM_REMOTE, 1, False),)
+
+
+def test_an_area_that_reads_a_file_also_says_how_the_network_gets_there(tmp_path):
+    reads = Root("check", "untrusted_input", source="file", detail="fread, argument 0", path="src/auth.c", line=22)
+    publish(tmp_path, [build(tmp_path / "server.sqlite", EDGES, (RECEIVE, reads), functions=FUNCTIONS, name="server")])
+    (item,), known, _gaps = by_outside_input(tmp_path, [area("auth", "src/auth.c")])
+    assert known["area_auth"].ways == (Way(FROM_REMOTE, 2), Way(FROM_LOCAL, 0))
+    assert "file input in check" in item.outside_input[0] and "network input in receive" in item.outside_input[1]
 
 
 def test_an_area_that_is_a_part_of_a_file_gets_only_what_is_known_of_its_lines(board):
     first, second = area("first", "src/auth.c", ranges=[(1, 15)]), area("second", "src/auth.c", ranges=[(35, 60)])
-    ordered, routed, _gaps = by_outside_input(board, [second, first])
-    assert routed == {"area_first"} and [item.name for item in ordered] == ["first", "second"]
+    ordered, known, _gaps = by_outside_input(board, [second, first])
+    assert [known[item.area_id].group for item in ordered] == [FROM_REMOTE, NO_KNOWN_ROUTE] and [item.name for item in ordered] == ["first", "second"]
     assert NO_ROUTE in ordered[1].outside_input[0]
 
 
@@ -91,8 +172,8 @@ def test_a_place_in_a_hidden_file_is_not_named(tmp_path):
 
 def test_without_the_index_the_order_stays_and_the_gap_is_named(tmp_path):
     items = [area("b", "src/auth.c"), area("a", "src/net/socket.c")]
-    ordered, routed, gaps = by_outside_input(tmp_path, items)
-    assert ordered == items and not routed and "job_input_route_index has not finished" in gaps[0]
+    ordered, known, gaps = by_outside_input(tmp_path, items)
+    assert ordered == items and not known and "job_input_route_index has not finished" in gaps[0]
     # Nothing is missing for a target without C and C++.
     assert by_outside_input(tmp_path, [area("web", "web/index.js")])[2] == []
 

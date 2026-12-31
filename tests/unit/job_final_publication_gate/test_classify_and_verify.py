@@ -17,6 +17,7 @@ from appsec_review.jobs.job_final_publication_gate import classify as gate_class
 from appsec_review.jobs.job_final_publication_gate import verify as gate_verify
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.lost_jobs import NOT_CHECKED as JOBS_THAT_CAN_BE_LOST
+from appsec_review.review.independent_club import AREAS_NOT_CHECKED
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.provider_outage import NOT_CHECKED
 from appsec_review.storage import atomic_json
@@ -186,6 +187,26 @@ def test_packages_without_an_answer_are_counted_and_named() -> None:
     assert "OWASP control assessment: component api, control V1." in row["statement"]
 
 
+def test_areas_that_the_club_left_out_are_named_as_not_checked() -> None:
+    def gap(reason: str) -> ProducerGap:
+        return ProducerGap("0" * 64, str(GapCode.TRUNCATED), "assemble_board", "board_items", reason, False)
+
+    text = "20 of 60 areas were left out by max_areas_per_run = 40 and not checked. 3 file(s) are in none of the checked areas: src/a.c"
+    recorded = gate_classify.recorded_gaps(
+        lambda job: [gap("something else"), gap(AREAS_NOT_CHECKED + text)] if job == "job_independent_review_club" else [])
+    doc = verified_document()
+    doc.update(recorded)
+    classified = gate_classify.classify(doc)
+    row, = [row for row in classified["limitations"] if row["limitation_id"] == "packages_not_checked"]
+    assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS" and (row["kind"], row["count"]) == ("gap", 20)
+    assert row["statement"] == f"Review club: {text}. What is wrong there is unknown, not absent."
+
+    doc["unanswered_packages"] = {"job_independent_review_club": ["area-1", "area-2"]}
+    row, = [row for row in gate_classify.classify(doc)["limitations"] if row["limitation_id"] == "packages_not_checked"]
+    assert row["count"] == 22 and text in row["statement"] and "2 package(s) were not fully checked" in row["statement"]
+    assert not gate_classify.areas_not_checked([gap("something else")])
+
+
 def test_long_names_never_push_a_count_out_of_the_report() -> None:
     doc = verified_document()
     doc["unanswered_packages"] = {job: [f"{number}-{'n' * 300}" for number in range(9)] for job in gate_classify.ASKED_PACKAGES}
@@ -205,6 +226,7 @@ def test_the_longest_statements_still_satisfy_the_gate_schema() -> None:
     doc = verified_document()
     doc["jobs_lost"] = [{"job": job, "steps": ["a.b"]} for job in sorted(JOBS_THAT_CAN_BE_LOST)]
     doc["unanswered_packages"] = {job: [f"{number}-{'n' * 60}" for number in range(30)] for job in gate_classify.ASKED_PACKAGES}
+    doc["areas_not_checked"] = {"count": 9, "text": f"9 of 60 areas were left out{'n' * 1400}"}
     doc["unscored_claim_gaps"] = [f"claim_scoring_unrated: lane {number}: {'r' * 200}" for number in range(12)]
     doc["lanes"] = [{"lane": f"lane-{number:02}-{'l' * 40}", "outcome": "FAILED", "gapped_cells": 1000, "gapped_packages": 1000,
                      "cells_missing": 1000} for number in range(30)]

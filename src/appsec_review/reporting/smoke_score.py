@@ -3491,6 +3491,7 @@ def _compute_independent_club_summary(
             "eligible_components_total": eligible_components_total,
             "withheld_non_blind_components": withheld_non_blind_components,
             "areas_available": areas_available,
+            "areas_over_limit": _opt_int(acct.get("areas_over_limit")),
             "areas_claimed": areas_claimed,
             "areas_closed": areas_closed,
             "areas_uncovered": areas_uncovered,

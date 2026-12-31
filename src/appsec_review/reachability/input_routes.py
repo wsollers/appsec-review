@@ -165,6 +165,7 @@ def build(store: Path, output: Path, progress: Progress | None = None) -> dict[s
             _write(output, meta, entries, {
                 "order": found.order, "near_order": near.order, "parent": found.parent, "near_parent": near.parent,
                 "distance": gate_distance, "near_distance": near_distance,
+                **{f"{name}_order": way.order for name, way in shortest.items()},
                 **{f"{name}_parent": way.parent for name, way in shortest.items()},
                 **{f"{name}_distance": distances(way.order, way.parent) for name, way in shortest.items()}, "callers_start": array("I", start), "callers": sources})
     return {**meta, "seconds": meter.phases}
@@ -303,8 +304,8 @@ class Routes:
                          self.meta["anywhere"], self.meta["open_calls"])
         self.near = View(self.program, _Numbers(self.index, "near_order", count), _Numbers(self.index, "near_parent", count),  # type: ignore[arg-type]
                          (), ())
-        self.remote, self.local = (View(self.program, b"", _Numbers(self.index, f"{name}_parent", count), (), ())  # type: ignore[arg-type]
-                                   for name in ("remote", "local"))
+        self.remote, self.local = (View(self.program, _Numbers(self.index, f"{name}_order", count),  # type: ignore[arg-type]
+                                        _Numbers(self.index, f"{name}_parent", count), (), ()) for name in ("remote", "local"))  # type: ignore[arg-type]
         self._distances = {self.gate: self.distance, self.near: self.near_distance, self.remote: self.remote_distance,
                            self.local: self.local_distance}
 

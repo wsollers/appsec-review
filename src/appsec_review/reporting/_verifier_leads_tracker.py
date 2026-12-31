@@ -752,6 +752,7 @@ def build_verifier_leads_tracker(
             "propositions_proposed": props_emitted,
             "areas_available": areas_available,
             "areas_closed": areas_closed,
+            "areas_over_limit": int(acc_doc.get("areas_over_limit") or 0),
             "real_issue": int(status_counts.get(STATUS_REAL_ISSUE, 0)),
             "not_an_issue": int(status_counts.get(STATUS_NOT_AN_ISSUE, 0)),
             "undetermined": int(status_counts.get(STATUS_UNDETERMINED, 0)),
@@ -931,6 +932,8 @@ def _render_verifier_leads_html(
     unk_cnt = int(summary["undetermined"])
     areas_closed = int(summary["areas_closed"])
     areas_avail = int(summary["areas_available"])
+    over_limit = int(summary["areas_over_limit"])
+    left_out = f" {over_limit} more areas were not checked, because max_areas_per_run left them out." if over_limit else ""
     proposed = int(summary["propositions_proposed"])
     narrowed = int(summary["narrowed_by_challenger"])
     unresolved = int(summary["unresolved_by_challenger"])
@@ -1053,7 +1056,7 @@ def _render_verifier_leads_html(
         "</style></head><body><main>",
         f'<header><div class="eyebrow">Independent Review Club &middot; {esc(profile)} &middot; Run {esc(run_id)}</div>',
         f"<h1>{heading}</h1>",
-        f"<p>Scanner-blind teams reviewed {areas_closed} of {areas_avail} areas without seeing SAST alerts. "
+        f"<p>Scanner-blind teams reviewed {areas_closed} of {areas_avail} areas without seeing SAST alerts.{left_out} "
         f"They proposed {proposed} leads, removed {dups_removed} duplicate{'s' if dups_removed != 1 else ''}, "
         f"and {handed_over}{about_places}</p></header>",
         '<div class="stats">'

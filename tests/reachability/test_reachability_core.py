@@ -26,7 +26,7 @@ READER = Root("reader", "untrusted_input", source="network", detail="recv")
 
 
 def build(path, edges=(), roots=(MAIN, READER), *, functions=(), unresolved=(), outputs=(), gaps=(), complete=True, name="server",
-          windows_paths=False):
+          windows_paths=False, build_files=()):
     """Every function in ``edges`` and ``roots`` gets a body in a file of its own, unless ``functions`` has it."""
     edges = [Edge(*edge) for edge in edges]
     known = {function.key for function in functions}
@@ -39,6 +39,7 @@ def build(path, edges=(), roots=(MAIN, READER), *, functions=(), unresolved=(), 
         builder.add_outputs(outputs)
         builder.add_roots(roots)
         builder.add_gaps(gaps)
+        builder.add_build_files(build_files)
         builder.finish(complete=complete)
     return path
 

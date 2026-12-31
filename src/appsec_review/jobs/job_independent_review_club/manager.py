@@ -10989,6 +10989,7 @@ class ClubManager:
                 verifier_handoff_places=count_places((prop.proposition_id, prop.same_place_as) for prop in ordered_props),
                 missing_sources_by_kind=dict(self._scope.missing_sources_by_kind),
                 areas_unfinished=int(work["failed"]) + int(work["waiting"]),
+                areas_over_limit=len(self._scope.omitted_areas),
                 work_complete=bool(work["complete"]),
             )
 
