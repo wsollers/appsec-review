@@ -60,6 +60,7 @@ class Place(NamedTuple):
     identity: str
     path: str
     lines: tuple[int, int]
+    at: int = -1  # where the name of a declared member is in `Code.text`: a line can declare several
 
 
 class Found(NamedTuple):
@@ -467,8 +468,27 @@ class WholeSource:
                 continue  # a parameter, or what a constructor initialises
             end = re.compile(r"[;{}]").search(code.text, at.end())
             found.append(Place(f"{code.holder(at.start())}::{name}", DECLARED, self._identity(code.source.path), code.source.path,
-                               (code.first_line(at.start()), code.line(end.start() if end else at.start()))))
+                               (code.first_line(at.start()), code.line(end.start() if end else at.start())), at.start()))
         return found
+
+    def has_member_not_understood(self, holder: str, name: str) -> bool:
+        """If this class can have a member of this name that ``declared`` doesn't find.
+
+        That is so if a class of this family isn't read, as a template or one without its end, or if the name is in its body
+        outside of a function, as in an unnamed union.
+        """
+        for one in (one for level in self.family(holder) for one in level):
+            if (within := self._type(one)) is None:
+                return True
+            code, brace = within
+            if any(code.holder(found.start()) is not None for found in re.compile(rf"(?<![\w~]){re.escape(name)}(?!\w)").finditer(
+                    code.text, brace, code.end(brace) or len(code.text))):
+                return True
+        return False
+
+    def is_namespace(self, name: str) -> bool:
+        written = re.compile(rf"\bnamespace\s+(?:\w+\s*::\s*)*{re.escape(simple_name(name))}\s*\{{")
+        return any(text is not None and written.search(blank(text)) for *_, text in self.holding("namespace", simple_name(name)))
 
     def _identity(self, path: str) -> str:
         return next(identity for known, identity, *_ in self._files if known == path)

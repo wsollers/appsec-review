@@ -69,19 +69,36 @@ def entries(whole: WholeSource, asked: Place, *, hide: Callable[[str], str]) -> 
         raise_machine_fault(exc)
         return []
     text = "\n".join(code.text.split("\n")[asked.lines[0] - 1:asked.lines[1]])
-    owner = asked.name.rpartition("::")[0] or _class_around(code, asked.lines[0])
+    owner = re.sub(r"<[^<>]*>", "", asked.name).rpartition("::")[0] or _class_around(code, asked.lines[0])
     if not owner:
         return []
     found, left = [], []
     for name in dict.fromkeys(one or other for one, other in _RELEASED.findall(text)):
-        if places := whole.declared(owner, name):
-            if len(found) >= MAX_MEMBERS:
-                left.append(name)
-            else:
-                found.append(_uses(whole, places[0], asked, hide) if len(places) == 1 else _of_several(whole, places, hide))
+        places = whole.declared(owner, name)
+        if not places and (_is_local(text, name) or not whole.has_member_not_understood(owner, name) or whole.is_namespace(owner)):
+            continue
+        if len(found) >= MAX_MEMBERS:
+            left.append(name)
+        elif not places:
+            found.append(_not_read(owner, name, asked))
+        else:
+            found.append(_uses(whole, places[0], asked, hide) if len(places) == 1 else _of_several(whole, places, hide))
     if left:
         found[-1]["also_released_but_not_looked_for"] = left
     return found
+
+
+def _is_local(text: str, name: str) -> bool:
+    """If this function declares the name itself, as a parameter or a variable."""
+    return any(re.match(r"[A-Za-z_]", found[1]) and found[1] not in {"delete", "return", "else", "new", "throw"} for found in re.finditer(
+        rf"([\w>\]]+)(?:\s*[*&]+\s*(?:const\s+)?|\s+){re.escape(name)}\s*(?:[;,)=\[{{(]|:(?!:))", text))
+
+
+def _not_read(owner: str, name: str, asked: Place) -> dict[str, Any]:
+    """The function releases something of this name, which can be a member of a class that isn't read."""
+    return {"kind": MEMBER_USES, "name": f"{owner}::{name}", "path": asked.path, "lines": list(asked.lines), "all_uses": False,
+            "text": f"[the declaration of `{name}` was not found in a form that is understood, for example because it is in a template "
+                    "or an unnamed union, so that its uses were not looked for]"}
 
 
 def _class_around(code: Code, line: int) -> str:
@@ -171,9 +188,7 @@ def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str],
     written = hide("\n".join(code.source.lines)).split("\n")
     if len(written) != len(code.source.lines):
         written = code.text.split("\n")
-    at = len("\n".join(code.text.split("\n")[:member.lines[0] - 1])) + (member.lines[0] > 1)
-    at = next((found.start() for found in re.compile(rf"(?<!\w){re.escape(simple_name(member.name))}(?!\w)").finditer(code.text, at)), at)
-    brace = next(one for one in code.around(at) if one in code.scopes)
+    at, brace = member.at, code.around(member.at)[0]  # `declared` gives only what is directly in a class.
     end = code.end(brace) or len(code.text)
     first, opened = code.first_line(brace - 1), code.line(brace)
     access = "private" if code.scopes[brace][0] == "class" else "public"

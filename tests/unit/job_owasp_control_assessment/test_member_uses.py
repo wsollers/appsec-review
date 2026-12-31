@@ -124,7 +124,7 @@ def test_constructors_and_members_that_are_left_out_are_named():
 
 
 def test_only_members_that_the_function_releases_are_looked_for():
-    assert found(release="Table::~Table() {\n    delete pRows->next;\n    free(local);\n}\n", lines=(1, 4)) == []
+    assert found(release="Table::~Table() {\n    Row* local = Make();\n    delete pRows->next;\n    free(local);\n}\n", lines=(1, 5)) == []
     entry, = found(header=HEADER.replace("~Table();", "void Drop() { free(pRows); }"), name="Drop", path="table.h", lines=(4, 4))
     assert entry["name"] == "Table::pRows"  # The class is around the function.
 
@@ -162,3 +162,34 @@ def test_a_member_with_two_declarations_is_given_with_both():
     twice = HEADER.replace("    Row* pRows;\n", "#ifdef SMALL\n    Row* pRows;\n#else\n    BigRow* pRows;\n#endif\n")
     entry, = found(header=twice)
     assert entry["all_uses"] is False and entry["text"].split("\n")[1:] == ["table.h:10:     Row* pRows;", "table.h:12:     BigRow* pRows;"]
+
+
+def test_a_name_that_is_on_the_line_before_its_class_is_no_error():
+    entry, = asked({"b.h": "extern Row* p; struct B { ~B(); Row* p; };\n", "b.cpp": "B::~B() {\n    delete p;\n}\n"}, "b.cpp", "B::~B", (1, 3),
+                   "memory release", "The other owners of `p` are not shown.")
+    assert (entry["name"], entry["path"], entry["lines"], entry["access"]) == ("B::p", "b.h", [1, 1], "public")
+
+
+def test_the_class_is_the_one_of_the_declaration_also_if_another_is_on_the_line():
+    one = "struct A { A(const A&) = delete; void operator=(const A&) = delete; Row* p; };"
+    for header in (f"{one} struct B {{ ~B(); Row* p; }};\n", f"{one} class B {{\n    ~B(); Row* p; }};\n"):
+        entry, = found(header=header, release="B::~B() {\n    delete p;\n}\n", name="B::~B", lines=(1, 3))
+        assert "[the class writes out no constructor and no assignment]" in entry["text"]
+        assert entry["access"] == ("private" if "class B" in header else "public")
+
+
+@pytest.mark.parametrize("header", [
+    "struct B {\n    ~B();\n    union { Row* p; int n; };\n};\n", "struct B {\n    ~B();\n    struct { Row* p; };\n};\n",
+    "template <class T> struct B {\n    ~B();\n    T* p;\n};\n", "struct B {\n    ~B();\n    Row* p;\n", "struct B : Gone {\n    ~B();\n};\n",
+    "struct B {\n    ~B();\n    Row (*p)[4];\n};\n"], ids=["union", "struct", "template", "unclosed", "unknown-base", "form"])
+@pytest.mark.parametrize("name", ["B::~B", "B<T>::~B"])
+def test_a_member_that_can_not_be_read_is_a_named_gap(header, name):
+    entry, = found(header=header, release="B::~B() {\n    delete p;\n}\n", name=name, lines=(1, 3))
+    assert entry["name"] == "B::p" and entry["all_uses"] is False and "`p` was not found" in entry["text"]
+
+
+@pytest.mark.parametrize("header, name, body", [
+    ("struct B {\n    ~B();\n};\nextern Row* p;\n", "B::~B", "delete p;"), ("namespace B {\nextern Row* p;\n}\n", "B::Drop", "delete p;"),
+    ("template <class T> struct B {\n    ~B();\n};\n", "B::~B", "Row* p = Make(); delete p;")], ids=["global", "namespace", "local"])
+def test_what_is_no_member_gives_nothing(header, name, body):
+    assert found(header=header, release=f"void {name}() {{\n    {body}\n}}\n", name=name, lines=(1, 3)) == []
