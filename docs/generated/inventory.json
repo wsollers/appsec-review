@@ -56454,7 +56454,7 @@
     "src/appsec_review/jobs/bitcode_target.py": "bcb7268502b63de3f571ff5d09988cc36ead5b845ec313c626b124c098872e46",
     "src/appsec_review/jobs/bound_artifacts.py": "be8780995617c2a0d7b1059d6aec96c89a34644b8a2d5cfd233f61dfb522e239",
     "src/appsec_review/jobs/build_bookkeeping.py": "f0a7a5e9bf3eaf21dbfb33f9d60888727f5f99a5fa3628fc244e8dad36deda88",
-    "src/appsec_review/jobs/build_discovery.py": "8f370017f5b17727662938f219e3d1b0a9ea95366fa8e1e37f46fa5202892b5e",
+    "src/appsec_review/jobs/build_discovery.py": "c52ab339f7270bdbe76d5cd76f0528a96eb711638f46e649e13842c88c4947c2",
     "src/appsec_review/jobs/build_iterations.py": "a798edec954dbe54e738f71880c28c90f757c827003bc468f43a7bb775deb2a1",
     "src/appsec_review/jobs/build_outcome.py": "2ed4d40b5b635f343cf6beb99bb8abeda51ce140c9a5a28200668547e3b55997",
     "src/appsec_review/jobs/build_output_scope.py": "d6de7d8463c0b58db508dc53784b251b8e62f2722d01200e7baf27573888e171",

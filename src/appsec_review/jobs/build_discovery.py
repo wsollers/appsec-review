@@ -929,24 +929,24 @@ def discover_build_inventory(files: Sequence[Mapping[str, Any]], *,
                    key=lambda root: len(root.parts), default=None)
 
     inventory_paths = [str(item["path"]) for item in files]
+    inventory_set = set(inventory_paths)
     # A CMake build tree (CMakeCache.txt) is generated output: nothing under it is a marker (§2.1
     # decisions 3 and 4); the generated solution and projects there are inert.
     build_trees = sorted(PurePosixPath(path).parent.as_posix() for path in inventory_paths
                          if PurePosixPath(path).name == "CMakeCache.txt"
-                         and (PurePosixPath(path).parent / "CMakeLists.txt").as_posix() not in inventory_paths)  # in-source builds keep their sources
+                         and (PurePosixPath(path).parent / "CMakeLists.txt").as_posix() not in inventory_set)  # in-source builds keep their sources
     # A project a solution lists is the solution's build point, never a marker of its own (decision 1
     # and 3); the solution itself is typed by the projects it lists.
     listed_projects: set[str] = set()
     solution_types: dict[str, tuple[str, str]] = {}
+    trees = installed_trees(inventory_paths)
     for path in inventory_paths:
         if PurePosixPath(path).suffix.lower() == ".sln" and not _under_build_tree(path, build_trees) \
-                and _under_installed_tree(path, installed_trees(inventory_paths)) is None:
+                and _under_installed_tree(path, trees) is None:
             text = read_text(path) if read_text is not None else None
             if text is not None:
                 listed_projects.update(solution_projects(path, text, inventory_paths))
             solution_types[path] = solution_marker(path, text, inventory_paths)
-    trees = installed_trees(inventory_paths)
-    inventory_set = set(inventory_paths)
     groups: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
     lookalikes: list[dict[str, Any]] = []
     for item in files:
@@ -1012,6 +1012,9 @@ def discover_build_inventory(files: Sequence[Mapping[str, Any]], *,
     values = [unit for unit in values if unit["build_unit_id"] not in removed]
     demoted.extend(_resolve_parallel_systems(values, folded, read_text))
     values = [unit for unit in values if unit["build_unit_id"] not in {d["build_unit_id"] for d in demoted}]
+    # Includes files that are no unit here (folded, demoted), so the planner can tell that a CMake
+    # unit is the only one in the repository.
+    cmake_lists = sum(PurePosixPath(path).name.lower() == "cmakelists.txt" for path in inventory_paths)
     for unit in values:
         # Descriptors that define a unit's build points beside its markers (§2.1 item 5): a workspace
         # file at an Xcode project's root, a Unity project's embedded package manifests.
@@ -1025,10 +1028,7 @@ def discover_build_inventory(files: Sequence[Mapping[str, Any]], *,
         if extra:
             unit["descriptors"] = sorted(dict.fromkeys([*unit.get("descriptors", ()), *extra]))
         if unit["build_system"] == "cmake":
-            # Includes files that are no unit here (folded, demoted), so the planner can tell that a
-            # CMake unit is the only one in the repository.
-            unit["descriptor_facts"] = {"repository_cmake_lists": sum(
-                PurePosixPath(path).name.lower() == "cmakelists.txt" for path in inventory_paths)}
+            unit["descriptor_facts"] = {"repository_cmake_lists": cmake_lists}
     _bind_unnamed_headers(values, inventory_paths, build_trees, trees, read_text)
     # Orphan decision: a compiled-language source is claimed when a build point names it (source or
     # header through an include directory, or containment in a member directory), or when it sits
