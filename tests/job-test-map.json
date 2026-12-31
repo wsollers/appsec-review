@@ -744,6 +744,7 @@
         "tests/unit/job_program_reachability/test_gate.py",
         "tests/unit/job_program_reachability/test_importing.py",
         "tests/unit/job_program_reachability/test_job.py",
+        "tests/unit/job_program_reachability/test_linked_binaries.py",
         "tests/unit/job_program_reachability/test_queries.py"
       ],
       "integration": [],

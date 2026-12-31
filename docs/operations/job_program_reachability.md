@@ -34,8 +34,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L325) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L291) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L396) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L362) |
 
 ### Accepted input declarations
 
@@ -56,6 +56,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | current_out | optional | gap |
+| `job_linked_binary_index` | `linked_binary_index_summary` | `appsec-review/linked-binary-index/1` | current_out | optional | gap |
+| `job_linked_binary_index` | `linked_binary_recordings` | `appsec-review/recorded-binary-index/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -76,13 +78,13 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | `tests/test_live_program_reachability_job.py` |
-| unit | `tests/reachability/test_published_stores.py`<br>`tests/unit/job_program_reachability/test_gate.py`<br>`tests/unit/job_program_reachability/test_importing.py`<br>`tests/unit/job_program_reachability/test_job.py`<br>`tests/unit/job_program_reachability/test_queries.py` |
+| unit | `tests/reachability/test_published_stores.py`<br>`tests/unit/job_program_reachability/test_gate.py`<br>`tests/unit/job_program_reachability/test_importing.py`<br>`tests/unit/job_program_reachability/test_job.py`<br>`tests/unit/job_program_reachability/test_linked_binaries.py`<br>`tests/unit/job_program_reachability/test_queries.py` |
 
 ### Dagster placement
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_codeql_analysis`.
+Declared predecessors: `job_codeql_analysis`, `job_linked_binary_index`.
 
 ### Declared dataflow
 
@@ -164,6 +166,16 @@ flowchart LR
   input_schema14["appsec-review/codeql-graph-export/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
+  producer15["job_linked_binary_index"]
+  input15["linked_binary_index_summary"]
+  input_schema15["appsec-review/linked-binary-index/1"]
+  producer15 --> input15 --> job
+  input15 -. schema .-> input_schema15
+  producer16["job_linked_binary_index"]
+  input16["linked_binary_recordings"]
+  input_schema16["appsec-review/recorded-binary-index/1"]
+  producer16 --> input16 --> job
+  input16 -. schema .-> input_schema16
   output0["program_reachability_summary"]
   output_schema0["appsec-review/program-reachability/1"]
   job --> output0
@@ -208,8 +220,10 @@ flowchart LR
   database["finished C++ database"] --> copy["working copy"] --> queries["query pack in the CodeQL container"]
   queries --> results["kept results"] --> build["build process"]
   source["source files and compile list"] --> build
-  evidence["binary evidence, optional"] --> build
+  evidence["files with binary evidence, optional"] --> build
   build --> store["program store"] --> summary["job_program_reachability summary"]
+  linked["job_linked_binary_index, optional"] --> convert["conversion with the functions of the store"]
+  store --> convert -- "builds the store again" --> build
   summary --> gate["job_inference_security_review"]
   store --> gate
   summary --> owasp["job_owasp_control_assessment"]
@@ -324,6 +338,7 @@ build itself, or if there is no list. If the run has no database with a declared
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
+| `what the linked binary X says about calls isn't used` | The reason follows. The store is as if the binary hadn't been read. See [below](#from-the-review-itself). |
 | `may be empty although the query finished` | Nothing, if the program really gets no input of another kind than the gap names. See [empty tables](#empty-tables-in-a-large-program). |
 | `no compile list` | The build recorded no list of the files it compiled, or some of the extractor's logs of an imported database (`log/extractor`) are missing, cut or have more than one command. So a file that the database lacks can hide a caller, and no finding is held back because its file isn't built. |
 | `the list of the build's N compiled files comes from the extractor's logs` | Nothing, if the build's debug symbols name no other file. If it was only declared, check that the build was a clean full one: findings in files that it didn't compile are held back as not built. |
@@ -421,10 +436,36 @@ same file that the job named; otherwise the job has to run again.
 
 ## Binary evidence
 
-Facts from the linked binaries are optional. Put the `*.jsonl` files into
+Facts from the linked binaries are optional. They come from the review itself, from files that you put on the host, or both. A store
+names in its manifest and in the job's summary what it was built with, and other evidence makes another store.
+
+### From the review itself
+
+If [`job_linked_binary_index`](job_linked_binary_index.md) is on and read binaries of the build, this job adds what they say:
+
+1. It builds the store without them. A store that is already published is taken instead only if it has the same evidence.
+2. A second process converts each recording with the functions of that store and builds the store again with the result. It needs
+   the free disk space of `free_disk_mb` and twice the size of the first store.
+3. Only the second store is published. `linked_binaries` in the summary has the counts for each binary.
+
+A recording belongs to a database only if the build's receipt says so. One that can't be read or converted is left out with a gap, and
+the others are still used. If the second step fails as a whole, the first store is published with a gap for each binary. After a
+machine fault, such as too little memory, the step is tried once more first. A later run of the job tries again in both cases.
+
+These files never close an open call, because the job doesn't say that they are all binaries of the build.
+
+### Files on the host
+
+Put the `*.jsonl` files into
 `<metadata directory>/program-evidence/<database identity>/`; the format is in the
 [reachability core](../architecture/reachability-core.md#evidence-from-binaries). They name functions by the keys of a store, so there has
 to be a store first. The next run then only builds the store again and starts no container.
+
+`binaries.txt` in the same folder can list the SHA-256 of every binary of the build, one per line. That is your statement that there
+are [no others](../architecture/reachability-core.md#the-binaries-of-a-build), and only then can evidence close an open call. It counts
+for the binaries of the review too. One that isn't in the list isn't used, with a gap.
+
+If a file is about the same binary as a recording of the review, the file is used.
 
 ## Live test
 

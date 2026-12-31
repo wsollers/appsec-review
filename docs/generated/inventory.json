@@ -1612,6 +1612,8 @@
       "library_reachability_summary",
       "library_traces",
       "library_vulnerabilities",
+      "linked_binary_index_summary",
+      "linked_binary_recordings",
       "llvm_ir",
       "model_connectivity",
       "model_preflight",
@@ -1793,6 +1795,7 @@
       "job_lean_finding_verification",
       "job_lean_formalization",
       "job_library_reachability",
+      "job_linked_binary_index",
       "job_model_connectivity",
       "job_openvex_export",
       "job_owasp_control_assessment",
@@ -2433,6 +2436,8 @@
       "appsec-review/library-signatures/1",
       "appsec-review/library-trace/1",
       "appsec-review/library-vulnerability/1",
+      "appsec-review/linked-binary-index-job/1",
+      "appsec-review/linked-binary-index/1",
       "appsec-review/live-issue-trackers-summary/1",
       "appsec-review/llm-prioritization-score/1",
       "appsec-review/llm-response-contract/1",
@@ -2652,6 +2657,7 @@
       "appsec-review/reachability-program/4",
       "appsec-review/reanalysis-ticket/1",
       "appsec-review/receipt-workspace-mapping/1",
+      "appsec-review/recorded-binary-index/1",
       "appsec-review/red-chain-seeds/1",
       "appsec-review/red-compact/1",
       "appsec-review/red-discovery-result/1",
@@ -3591,6 +3597,8 @@
       "library-trace/1",
       "library-version/1",
       "library-vulnerability/1",
+      "linked-binary-index-job/1",
+      "linked-binary-index/1",
       "live-issue-trackers-summary/1",
       "llm-prioritization-score/1",
       "llm-response-contract/1",
@@ -3854,6 +3862,7 @@
       "reachability-program/4",
       "reanalysis-ticket/1",
       "receipt-workspace-mapping/1",
+      "recorded-binary-index/1",
       "red-chain-seeds/1",
       "red-compact/1",
       "red-discovery-admission/2",
@@ -6225,6 +6234,8 @@
       "library_reachability_summary": "dependencies_and_advisories",
       "library_traces": "dependencies_and_advisories",
       "library_vulnerabilities": "dependencies_and_advisories",
+      "linked_binary_index_summary": "symbols_and_calls",
+      "linked_binary_recordings": "symbols_and_calls",
       "llvm_ir": "symbols_and_calls",
       "model_connectivity": "metrics",
       "model_preflight": "metrics",
@@ -6400,6 +6411,7 @@
     "job_lean_finding_verification",
     "job_lean_formalization",
     "job_library_reachability",
+    "job_linked_binary_index",
     "job_model_connectivity",
     "job_openvex_export",
     "job_owasp_control_assessment",
@@ -27936,6 +27948,208 @@
       },
       "workers": 1
     },
+    "job_linked_binary_index": {
+      "contract": {
+        "always_execute": false,
+        "dispatch": "review_graph",
+        "inputs": [
+          {
+            "availability": "required",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "reject",
+            "output_kind": "topology_refinement_inputs",
+            "pattern": "*.json",
+            "producer": "job_language_build",
+            "schema": "appsec-review/build-topology-refinement/1"
+          },
+          {
+            "availability": "required",
+            "channel": "current_out",
+            "kind": "sqlite",
+            "missing": "reject",
+            "output_kind": "build_actions",
+            "pattern": "**/*.sqlite",
+            "producer": "job_language_build",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "sqlite",
+            "missing": "gap",
+            "output_kind": "jvm_build_actions",
+            "pattern": "**/*.sqlite",
+            "producer": "job_language_build",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "availability": "required",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "reject",
+            "output_kind": "language_build_receipts",
+            "pattern": "*.json",
+            "producer": "job_language_build",
+            "schema": "appsec-review/language-build-handoff/2"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "dir",
+            "missing": "gap",
+            "output_kind": "build_workspaces",
+            "pattern": ".",
+            "producer": "job_language_build",
+            "schema": "application/octet-stream"
+          }
+        ],
+        "job": "job_linked_binary_index",
+        "schedule_after": [],
+        "schema": "appsec-review/job-contract/2",
+        "target_access": "accepted_evidence"
+      },
+      "dagster": {
+        "declared_after": [
+          "job_language_build"
+        ],
+        "dispatch": "review_graph",
+        "enabled_after": [],
+        "enabled_review_graph_member": false,
+        "review_graph_member": true
+      },
+      "datasets": [
+        {
+          "authority": "producer_evidence",
+          "description": "The linked binaries of a Windows build: which were read with which PDB, how that ended, and which were left out.",
+          "disposition": "artifact_only",
+          "family": "codeql",
+          "indexes": [],
+          "kind": "json",
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "optional": true,
+          "output_kind": "linked_binary_index_summary",
+          "pattern": "*.json",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "route_gap": null,
+          "schema": "appsec-review/linked-binary-index/1",
+          "sensitivity": "internal",
+          "step": "acceptance",
+          "store": "retrieval"
+        },
+        {
+          "authority": "producer_evidence",
+          "description": "What the index of one linked binary says about its functions and calls through pointers.",
+          "disposition": "artifact_only",
+          "family": "codeql",
+          "indexes": [],
+          "kind": "file",
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "optional": true,
+          "output_kind": "linked_binary_recordings",
+          "pattern": "*.jsonl.gz",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "route_gap": null,
+          "schema": "appsec-review/recorded-binary-index/1",
+          "sensitivity": "internal",
+          "step": "index",
+          "store": "retrieval"
+        }
+      ],
+      "description": null,
+      "enabled": false,
+      "guidance_gap": "T-147",
+      "model_configuration": {},
+      "name": "linked_binary_index",
+      "page": "docs/operations/job_linked_binary_index.md",
+      "schedule": null,
+      "settings": {
+        "binaries": [],
+        "docker_context": "",
+        "docker_host": "",
+        "docker_image": "",
+        "docker_image_id": "",
+        "docker_network": "",
+        "enabled": false,
+        "free_disk_mb": 61440,
+        "isolation": "process",
+        "max_binaries": 0,
+        "memory_mb": 8192,
+        "memory_wait_seconds": 3600,
+        "threads": 6,
+        "timeout_seconds": 14400,
+        "tool_sha256": "",
+        "total_timeout_seconds": 43200
+      },
+      "specialized_workers": {},
+      "steps": {
+        "acceptance": {
+          "settings": {},
+          "tasks": {
+            "publish_handoff": {
+              "dependencies": [
+                "index.binaries"
+              ],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_linked_binary_index.job._publish",
+              "id": "acceptance.publish_handoff",
+              "internal_tools": [],
+              "line": 139,
+              "pool": "application",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_linked_binary_index/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            }
+          },
+          "workers": 1
+        },
+        "index": {
+          "settings": {},
+          "tasks": {
+            "binaries": {
+              "dependencies": [],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_linked_binary_index.job._run",
+              "id": "index.binaries",
+              "internal_tools": [],
+              "line": 103,
+              "pool": "application",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_linked_binary_index/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            }
+          },
+          "workers": 1
+        }
+      },
+      "strict_gaps": true,
+      "tests": {
+        "acceptance": [],
+        "integration": [],
+        "live": [],
+        "unit": [
+          "tests/reachability/test_recorded_index.py",
+          "tests/unit/job_linked_binary_index/test_index_runner.py",
+          "tests/unit/job_linked_binary_index/test_job.py",
+          "tests/unit/job_linked_binary_index/test_settings.py"
+        ]
+      },
+      "workers": 1
+    },
     "job_model_connectivity": {
       "contract": {
         "always_execute": true,
@@ -32709,6 +32923,26 @@
             "pattern": "**/*",
             "producer": "job_codeql_analysis",
             "schema": "appsec-review/codeql-graph-export/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
+            "output_kind": "linked_binary_index_summary",
+            "pattern": "*.json",
+            "producer": "job_linked_binary_index",
+            "schema": "appsec-review/linked-binary-index/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "file",
+            "missing": "gap",
+            "output_kind": "linked_binary_recordings",
+            "pattern": "*.jsonl.gz",
+            "producer": "job_linked_binary_index",
+            "schema": "appsec-review/recorded-binary-index/1"
           }
         ],
         "job": "job_program_reachability",
@@ -32718,7 +32952,8 @@
       },
       "dagster": {
         "declared_after": [
-          "job_codeql_analysis"
+          "job_codeql_analysis",
+          "job_linked_binary_index"
         ],
         "dispatch": "review_graph",
         "enabled_after": [
@@ -32786,7 +33021,7 @@
               "handler": "appsec_review.jobs.job_program_reachability.job._publish",
               "id": "acceptance.publish_handoff",
               "internal_tools": [],
-              "line": 325,
+              "line": 396,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_program_reachability/job.py",
@@ -32808,7 +33043,7 @@
               "handler": "appsec_review.jobs.job_program_reachability.job._analyse",
               "id": "analyse.databases",
               "internal_tools": [],
-              "line": 291,
+              "line": 362,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_program_reachability/job.py",
@@ -32833,6 +33068,7 @@
           "tests/unit/job_program_reachability/test_gate.py",
           "tests/unit/job_program_reachability/test_importing.py",
           "tests/unit/job_program_reachability/test_job.py",
+          "tests/unit/job_program_reachability/test_linked_binaries.py",
           "tests/unit/job_program_reachability/test_queries.py"
         ]
       },
@@ -50056,9 +50292,9 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "67fd2e8824945ff39d788c968a3987ba32cf5cee8e1ad409c6c922fba4b571cb",
+    "appsec-review.toml": "a932e0f3f9a454ee1d3d8059b5c554c2576b2e1ab57e2795ae58c382723f2d1c",
     "containers/catalog.toml": "64336fdafa93e0e1e9ee35fd3daa77dfda468ca3a310be3d723fc2911a15c2cf",
-    "docs/intelligence-buckets.json": "23812981778c54328a0ec3ffd7142fad47bdbb59cad453d0a50867928633610f",
+    "docs/intelligence-buckets.json": "3f039b8b561f3ab9faa198417d523d2030d26e4f7abd9070a18866c824e7df4b",
     "pipeline/guidance/registry.json": "daa1f76df2653b6a0151a847f720cb3f79de1133c9fa140bb558963564221a31",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
@@ -50145,10 +50381,11 @@
     "src/appsec_review/config/inference_review.py": "b144e2fc8a986d387c0e1177ca625ff0d0b7f12574251abd026e99d5bcb2a88e",
     "src/appsec_review/config/inference_settings.py": "27f5f59a46ec526c3a45b83a4d149b08909dbf7ce111f4969973b80aa9a91c06",
     "src/appsec_review/config/limits.py": "52b08058aafd0fdcd110c4008026d970b8d3d75727fd56126f68f89ce7a8cc61",
-    "src/appsec_review/config/loader.py": "ebf93cbe9f9cdf9b747a2e3d133d85a3d368cd47ff4443a8a3f1904c67174abc",
+    "src/appsec_review/config/linked_binary_index.py": "052df8f6f51d910a1c94c11abb4c9ed4090640bbefa3334c37dcea98b8cf2ee3",
+    "src/appsec_review/config/loader.py": "d6d7febc2f16a80c6369f2bfc7ecb1b831e03c9f4d02f0ec92fb715af44023ba",
     "src/appsec_review/config/native_dagster.py": "b1be8153fa77a1a565ceff7449adc5a2e01adc031ce356abaf50c0d26bbc3bb7",
     "src/appsec_review/config/native_engine.py": "b21229a3ffafb5e87e4f339b7b0e6dc3489ee6611bc06c348e310da09d189fab",
-    "src/appsec_review/config/operational.py": "0d66c509ca09581b64814a1bb74a182f7574e87a579055e795b26c6d1f6c7dd5",
+    "src/appsec_review/config/operational.py": "40e030a741f3808a497e4f00fd07753a3b9b319abb4e93726eba4aaf04df237d",
     "src/appsec_review/config/owasp.py": "010185af44cfc61a1e25e6ee3d99a92dcaa0e15f52775e0bcdf2687441e4ac6f",
     "src/appsec_review/config/remediation.py": "6d855007e0d34fb7ed3cfc25953978844128594ec89c256080fe86b18af35cc3",
     "src/appsec_review/config/risk_exceptions.py": "d71b54b9baf2be4e813f9cbb8601616db0401d27a0298c8bd176a7b6f8dbd23d",
@@ -50246,7 +50483,7 @@
     "src/appsec_review/indexing/document_interfaces.py": "ae0404eb89045bef225941925832e7e91f7ee2b11226a8d325f0d117c5319dde",
     "src/appsec_review/indexing/fts_worker.py": "a818fe49bac184fce472bda729f43029a3301bb2e00f0d7e63afcb2f32068ce1",
     "src/appsec_review/indexing/history_coverage.py": "737d828489faa971137e364a4f9c26f3d3d9695d4c981573b3d9990a4424087b",
-    "src/appsec_review/indexing/input_matrix.py": "6c19fad070d18df6c8606ab9aea9b288b18d7a1c4f6aafbe30abce3e806a338c",
+    "src/appsec_review/indexing/input_matrix.py": "e136db5378619d78bb4442feed2d3a9a2263ad5ae0754c3d8e6e5905fd9d6bf7",
     "src/appsec_review/indexing/inventory.py": "c7d0f8051ea9f908de297a4f04a99694fd1ef8eecf820d26d9d0e75a63ad090a",
     "src/appsec_review/indexing/links.py": "8f28fcf4c94d2784c098fc85ffd9ad0d53b3fb2e7c83461678aaa253cbda4540",
     "src/appsec_review/indexing/matrix.py": "b8ee2fde70c0f23bdc30022809daadc4a2f683ebd4af7dd9e40280390338488c",
@@ -50281,7 +50518,7 @@
     "src/appsec_review/jobs/accepted_review.py": "f93da39d4fddb782e37f8831eb45a7e121ddc5f75f0dd7f6e5aab248a7fef5cb",
     "src/appsec_review/jobs/archives.py": "ab8e1dfae43f48a528c3660065ef1057d8544f9ff40250b9f5abfe0d8a439dee",
     "src/appsec_review/jobs/artifact_kinds.py": "876074b46762d992707a7abfea80942cd8f16a10b8687763b60fdfa88cf365db",
-    "src/appsec_review/jobs/artifacts.py": "05745ab5af2ad06fd295b799de8e742171167893f168c49051ff21e650bc5d89",
+    "src/appsec_review/jobs/artifacts.py": "2b924d5b3c51c967920ae8d50e00bfcab93a0f6564df75c0144d35a05e05a593",
     "src/appsec_review/jobs/bitcode_target.py": "bcb7268502b63de3f571ff5d09988cc36ead5b845ec313c626b124c098872e46",
     "src/appsec_review/jobs/bound_artifacts.py": "bee6e2cee3a2d16d3d0696b8d95d73b05aa629f9bfbb2db92d92fec839371bf6",
     "src/appsec_review/jobs/build_bookkeeping.py": "f0a7a5e9bf3eaf21dbfb33f9d60888727f5f99a5fa3628fc244e8dad36deda88",
@@ -50491,6 +50728,11 @@
     "src/appsec_review/jobs/job_library_reachability/__init__.py": "ae502ecc1c82adfff6574671366b5de0a5296d00fd2b208b2a3d0479cb78a770",
     "src/appsec_review/jobs/job_library_reachability/job.py": "d2b3b49d95a0555c2dc0c1c9f36130f98aa27d9c1127e9bbdbdb17e469439c3a",
     "src/appsec_review/jobs/job_library_reachability/observations.py": "d6516ca2b23605f1a254ccd76bd6ee0a56cef5bbc1b88613424e522271eea33c",
+    "src/appsec_review/jobs/job_linked_binary_index/__init__.py": "ee718f3d6d061f9eef7c7e0434bf5e196c87699184fbc07a156e70050e29265d",
+    "src/appsec_review/jobs/job_linked_binary_index/container.py": "fdd0373ec7b72a9d56561d9e4ae5399242036bc36c1ab2ecac2c4eb4a0f2cef8",
+    "src/appsec_review/jobs/job_linked_binary_index/index_runner.py": "963a08d7eb9ed5e55eb9a06a4d03413df919203d7a2d4efc8e9e45635164c2c5",
+    "src/appsec_review/jobs/job_linked_binary_index/job.py": "ef01beeb95c2848e2eb26832eb358e216bd20d1eabcedbaaf861521447333062",
+    "src/appsec_review/jobs/job_linked_binary_index/selection.py": "1e6dfd53e9d0d731dcaab7f6054c93c61482ad07f84349b5ddae1c216c1ae5d6",
     "src/appsec_review/jobs/job_model_connectivity/__init__.py": "99bcf493a8cd73e2f88adfd9701f4445b2e7972e247457c7a33b970269c4b87a",
     "src/appsec_review/jobs/job_model_connectivity/job.py": "2d23b278e71bc0ab9bb76e414d177a85e5c5c5c62bbbb05ed16de0889a92fadb",
     "src/appsec_review/jobs/job_openvex_export/__init__.py": "bf176724e81877bbb0f0867a01e9544e1855da4afb1c0307b18420a6aa807b8a",
@@ -50536,10 +50778,12 @@
     "src/appsec_review/jobs/job_profile_data/job.py": "c0aa32c5efbef18f61aef79af410343716082792c246e1cceed16e0b37df9bc5",
     "src/appsec_review/jobs/job_profile_data/parsers.py": "6541e010bc846b339eb18ec2355443f784f82943bced4a8ff75f087b2b1c96d3",
     "src/appsec_review/jobs/job_program_reachability/__init__.py": "473da014a2a0adaa8f817e5968e9de4980f7dae25c2c4db0379ff7c9a50ea1c7",
-    "src/appsec_review/jobs/job_program_reachability/build.py": "c64ea5771f4f06243945ca571f283dc6edac09d230779e4ef83d7b98312eaf57",
-    "src/appsec_review/jobs/job_program_reachability/container.py": "d0e40daa06ec42c0dc92c4f0562948b0fc5a55ddb84c2aefd3fcba35135ab81a",
-    "src/appsec_review/jobs/job_program_reachability/importing.py": "72d42287c5d24a9654d57a5f85222581177f28aa07645bf863045a59436fe014",
-    "src/appsec_review/jobs/job_program_reachability/job.py": "19304a15ab5be4ca3b25c38acdc7c86be474a1670777875ee57a005b6402b3a9",
+    "src/appsec_review/jobs/job_program_reachability/add_evidence.py": "89f56f81275586061d358d04ef2b23781be804df715935190701dd104c0de088",
+    "src/appsec_review/jobs/job_program_reachability/build.py": "9f276d54f121504708db3ef53573925a9929bc013cac3917d31d17790ce4ea3d",
+    "src/appsec_review/jobs/job_program_reachability/container.py": "30d20c6436ccf507ec41dc19aca305776ab44a30cf55ca3593c62355e0611dd8",
+    "src/appsec_review/jobs/job_program_reachability/importing.py": "13cd4003aa37137988a69ef25b32298ddeda518de527a04d006980cc20dea3d6",
+    "src/appsec_review/jobs/job_program_reachability/job.py": "80c6142a5eca4bb557c465fb3fab67f027f71a4f1632cb43888d56cfc145c693",
+    "src/appsec_review/jobs/job_program_reachability/linked_binaries.py": "8cc91dae22d8124c1f01e0a09cc8d6bc859da9199a52f3340be68de12e883281",
     "src/appsec_review/jobs/job_program_reachability/pack_runner.py": "354ec42ca91d587ce0533b789cb1921f87dae90c3301ab9b63b045395e18cf78",
     "src/appsec_review/jobs/job_program_reachability/queries.py": "a6e581f3e541d2052b1c283969e55cc8a5e6808e9e0937241073bb06e3f93061",
     "src/appsec_review/jobs/job_project_build/__init__.py": "f215fd0d217c319061c3ea7eda2eddcd9f39c5feadc490da81fdd5312edc5738",
@@ -50673,7 +50917,7 @@
     "src/appsec_review/jobs/job_tree_sitter_ast/projection.py": "f50fe289a7f9b8206425a725cb7a44dcad6ffbe928a5efe6e4b671485c43baba",
     "src/appsec_review/jobs/job_tree_sitter_ast/scope_execution.py": "e16bc7ac67eb48fb9016c1022ddacb84b91cbdbe7c4866eaf4d13056e002077c",
     "src/appsec_review/jobs/library_reachability_view.py": "d5977982592cf398220cff240a42f454f6efc5c63584761d32c19b5dd69d0423",
-    "src/appsec_review/jobs/lost_jobs.py": "63bcd014be07e036a33bfb4f2f7903e48842041d1f00e3b6095392eb63d0715f",
+    "src/appsec_review/jobs/lost_jobs.py": "1571c55395076bd1f148a127733d61c41943c8b2d11df892770859bff6552b66",
     "src/appsec_review/jobs/precompiled_headers.py": "9f63604a18ca0b9e4e2691611a721ccc72de78980401848634c7ecd48f8ac6c7",
     "src/appsec_review/jobs/project_sources.py": "91e860d1674e9be47981a23ee6ae4485035f1bb9a69f0f08754797a7fbf9de33",
     "src/appsec_review/jobs/review_scope_view.py": "99f883439a8c08f9a52a8c5004fdf4318f46a5f2ec5579e59c7bceba6c8f3837",
@@ -50872,7 +51116,7 @@
     "src/appsec_review/reachability/declared.py": "2ef6c2680ff8bd3837a56fd184e7ffc9a2198d8bb3e45bfb166ca70a39242ce7",
     "src/appsec_review/reachability/evidence.py": "5c20e2f74f2104e1bbc3425246225ae06d5ea61f3e2dd19f89dfce5f06063a87",
     "src/appsec_review/reachability/export.py": "d0621a244affb973e1db5a9c582191e1e141aac05ae7ed4c6fd8bd43ae0deeb4",
-    "src/appsec_review/reachability/identity.py": "86e99cb1e2941dbc16926c860ead39929595e3b7fa9d6fa1592af8545ec101b3",
+    "src/appsec_review/reachability/identity.py": "155df03f13861dbc1bf898837e2ba48a3731d182df650091868339ae38be149a",
     "src/appsec_review/reachability/macros.py": "06ecdcad1652a412cba9044e4a1a0a676646c2ddc7d554d9cdad8fc97545724b",
     "src/appsec_review/reachability/outside.py": "298ab17e20c00efad62624eb61c7c85d8a50267ecf68d1db08a993550f8df14f",
     "src/appsec_review/reachability/pack.py": "902d3e168ca863fba92a27f011008df345b11d089463ce3d08ebf53ca029a124",
@@ -50880,6 +51124,7 @@
     "src/appsec_review/reachability/prebuilt.py": "5c6e17e59216ffd57b705337bc297efb6762b10df263c0672ffcf477e480190e",
     "src/appsec_review/reachability/published.py": "f5fc65b00a6e603cc064f1b18e1a6fa99214f6fbbe22befcf5582c13185c0a08",
     "src/appsec_review/reachability/query.py": "b2897d9a5c37c91a0724fc76d96f311b833548159fc3955dc7bccb27ae7fa805",
+    "src/appsec_review/reachability/recorded_index.py": "e25103851f84e85e7169eed1122c76af33b497c5c041b708854a87674ff30db1",
     "src/appsec_review/reachability/store.py": "11557486819751870c5d6d1d78f7d79208b7ebd99934527e42e2fe63fe3a4e6f",
     "src/appsec_review/reachability/sweep.py": "ee91105a12f47b24e23a501edd12a0e4180c596f7d461fce9c0a593488585ce0",
     "src/appsec_review/reachability/tables.py": "9214b5cc91aa75c9146acb076bd2501b8a184671da16428fe234ba968cca411e",
@@ -50941,7 +51186,7 @@
     "src/appsec_review/reporting/smoke_scorecard.py": "92c0879fef98590e446eaf50341a46c594a3cae612a8c386ced76050d238f93e",
     "src/appsec_review/reporting/sources.py": "2b0ceb4f10ec7234f89b0e814b8a15bf60c36277a6e924f8a7f4b2282a3c3fb8",
     "src/appsec_review/reporting/suite/__init__.py": "2153485e84c7de6fc2eab2a707488457039044e6205d36828e825eb7262665c0",
-    "src/appsec_review/reporting/suite/_common.py": "d30870d30c00d581943897a880523d74895394a1c5436bd75686d3cc504678ad",
+    "src/appsec_review/reporting/suite/_common.py": "387f800d53b1208c98a5d367adc53b9b5d7705e7f4d3dd13a50e93efbbffea6e",
     "src/appsec_review/reporting/suite/_run_extractor.py": "d338e5393ed9281f62883f72a79e2f802f0f4d6ab8596917ca63d95d58190750",
     "src/appsec_review/reporting/suite/developer_workbench.py": "f97260438727fe8b6f35da3ca34a6c866b69f9fd4c71854bb876fd509acfff1b",
     "src/appsec_review/reporting/suite/lean_verification.py": "f5e3d928f4c43313ce550e8aae31c9b88bd5975bfa951a92c9e9eb96c540716a",
@@ -51172,7 +51417,7 @@
     "src/appsec_review/runtime/long_queue.py": "9d2f50ff892bc20ad5c0bde237c5679492a74226dff698a98bf712055e25e309",
     "src/appsec_review/runtime/oom_guard.py": "a69d4409c3e1b58164225548bf05d1be9dabb19c60a4340db3ee2e370709310e",
     "src/appsec_review/runtime/plan.py": "c78999d58efb92fda76b294dc6806ef0f5b819a53e32340b0090236782638116",
-    "src/appsec_review/runtime/registry.py": "ba0a65a47dd0b19769601a9c4ccc26a40e557f80e1793eed85ebfc896d4ef7c7",
+    "src/appsec_review/runtime/registry.py": "b7f84ac20b05fe1268778bdf6d077d6fbad71502aa1149f633d8519912fa92bf",
     "src/appsec_review/runtime/release.py": "cccf1a40856ab013eda36d22a31c2cf4f2743a24ec12d848669100f281a73c97",
     "src/appsec_review/runtime/release_cli.py": "4bff24882aaf404579f1ec3dff029059e2552be245ff017b0f61590ea7887150",
     "src/appsec_review/runtime/repair.py": "904c5d03cb3600b2cba32b7765f5c4f77a630177966477d15a5eda7b017910c5",
@@ -51259,7 +51504,7 @@
     "src/appsec_review/threat_model/view.py": "142f56be307d3460601d750af2c8cbc5228c237735645f41c1ad35200e8357b1",
     "src/appsec_review/tool_inputs.py": "e6bad441b866f9319ea92b1b23e786c692fccfa0f63f8e87ef53f52b139dbe2d",
     "tests/acceptance_review_stages.py": "4ebdaf2e6a7c9918d38ee55194962a8ab8472b4aa72d24fbd4eb322b670c57d1",
-    "tests/job-test-map.json": "80cff98a64fa0e4ab82f6e59cb1917a31e8c7e7aecf7db8647f5ebeb4a35d855"
+    "tests/job-test-map.json": "caf7269fe05a714f7943d5881210c1fe358ce19702376d649d36818faa4df5d4"
   },
   "tool_policy": {
     "disable_grype": true,

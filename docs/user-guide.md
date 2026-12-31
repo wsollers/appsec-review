@@ -99,6 +99,8 @@ classes:
   runs on a finished run with `scripts/library-reachability.sh`.
   [`job_program_reachability`](operations/job_program_reachability.md) prepares, for each C++ database, what the check needs
   that decides which issues untrusted input can reach. The review stops before the paid part if that fails.
+  [`job_linked_binary_index`](operations/job_linked_binary_index.md) reads the linked binaries of a Windows build for it, and is off
+  until the host has the image for it.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,

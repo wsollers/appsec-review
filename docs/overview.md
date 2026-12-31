@@ -39,9 +39,10 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **57 jobs**: **55 `review_graph` declarations**,
+govern consumption. The checked-in recipe registers **58 jobs**: **56 `review_graph` declarations**,
 of which **50 are enabled** by default. Off by default are `job_cpg_analysis`, `job_svf_alias_analysis`,
-`job_library_reachability`, `job_results_repository_push` and `job_cbmc_analysis` (`--cbmc` turns the last one on); standalone
+`job_library_reachability`, `job_linked_binary_index`, `job_results_repository_push` and `job_cbmc_analysis` (`--cbmc` turns the last
+one on); standalone
 maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
 have separate dispatch boundaries.
 

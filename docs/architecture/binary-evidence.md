@@ -3,14 +3,17 @@ title: "Binary evidence"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: []
+jobs: ["job_linked_binary_index", "job_program_reachability"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Binary evidence
 
 The source analysis leaves some calls open: it can't tell where a function pointer or a virtual call goes. The linked binary
 sometimes can. `binary-evidence` turns an index of one binary into the
-[evidence that the reachability store loads](reachability-core.md#evidence-from-binaries). No job runs it yet.
+[evidence that the reachability store loads](reachability-core.md#evidence-from-binaries).
+
+In a review of a Windows build, [`job_linked_binary_index`](../operations/job_linked_binary_index.md) runs the tool and
+[`job_program_reachability`](../operations/job_program_reachability.md#binary-evidence) converts and loads the result. By hand:
 
 ```text
 peelf-index export --image server.dll --debug server.pdb --output INDEX
@@ -29,7 +32,12 @@ fewer functions can then be matched.
 | Module | What it knows |
 |---|---|
 | `reachability/peelf_index.py` | the tool's schema, and nothing about the store |
+| `reachability/recorded_index.py` | the small file that a review keeps of an index |
 | `reachability/binary_index.py` | how functions are matched and which rows may be written |
+
+**The recording.** An index of a large program has more than 10 GB. A review reads it once, in the container of the tool, and writes
+everything that the converter asks for into one packed file of less than a hundredth of that size. The converter gives the same rows
+from the recording as from the index. What the index can't be used for (see [below](#which-index-is-refused)) is refused there already.
 
 ## Matching functions
 

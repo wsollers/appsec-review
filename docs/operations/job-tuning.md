@@ -62,6 +62,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_lean_finding_verification` | 21 | [job_lean_finding_verification](job_lean_finding_verification.md#resume-and-invalidation) |
 | `job_lean_formalization` | 9 | [job_lean_formalization](job_lean_formalization.md#resume-and-invalidation) |
 | `job_library_reachability` | 3 | [job_library_reachability](job_library_reachability.md#settings) |
+| `job_linked_binary_index` | 16 | [job_linked_binary_index](job_linked_binary_index.md#settings) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |
 | `job_owasp_control_assessment` | 29 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |
