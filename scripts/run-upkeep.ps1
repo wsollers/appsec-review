@@ -11,7 +11,9 @@ Without switches it only shows what it would do. With -Apply it
 - checks that a review could start and writes a receipt.
 The last three happen only when they are needed. It refuses while the machine is in use or somebody
 placed a hold, and deletes or stops something only after nothing was running for -QuietMinutes.
-If a pass was cut off, only the next one with -Apply starts what is still off, and never during a review.
+If a pass was cut off, only the next one with -Apply or -Compact starts what is still off, and never during a review.
+With -Compact it only stops everything, compacts the WSL disk and starts what was running before. It then
+archives nothing and deletes no run and no image, even together with -Apply.
 No administrator rights are needed.
 See docs/operations/run-archive-and-disk-upkeep.md.
 .EXAMPLE
@@ -19,11 +21,14 @@ scripts\run-upkeep.ps1
 .EXAMPLE
 scripts\run-upkeep.ps1 -Apply
 .EXAMPLE
+scripts\run-upkeep.ps1 -Compact
+.EXAMPLE
 scripts\run-upkeep.ps1 -Restore 2026-01-02-0001
 #>
 [CmdletBinding()]
 param(
     [switch]$Apply,
+    [switch]$Compact,
     [switch]$Unattended,
     [uint32]$QuietMinutes = 15,
     [string[]]$Also = @(),
@@ -44,19 +49,25 @@ $KeepaliveTask = 'AppSec-Review-WSL-Keepalive'
 $StateFolder = Join-Path $env:LOCALAPPDATA 'AppSecReview\upkeep'
 $ConnectPauses = @(5, 15, 30, 60)
 $DiskWaitSeconds = 120  # WSL releases its disk a moment after it was shut down
+$ShutdownTries = 5      # other programs may start WSL again before its disk could be opened
 $Refusal = @()
+$Running = $null        # what the last check of WSL found: docker, stack
 $Selection = @($Also | ForEach-Object { '--also', $_ }) + @($Except | ForEach-Object { '--except', $_ })
 
-function Write-Step([string]$Text) { Write-Host "[run-upkeep] $Text" }
+function Write-Step([string]$Text) { Write-Host "[run-upkeep $(Get-Date -Format 'HH:mm:ss')] $Text" }
 
 function Format-GiB([double]$Bytes) { '{0:N1} GiB' -f ($Bytes / 1GB) }
 
-# Exists while Docker, WSL or the stack may be off because of a pass.
+# Exists while Docker, WSL or the stack may be off because of a pass, and says what has to be started again.
 function Get-RestartMarker { Join-Path $StateFolder 'restarting' }
 
 function Write-Json([string]$Path, $Value) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
-    [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    # After a power cut the marker has to be there completely or not at all.
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Value | ConvertTo-Json -Depth 8))
+    $file = [IO.FileStream]::new("$Path.new", 'Create', 'Write', 'None', 4096, 'WriteThrough')
+    try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+    Move-Item -Force -LiteralPath "$Path.new" -Destination $Path
 }
 
 function Read-Json([string]$Path) {
@@ -145,7 +156,7 @@ function Invoke-WithToken([scriptblock]$Action) {
     }
 }
 
-function Invoke-Compaction([string]$Path) {
+function Import-DiskFunction {
     # Windows' own disk function. Unlike diskpart it needs no administrator, and the disk is never
     # attached: only this process holds it, so it is free again however the process ends.
     if (-not ('AppSecReview.WslDisk' -as [type])) {
@@ -175,10 +186,18 @@ namespace AppSecReview {
 }
 '@
     }
+}
+
+function Invoke-Compaction([string]$Path) {
+    # False when somebody started WSL again before the disk could be opened. Once it is open, WSL can't start.
     $until = (Get-Date).AddSeconds($DiskWaitSeconds)
-    while (($code = [AppSecReview.WslDisk]::Compact($Path)) -eq 32 -and (Get-Date) -lt $until) { Start-Sleep -Seconds 5 }
-    if ($code -eq 32) { throw "$Path is still in use" }
+    while (($code = [AppSecReview.WslDisk]::Compact($Path)) -eq 32) {
+        if ((Invoke-Wsl @('--list', '--running', '--quiet')) -contains $Disk.Distro) { return $false }
+        if ((Get-Date) -ge $until) { throw "$Path is still in use" }
+        Start-Sleep -Milliseconds 50
+    }
     if ($code -ne 0) { throw "compacting $Path failed: $([ComponentModel.Win32Exception]::new($code).Message)" }
+    $true
 }
 
 function Get-OtherDistros {
@@ -191,6 +210,7 @@ function Test-InUse([uint32]$Minutes) {
     # What can't be checked counts as in use. The reasons are in $Refusal.
     $idle = Invoke-Upkeep (@('idle') + $(if ($Minutes) { @('--minutes', "$Minutes") }))
     if ($idle.Code -eq 3) { return $true }
+    if ($idle.Code -eq 0) { $script:Running = $idle.Result.running }
     $reason = if ($idle.Code -ne 0) { "it can't be checked whether WSL is in use: $($idle.Last)" } else {
         try {
             $others = Get-OtherDistros
@@ -209,35 +229,53 @@ function Stop-Wsl {
     if ($LASTEXITCODE -ne 0) { throw "wsl --shutdown failed with exit code $LASTEXITCODE" }
 }
 
+function Test-Keepalive {
+    $task = Get-ScheduledTask -TaskName $KeepaliveTask -ErrorAction SilentlyContinue
+    if ($task -and $task.State -eq 'Running') { return $true }
+    [bool](Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -match 'sleep infinity' })
+}
+
 function Start-Keepalive {
     # Without an open session WSL ends itself, and Docker with it.
     try {
         Start-ScheduledTask -TaskName $KeepaliveTask -ErrorAction Stop
         return
     } catch { }
-    $running = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -match 'sleep infinity' }
-    if (-not $running) {
+    if (-not (Test-Keepalive)) {
         Start-Process wsl.exe -ArgumentList '-d', $Disk.Distro, '--', 'sleep', 'infinity' -WindowStyle Hidden
     }
 }
 
-function Start-Everything {
-    # Each part is tried even when one before it failed. The marker goes as soon as all of it is up;
-    # that a review could not start yet is another problem.
+function Start-Again($Receipt) {
+    # Starts what the marker names; without a list, that is everything. Each part is tried even when one before
+    # it failed. The marker goes as soon as all of it is up; that a review could not start yet is another problem.
+    $before = try { (Read-Json (Get-RestartMarker)).before } catch { }
+    if (-not $before) { $before = [pscustomobject]@{ docker = $true; stack = $true; keepalive = $true } }
+    Write-Step "Starting WSL$(if ($before.docker) { ', Docker' })$(if ($before.stack) { ' and the Dagster stack' })"
     $problems = @()
-    $up = $false
     try {
-        $docker = Invoke-Linux @('systemctl', 'start', 'docker') -Root
-        if ($docker.Code -ne 0) { $problems += "Docker did not start: $($docker.Last)" }
+        $read = Invoke-Linux @('grep', '-m1', 'PRETTY_NAME', '/etc/os-release')
+        $Receipt.wsl_disk_readable = $read.Code -eq 0
+        if ($read.Code -ne 0) { $problems += "WSL can't read its disk: $($read.Last)" }
     } catch { $problems += "$_" }
-    try { Start-Keepalive } catch { $problems += "WSL will not stay open: $_" }
-    try {
-        $stack = Invoke-Upkeep @('start')
-        $up = -not $problems -and $stack.Result -and $stack.Result.up
-        if ($stack.Code -ne 0) { $problems += $stack.Last }
-    } catch { $problems += "$_" }
+    if ($before.docker) {
+        try {
+            $docker = Invoke-Linux @('systemctl', 'start', 'docker') -Root
+            if ($docker.Code -ne 0) { $problems += "Docker did not start: $($docker.Last)" }
+        } catch { $problems += "$_" }
+    }
+    if ($before.keepalive) { try { Start-Keepalive } catch { $problems += "WSL will not stay open: $_" } }
+    $up = -not $problems
+    if ($before.stack) {
+        try {
+            $stack = Invoke-Upkeep @('start')
+            $up = $up -and $stack.Result -and $stack.Result.up
+            if ($stack.Code -ne 0) { $problems += $stack.Last }
+        } catch { $problems += "$_"; $up = $false }
+    }
     if ($up) { Remove-Item -LiteralPath (Get-RestartMarker) -ErrorAction SilentlyContinue }
-    , $problems
+    $Receipt.problems += $problems
+    $Receipt.review_could_start = if ($before.stack) { -not $problems } else { 'not checked' }
 }
 
 function Invoke-Repair($Receipt) {
@@ -251,10 +289,7 @@ function Invoke-Repair($Receipt) {
         }
         return 'refused'
     }
-    Write-Step 'Starting what is still off'
-    $problems = Start-Everything
-    $Receipt.problems += $problems
-    $Receipt.review_could_start = -not $problems
+    Start-Again $Receipt
     # Docker or the stack needs a person first, and a review must not wait for hours of archiving.
     if (Test-Path -LiteralPath (Get-RestartMarker)) { 'failed' } else { 'done' }
 }
@@ -275,12 +310,16 @@ function Get-Room($Result) {
 function Invoke-DiskPass($Receipt, $Room) {
     # Returns 'refused' when something is in use; then Docker and WSL run as before.
     if (Test-InUse $QuietMinutes) { return 'refused' }
-    $images = Invoke-Upkeep @('images', '--apply')
-    if ($images.Code -eq 3) { return 'refused' }
-    if ($images.Code -ne 0) { $Receipt.problems += "images: $($images.Last)" }
-    if ($images.Result) { $Receipt.images = @($images.Result.images) }
+    if (-not $Compact) {
+        $images = Invoke-Upkeep @('images', '--apply')
+        if ($images.Code -eq 3) { return 'refused' }
+        if ($images.Code -ne 0) { $Receipt.problems += "images: $($images.Last)" }
+        if ($images.Result) { $Receipt.images = @($images.Result.images) }
+    }
 
-    Write-Json (Get-RestartMarker) @{ since = [DateTime]::UtcNow.ToString('o') }
+    # A full pass leaves the host ready for a review; -Compact leaves it as it was.
+    $before = if ($Compact) { @{ docker = $Running.docker; stack = $Running.stack; keepalive = Test-Keepalive } } else { $null }
+    Write-Json (Get-RestartMarker) @{ since = [DateTime]::UtcNow.ToString('o'); before = $before }
     $stopped = $true
     $outcome = 'done'
     $compacted = @{ ok = $false; empty_bytes = 0; at = [DateTime]::UtcNow.ToString('o') }
@@ -296,27 +335,29 @@ function Invoke-DiskPass($Receipt, $Room) {
         Write-Step 'Marking the empty space in the WSL disk'
         $trim = Invoke-Linux @('/usr/sbin/fstrim', '-av') -Root     # wsl --exec looks only in /bin and /usr/bin
         if ($trim.Code -ne 0) { throw "fstrim failed: $($trim.Last)" }
-        # Somebody may have started work since the first check; wsl --shutdown would end it.
-        if (Test-InUse 0) { $outcome = 'refused' } else {
+        Import-DiskFunction     # takes a second, and the disk has to be opened right after the shutdown
+        # The Copilot app, for example, starts WSL again a second after a shutdown.
+        foreach ($try in 1..$ShutdownTries) {
+            # Somebody may have started work since the first check; wsl --shutdown would end it.
+            if (Test-InUse 0) { $outcome = 'refused'; break }
             Write-Step "Compacting $($Disk.Path); WSL is off meanwhile, this can take more than an hour"
             Stop-Wsl
-            Invoke-Compaction $Disk.Path
+            if ($compacted.ok = Invoke-Compaction $Disk.Path) { break }
+            Write-Step 'Another program started WSL again before its disk could be opened'
+        }
+        if ($compacted.ok) {
             $size = (Get-Item -LiteralPath $Disk.Path).Length
-            $compacted.ok = $true
             $compacted.empty_bytes = [Math]::Max([long]0, $size - ($Room.Size - $Room.Empty))
             $Receipt.disk_after_bytes = $size
             $Receipt.disk_freed_bytes = $Room.Size - $size
             Write-Step "The disk file shrank from $(Format-GiB $Room.Size) to $(Format-GiB $size)"
-        }
+        } elseif ($outcome -eq 'done') { throw "another program started WSL again after each of $ShutdownTries shutdowns" }
     } catch {
         $Receipt.problems += "compaction: $_"
         Write-Step "FAILED: $_"
     } finally {
         if ($stopped) {
-            Write-Step 'Starting WSL, Docker and the Dagster stack'
-            $problems = Start-Everything
-            $Receipt.problems += $problems
-            $Receipt.review_could_start = -not $problems
+            Start-Again $Receipt
             if ($outcome -eq 'done') { Write-Json (Join-Path $StateFolder 'compaction.json') $compacted }
         }
     }
@@ -331,11 +372,17 @@ function Invoke-Pass {
     $receipt = [ordered]@{
         started_at = $started.ToString('o'); finished_at = $null; host = $env:COMPUTERNAME; distro = $Disk.Distro
         repository = $Repository; archived = @(); images = @(); disk = $Disk.Path; disk_before_bytes = $null
-        disk_after_bytes = $null; disk_freed_bytes = 0; review_could_start = $null; problems = @()
+        disk_after_bytes = $null; disk_freed_bytes = 0; wsl_disk_readable = $null; review_could_start = $null; problems = @()
     }
     $first = $null
     $outcome = if (Test-Path -LiteralPath (Get-RestartMarker)) { Invoke-Repair $receipt } else { 'done' }
-    if ($outcome -eq 'done') {
+    if ($outcome -eq 'done' -and $Compact) {
+        $first = Invoke-Upkeep @('idle')
+        if ($first.Code -eq 3) { $outcome = 'refused' } elseif ($first.Code -ne 0) {
+            $outcome = 'failed'
+            $receipt.problems += "it can't be checked whether WSL is in use: $($first.Last)"
+        }
+    } elseif ($outcome -eq 'done') {
         $archive = @('archive', '--apply', '--repository', $Repository, '--quiet-minutes', "$QuietMinutes") + $Selection
         $first = Invoke-WithToken { Invoke-Upkeep $archive }
         if ($first.Result) {
@@ -347,13 +394,14 @@ function Invoke-Pass {
 
     if ($outcome -eq 'done' -and $first.Result) {
         $room = Get-Room $first.Result
+        if ($Compact) { $room.Reason = 'you asked for it' }
         $receipt.disk_before_bytes = $room.Size
         $last = Read-Json (Join-Path $StateFolder 'compaction.json')
         if (-not $room.Reason) {
             Write-Step 'The WSL disk needs no compaction.'
         } elseif ($Unattended -and $last -and -not $last.ok) {
             # Otherwise every scheduled pass would switch WSL off again for nothing.
-            $receipt.problems += 'the last compaction failed; run scripts\run-upkeep.ps1 -Apply by hand to try again'
+            $receipt.problems += 'the last compaction failed; run scripts\run-upkeep.ps1 -Compact by hand to try again'
         } else {
             Write-Step "The WSL disk is compacted, because $($room.Reason)."
             $outcome = Invoke-DiskPass $receipt $room
@@ -412,9 +460,9 @@ function Invoke-Main {
     try { $lock = [IO.File]::Open((Join-Path $StateFolder 'lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { Write-Step 'refused: another pass is running'; return 3 }
     try {
-        if ($Apply -and -not $Restore -and -not $Schedule) { return Invoke-Pass }
+        if (($Apply -or $Compact) -and -not $Restore -and -not $Schedule) { return Invoke-Pass }
         if (Test-Path -LiteralPath (Get-RestartMarker)) {
-            Write-Step 'NOTE: an earlier pass was cut off after it stopped Docker or WSL. The next pass with -Apply starts what is still off.'
+            Write-Step 'NOTE: an earlier pass was cut off after it stopped Docker or WSL. The next pass with -Apply or -Compact starts what is still off.'
         }
         if ($Schedule) { Register-Upkeep } elseif ($Restore) {
             $command = @('restore', $Restore, '--repository', $Repository) + $(if ($Into) { @('--into', $Into) })

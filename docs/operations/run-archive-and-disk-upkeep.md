@@ -15,6 +15,7 @@ space back to Windows.
 ```powershell
 .\scripts\run-upkeep.ps1            # shows the runs, images and sizes; changes nothing
 .\scripts\run-upkeep.ps1 -Apply     # does it
+.\scripts\run-upkeep.ps1 -Compact   # only compacts the WSL disk; deletes nothing
 ```
 
 **It deletes nothing until you use `-Apply` or `-Schedule`.** It uploads no review until you have
@@ -35,7 +36,15 @@ Steps 4 to 7 run only when they are needed: when a pass has deleted a review or 
 compaction, or when the disk file holds more empty space than its drive has left. A run that only fetched
 feed data doesn't cause a compaction by itself.
 
-A compaction switches WSL off for everybody on the machine. On a disk of 900 GiB it took 67 minutes.
+`-Compact` does only steps 5 to 8, whether they are needed or not. It archives nothing, deletes no run and no
+image, and needs none of the settings below. It refuses while WSL is in use, like a full pass.
+
+A full pass leaves the machine ready for a review, so it also starts Docker and a stack that were off before.
+`-Compact` starts only what ran before. If the stack was off, the receipt says `not checked` for
+`review_could_start`. In both cases `wsl_disk_readable` says whether WSL started and could read its disk.
+
+A compaction switches WSL off for everybody on the machine. On a disk of 900 GiB it took 67 minutes. It needs no
+additional space on the drive: it moves blocks inside the disk file and then shortens the file.
 Packing runs at about 45 MB/s, plus the upload and the download.
 
 ## Set it up once
@@ -183,6 +192,10 @@ It also waits for 15 quiet minutes before each deletion and before the disk pass
 it shuts down WSL. When you start it by hand and know that nobody works in WSL, `-QuietMinutes 0` skips the wait,
 but not the checks. If the last check refuses, the stack has already been stopped and is started again.
 
+Some programs, for example the Copilot app, start WSL again as soon as it is shut down. If one of them is faster
+than the compaction, the pass repeats the last check and shuts WSL down again, up to five times. Once the
+compaction has the disk file, WSL can't start until it is finished; such a program shows errors meanwhile.
+
 The script can't see a chat that thinks longer than that between two commands. **If your work
 must not be interrupted, or Docker must stay off, place a hold:**
 
@@ -191,17 +204,17 @@ mkdir -p ~/.config/appsec-review/upkeep/holds
 echo "Measuring until noon" > ~/.config/appsec-review/upkeep/holds/<your name>
 ```
 
-Delete the file when you are done. After a compaction, Docker and the stack are started even if they were off
-before.
+Delete the file when you are done.
 
 ## After a failure
 
-WSL, Docker and the stack are started again after every failure. The disk file is never attached, so nothing has
-to be detached.
+What the pass stopped is started again after every failure. The disk file is never attached, so nothing has to be
+detached.
 
 **After a power cut or restart during a compaction, Docker and the stack may stay off until the next pass.** The
-scheduled task does that within an hour after you sign in. Without the task, run
-`.\scripts\run-upkeep.ps1 -Apply`. Every other call only says that an earlier pass was cut off.
+scheduled task does that within an hour after you sign in. Without the task, run the script again with `-Apply` or
+`-Compact`. Both first start what the cut-off pass was going to start. Every other call only says that an earlier
+pass was cut off.
 
 Before the pass starts anything, it checks that no review is active, and it leaves a stack alone that is already
 running. If it can't tell, it starts nothing and refuses. That happens when only a part of the stack runs: look at
@@ -212,7 +225,7 @@ The next pass continues an interrupted upload, unless the run has changed since.
 deletion, unless the run has a `KEEP` file by now. It then deletes only files that are in the archive with the
 same content. Everything else stays; the output, the receipt and `not_archived` in `ARCHIVED.json` name it.
 
-After a failed compaction the scheduled pass doesn't try again by itself; run `-Apply` by hand.
+After a failed compaction the scheduled pass doesn't try again by itself; run `-Compact` by hand.
 
 Receipts are in `%LOCALAPPDATA%\AppSecReview\upkeep`. `last-check.json` is the latest pass that changed
 nothing. Exit codes: 0 done, 1 failed, 3 refused.
@@ -246,6 +259,7 @@ For a single part, download its zip file from the release and open it.
 | `-QuietMinutes` | 15 | quiet time before a pass deletes a run or stops WSL |
 | `$ConnectPauses` in `run-upkeep.ps1` | 5, 15, 30, 60 | seconds between attempts to reach WSL |
 | `$DiskWaitSeconds` in `run-upkeep.ps1` | 120 | how long WSL may take to release its disk file |
+| `$ShutdownTries` in `run-upkeep.ps1` | 5 | how often WSL is shut down when another program starts it again |
 | `PART_BYTES` in `run-upkeep.py` | 2,000,000,000 | size at which a new zip file starts |
 | `RETRY_SECONDS` in `run-upkeep.py` | 5, 30, 120 | seconds between attempts to reach GitHub |
 | `--work-dir` of `run-upkeep.py` | the Windows drive with the most free space | folder for the zip file in transit |

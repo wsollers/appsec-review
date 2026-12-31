@@ -1674,7 +1674,8 @@ def command_images(args: argparse.Namespace) -> int:
 
 def command_idle(args: argparse.Namespace) -> int:
     stay_idle(args.minutes)
-    write_result(args, {})
+    docker_on = docker_is_on()
+    write_result(args, {"running": {"docker": docker_on, "stack": docker_on and stack_checkout(False) is not None}})
     say("Nothing is running here.")
     return OK
 
@@ -1692,7 +1693,10 @@ def command_stop(args: argparse.Namespace) -> int:
         if result.returncode == REFUSED:
             raise Refused(problem)
         # Half stopped, its guard could no longer tell whether a review is active, and nothing would start it again.
-        start_stack(checkout)
+        try:
+            start_stack(checkout)
+        except UpkeepError as error:
+            raise UpkeepError(f"{problem}; then {error}") from error
         raise UpkeepError(problem)
     return OK
 

@@ -1079,6 +1079,25 @@ def test_a_stack_that_was_only_half_stopped_is_started_again(world: World, monke
     assert (world.root / "calls").read_text().splitlines() == [GUARD, "stack-stop.sh ", STATUS, START]
 
 
+def test_both_reasons_are_named_when_a_half_stopped_stack_does_not_start(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    stack(world, monkeypatch, {"stack-stop.sh": '[ "$1" ] || { echo "the webserver hangs"; exit 1; }',
+                               "stack-start.sh": "echo 'no space'; exit 1"})
+    assert world.run("stop") == 1
+    said = capsys.readouterr().err
+    assert "was not stopped: the webserver hangs; then the Dagster stack did not start: no space" in said
+
+
+@pytest.mark.parametrize(("docker", "stack_up"), [(False, False), (True, False), (True, True)])
+def test_idle_says_what_runs(world: World, monkeypatch: pytest.MonkeyPatch, docker: bool, stack_up: bool) -> None:
+    if docker:
+        stack(world, monkeypatch, {})
+        if not stack_up:
+            fake_docker(world, monkeypatch, {"ps": ""})
+    assert world.run("idle") == 0
+    assert world.result()["running"] == {"docker": docker, "stack": stack_up}
+
+
 def test_zip_files_open_on_their_own(world: World, tmp_path: Path) -> None:
     make_run(world)
     assert world.run("archive", "--apply") == 0

@@ -29,6 +29,8 @@ $DiskWaitSeconds = 0
 $ConnectPauses = @(0)
 $Calls = [Collections.Generic.List[string]]::new()
 $Answers = @{}
+$Running = @{ docker = $true; stack = $true }        # what "idle" finds in WSL
+$LostTo = 0                                          # shutdowns after which another program starts WSL again
 $Archived = @{ archived = @(); failed = @(); used_bytes = 1GB; compaction_due = $true; outstanding = 0 }
 
 function Get-Answer([string]$Call) {
@@ -42,7 +44,8 @@ function Get-Answer([string]$Call) {
 function Invoke-Upkeep([string[]]$Arguments) {
     $code = Get-Answer ($Arguments -join ' ')
     if ($code -eq 3) { $script:Refusal = @("refused: $($Arguments[0])") }
-    $result = switch ($Arguments[0]) { 'archive' { $Archived } 'images' { @{ images = @() } } 'start' { @{ up = $true } } default { @{} } }
+    $result = switch ($Arguments[0]) { 'archive' { $Archived } 'images' { @{ images = @() } } 'start' { @{ up = $true } }
+        default { @{ used_bytes = 1GB; compaction_due = $false; running = $Running } } }
     [pscustomobject]@{ Code = $code; Last = "last line of $($Arguments[0])"
         Result = $(if ($code -ne 3) { $result | ConvertTo-Json -Depth 5 | ConvertFrom-Json }) }
 }
@@ -51,15 +54,21 @@ function Invoke-Linux([string[]]$Command, [switch]$Root) {
 }
 function Get-OtherDistros { }
 function Stop-Wsl { $null = Get-Answer 'shutdown' }
+function Test-Keepalive { $true }
 function Start-Keepalive { $null = Get-Answer 'keepalive' }
+function Import-DiskFunction { }
 function Invoke-Compaction([string]$Path) {
     $null = Get-Answer 'compact'
+    if (@($Calls -eq 'compact').Count -le $LostTo) { return $false }
     $file = [IO.File]::OpenWrite($Path)
     try { $file.SetLength(4GB) } finally { $file.Dispose() }
+    $true
 }
 """
 STOPPING = ["stop", "systemctl stop docker.socket docker containerd", "/usr/sbin/fstrim -av", "idle", "shutdown", "compact"]
-STARTING = ["systemctl start docker", "keepalive", "start"]
+READ = "grep -m1 PRETTY_NAME /etc/os-release"
+STARTING = [READ, "systemctl start docker", "keepalive", "start"]
+DONE = "bash -c rm -f ~/.config/appsec-review/upkeep/compaction-due"
 REPOSITORY = "--repository william-sollers_xbox/appsec-review-run-data"
 ARCHIVE = f"archive --apply {REPOSITORY} --quiet-minutes 15"
 QUIET = "idle --minutes 15"
@@ -99,13 +108,86 @@ def receipts(root: Path) -> list[dict[str, Any]]:
 def test_a_full_pass_compacts_and_starts_everything_again(powershell: Callable[..., Any], tmp_path: Path) -> None:
     done = powershell("$Archived.archived = @(@{ run = 'appsec-review/2026-01-02-0001' }); $Out = Invoke-Main")
     assert done["out"] == 0
-    assert done["calls"] == [ARCHIVE, QUIET, "images --apply", *STOPPING, *STARTING,
-                             "bash -c rm -f ~/.config/appsec-review/upkeep/compaction-due"]
+    assert done["calls"] == [ARCHIVE, QUIET, "images --apply", *STOPPING, *STARTING, DONE]
     (receipt,) = receipts(tmp_path)
     assert (receipt["outcome"], receipt["review_could_start"], receipt["problems"]) == ("done", True, [])
     assert (receipt["disk_before_bytes"], receipt["disk_freed_bytes"]) == (6 * GIB, 2 * GIB)
     assert receipt["archived"] == [{"run": "appsec-review/2026-01-02-0001"}]
     assert not (tmp_path / "state/restarting").exists()
+
+
+@pytest.mark.parametrize("switches", ["-Compact", "-Compact -Apply"])
+def test_the_disk_alone_can_be_compacted(powershell: Callable[..., Any], tmp_path: Path, switches: str) -> None:
+    """It asks only about work in WSL, and neither the archive nor the image step is reached."""
+    done = powershell("$Out = Invoke-Main", switches)
+    assert done["out"] == 0
+    assert done["calls"] == ["idle", QUIET, *STOPPING, *STARTING, DONE]
+    (receipt,) = receipts(tmp_path)
+    assert (receipt["outcome"], receipt["disk_freed_bytes"], receipt["review_could_start"]) == ("done", 2 * GIB, True)
+    assert not receipt["archived"] and not receipt["images"]
+
+
+BEFORE = [
+    ("$Running.docker = $false; $Running.stack = $false; function Test-Keepalive { $false }", [READ]),
+    ("$Running.stack = $false", [READ, "systemctl start docker", "keepalive"]),
+    ("", STARTING),
+]
+
+
+@pytest.mark.parametrize(("before", "starting"), BEFORE, ids=["all-off", "stack-off", "all-on"])
+@pytest.mark.parametrize("then", [None, "-Compact", "-Apply"], ids=["in-one-go", "cut-off-then-compact", "cut-off-then-apply"])
+def test_compacting_alone_starts_only_what_ran_before(powershell: Callable[..., Any], tmp_path: Path, before: str,
+                                                      starting: list[str], then: str | None) -> None:
+    """Also after a cut, when nothing but the marker still knows what ran."""
+    if then is None:
+        done = powershell(f"{before}; $Out = Invoke-Main", "-Compact")
+        assert done["calls"] == ["idle", QUIET, *STOPPING, *starting, DONE]
+        (receipt,) = receipts(tmp_path)
+    else:
+        cut = powershell(f"""{before}
+function Stop-Wsl {{ [IO.File]::Copy((Get-RestartMarker), '@ROOT@\\saved'); throw 'cut off' }}
+$Out = Invoke-Main""", "-Compact")
+        assert cut["out"] == 1
+        shutil.move(tmp_path / "saved", tmp_path / "state/restarting")
+        for old in (tmp_path / "state").glob("receipt-*.json"):
+            old.unlink()
+        done = powershell(f"$Running = @{{ docker = $false; stack = $false }}; $Answers['idle'] = 3; $Answers['{ARCHIVE}'] = 3; $Out = Invoke-Main", then)
+        assert done["out"] == 3 and done["calls"] == ["start --check", *starting, "idle" if then == "-Compact" else ARCHIVE]
+        (receipt,) = receipts(tmp_path)
+    assert receipt["wsl_disk_readable"] is True and not receipt["problems"]
+    assert receipt["review_could_start"] == (True if "start" in starting else "not checked")
+    assert not (tmp_path / "state/restarting").exists()
+
+
+def test_a_disk_that_cannot_be_read_afterwards_is_a_problem(powershell: Callable[..., Any], tmp_path: Path) -> None:
+    done = powershell(f"$Running.docker = $false; $Running.stack = $false; $Answers['{READ}'] = 1; $Out = Invoke-Main", "-Compact")
+    assert done["out"] == 1 and (tmp_path / "state/restarting").exists()
+    (receipt,) = receipts(tmp_path)
+    assert receipt["wsl_disk_readable"] is False and receipt["problems"] == ["WSL can't read its disk: last line of grep"]
+
+
+AGAIN = ["idle", "shutdown", "compact"]
+
+
+@pytest.mark.parametrize(("change", "calls", "code", "said"), [
+    ("$LostTo = 2", [*AGAIN, *AGAIN, *AGAIN], 0, "Another program started WSL again"),
+    ("$LostTo = 99", [*AGAIN] * 5, 1, "another program started WSL again after each of 5 shutdowns"),
+    ("$LostTo = 99; $answer = ${function:Get-Answer}; function Get-Answer([string]$Call) { & $answer $Call; "
+     "if ($Call -eq 'compact') { $Answers['idle'] = 3 } }", [*AGAIN, "idle"], 3, "refused"),
+], ids=["wins-later", "never-wins", "works-by-then"])
+def test_wsl_that_somebody_starts_again_is_shut_down_again(powershell: Callable[..., Any], tmp_path: Path, change: str,
+                                                           calls: list[str], code: int, said: str) -> None:
+    done = powershell(f"{change}; $Out = Invoke-Main", "-Compact")
+    assert done["out"] == code and said in done["shown"]
+    assert done["calls"] == ["idle", QUIET, *STOPPING[:3], *calls, *STARTING, *([DONE] if code == 0 else [])]
+    (receipt,) = receipts(tmp_path)
+    assert receipt["outcome"] == {0: "done", 1: "failed", 3: "refused"}[code]
+
+
+@pytest.mark.parametrize(("answer", "code"), [(3, 3), (1, 1)], ids=["in-use", "unknown"])
+def test_the_disk_alone_is_not_compacted_while_wsl_is_in_use(powershell: Callable[..., Any], answer: int, code: int) -> None:
+    done = powershell(f"$Answers['idle'] = {answer}; $Out = Invoke-Main", "-Compact")
+    assert done["out"] == code and done["calls"] == ["idle"]
 
 
 @pytest.mark.parametrize(("broken", "answer", "problem"), [
@@ -119,7 +201,7 @@ def test_after_a_failure_everything_is_started_again(powershell: Callable[..., A
                                                      answer: str, problem: str) -> None:
     done = powershell(f"$Answers['{broken}'] = {answer}; $Out = Invoke-Main")
     assert done["out"] == 1
-    assert done["calls"][-3:] == STARTING and "compact" not in done["calls"][done["calls"].index(broken) + 1:]
+    assert done["calls"][-len(STARTING):] == STARTING and "compact" not in done["calls"][done["calls"].index(broken) + 1:]
     (receipt,) = receipts(tmp_path)
     assert receipt["problems"] == [f"compaction: {problem}"] and receipt["review_could_start"] is True
 
@@ -425,12 +507,17 @@ public static class NewDisk {
 '@
 $path = '@ROOT@\real.vhdx'
 $Out = @([NewDisk]::Create($path))
-Invoke-Compaction $path
+Import-DiskFunction
+$null = Invoke-Compaction $path
 $held = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+function Invoke-Wsl { }
 try { Invoke-Compaction $path } catch { $Out += "$_" }
+function Invoke-Wsl { 'Test' }
+$Out += Invoke-Compaction $path
 $held.Dispose()
-Invoke-Compaction $path
+$Out += Invoke-Compaction $path
 try { Invoke-Compaction '@ROOT@\missing.vhdx' } catch { $Out += "$_" }
 """)
-    created, in_use, missing = done["out"]
+    created, in_use, restarted, compacted, missing = done["out"]
     assert created == 0 and in_use.endswith("real.vhdx is still in use") and "missing.vhdx failed: " in missing
+    assert restarted is False and compacted is True
