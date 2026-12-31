@@ -518,7 +518,7 @@ def test_owasp_direct_assessor_and_independent_reviewer_3_attempt_remediation(
         packages=[pkg],
         settings=settings,
         worker_profile=profile,
-        reviewer_profile=profile,
+        reviewer_profile={**profile, "model": "claude-sonnet-5-5"},  # a review by the same model is not independent
         resolver=resolver,
         infer=scripted_owasp_infer,
         independent=True,
@@ -538,6 +538,7 @@ def test_owasp_direct_assessor_and_independent_reviewer_3_attempt_remediation(
         assert set(p2["repair"]["expected_response_contract"]["enumerated_fields"]["outcome"]["meanings"]) == {
             "satisfied",
             "not_satisfied",
+            "not_applicable",
             "cannot_verify",
         }
         p3 = review_prompt(rcalls[3], include_guidance=False)

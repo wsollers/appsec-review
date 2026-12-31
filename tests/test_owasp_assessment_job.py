@@ -397,7 +397,14 @@ def test_benign_source_is_scoped_counterevidence_not_component_safety(tmp_path):
         if entry["role"] == "control_context" and entry["control_assessment"]["control_status"] == "satisfied"
     ]
     assert effective and all(not assessment["lead_eligible"] for assessment in effective)
-    assert any(assessment["obligations"] == json.loads(json.dumps(row["obligations"])) for assessment in effective)
+    # The package carries a short form; its reference leads to the whole row with every obligation.
+    for assessment in effective:
+        reference = assessment["workbench_reference"]
+        assert file_sha256(fixture.run_root / reference["path"]) == reference["sha256"]
+        records = json.loads((fixture.run_root / reference["path"]).read_text())["records"]
+        [full] = [record for record in records if record["row_id"] == reference["row_id"]]
+        assert full["row_id"] == row["row_id"]
+        assert full["obligations"] == json.loads(json.dumps(row["obligations"]))
     assert any(entry["control_assessment"]["control_status"] == "satisfied"
                for view in downstream.views.values() for entry in view.document["other_context"]
                if entry.get("role") == "control_context")
@@ -637,10 +644,15 @@ def test_actual_malformed_model_proposal_is_an_explicit_unresolved_gap(tmp_path)
 
 @pytest.mark.parametrize("budget", ["max_input_tokens", "max_output_tokens"])
 def test_model_budget_exhaustion_cannot_simulate_assessment(tmp_path, budget):
+    class Truncated(ScriptedAssessment):
+        def __call__(self, request, *, timeout_seconds):
+            result = super().__call__(request, timeout_seconds=timeout_seconds)
+            return replace(result, proposal={**result.proposal, "results": []})
+
     fixture = accepted_fixture(tmp_path)
     profile = dict(_base_app_config().job("job_owasp_control_assessment").settings["model"])
     profile[budget] = 1
-    transport = ScriptedAssessment()
+    transport = Truncated()  # a complete answer over the output limit is kept
     outputs = execute(fixture, transport, model=profile, max_batches=256)
     row = sql_row(outputs)
     assert row["control_status"] == "cannot_verify" and not row["lead_eligible"]

@@ -772,7 +772,7 @@ def test_owasp_evidence_clamps_treesitter_trailing_newline_end_line(
             },
             {
                 "identity": sym_id.value,
-                "kind": "symbol",
+                "kind": "sink_site",  # a plain symbol is no hint for a subject
                 "index": "analysis",
                 "shard_id": "default",
                 "payload": {"name": "lookup"},
