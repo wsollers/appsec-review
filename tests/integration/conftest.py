@@ -891,7 +891,8 @@ def _install_group_b2_patches() -> None:
             return _fsha(m_path)
 
         def _patched_mrm(
-            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None,
+            index_optional=False,
         ):
             adjusted = []
             for a in consumes:
@@ -908,14 +909,17 @@ def _install_group_b2_patches() -> None:
                 adjusted.append(a2)
             try:
                 m_path, m_sha, m_snap = _orig_mrm(
-                    run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted, snapshot=snapshot
+                    run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted, snapshot=snapshot,
+                    index_optional=index_optional,
                 )
             except (FileNotFoundError, ValueError, RuntimeError, OSError):
                 if consumes and (Path(run_root) / "data" / "indexes" / "latest.json").is_file():
                     m_path, m_sha, m_snap = None, None, "none"
                 else:
                     raise
-            if m_path is None and consumes and (Path(run_root) / "data" / "indexes" / "latest.json").is_file():
+            if m_path is None and consumes and not index_optional and (
+                Path(run_root) / "data" / "indexes" / "latest.json"
+            ).is_file():
                 from appsec_review.retrieval.core import resolve_accepted_manifest as _ram
                 try:
                     acc_path, acc_sha = _ram(Path(run_root).resolve())
@@ -1577,11 +1581,13 @@ def _install_fixture_sqlite_hydration_patch() -> None:
     _orig_mrm = _runner_mod._materialize_retrieval_manifest
 
     def _hydrating_mrm(
-        run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
+        run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None,
+        index_optional=False,
     ):
         _hydrate_fixture_sqlite_shards(run_root)
         return _orig_mrm(
-            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot,
+            index_optional=index_optional,
         )
 
     if getattr(_runner_mod._materialize_retrieval_manifest, "__name__", "") != "_hydrating_mrm":
@@ -1961,9 +1967,11 @@ def _install_runner_retrieval_manifest_closure_patch() -> None:
             consumes: Any,
             *,
             snapshot: Any = None,
+            index_optional: bool = False,
         ) -> tuple[Path | None, str | None, str]:
             manifest_path, manifest_sha, snap = _orig_mrm(
-                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
+                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot,
+                index_optional=index_optional,
             )
             expected_inputs_mf = Path(attempt_root) / "inputs" / "retrieval-manifest.json"
             if manifest_path is None or Path(manifest_path) != expected_inputs_mf or not expected_inputs_mf.is_file():
