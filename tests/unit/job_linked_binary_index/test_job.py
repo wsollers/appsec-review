@@ -1,6 +1,8 @@
 """The job on a run with a Windows build. Only Docker is replaced; its containers run the real runner."""
 import errno
 import json
+import os
+import signal
 
 import pytest
 
@@ -124,6 +126,50 @@ def test_a_fault_of_the_machine_is_left_to_the_runner_which_runs_the_step_again(
     assert len(build.docker.removed) == 1 and not marks(build)
 
 
+def disk_full():
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def killed():
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("fails, stays, read, ends", [
+    (disk_full, False, ["client.dll", "engine.dll", "client.dll"], {"client.dll": "indexed", "engine.dll": "indexed"}),
+    (disk_full, True, ["client.dll", "engine.dll", "client.dll"], {"client.dll": "machine_fault", "engine.dll": "indexed"}),
+    (killed, False, ["client.dll", "client.dll", "engine.dll"], {"client.dll": "indexed", "engine.dll": "indexed"}),
+    (killed, True, ["client.dll", "client.dll"], {}),
+], ids=("full once", "full twice", "killed once", "killed twice"))
+def test_the_second_try_reads_only_what_the_first_did_not_finish(build, monkeypatch, tmp_path, fails, stays, read, ends):
+    monkeypatch.setenv("APPSEC_REVIEW_OOM_QUIESCE_MAX_SECONDS", "0")
+    build.linked("engine", ONE)
+    build.linked("client", TWO, more=4096)
+    log = tmp_path / "read.txt"
+
+    def before(name):
+        with log.open("a") as file:
+            file.write(f"{name}\n")
+        if name == "client.dll" and (stays or log.read_text().count(name) == 1):
+            fails()
+    build.docker.before = before
+    summary = build.go_in_steps()
+    assert log.read_text().split() == read and outcomes(summary) == ends
+    assert [row["recording"] for row in summary["binaries"] if row["recording"]] == [path.name for path in build.recordings()]
+    unread = [name for name in ("client.dll", "engine.dll") if ends.get(name) != "indexed"]
+    assert all(name in " ".join(summary["gaps"]) and name in " ".join(build.gaps()) for name in unread)
+    assert summary["status"] == build.outcome["status"]["terminal_status"] == ("COMPLETED_WITH_GAPS" if unread else "SUCCEEDED")
+
+
+def test_a_killed_worker_costs_only_the_binary_it_was_at(build, monkeypatch, tmp_path):
+    monkeypatch.setenv("APPSEC_REVIEW_OOM_QUIESCE_MAX_SECONDS", "0")
+    build.linked("engine", ONE)
+    build.linked("client", TWO, more=4096)
+    build.docker.before = lambda name: name == "engine.dll" and killed()
+    summary = build.go_in_steps()
+    assert outcomes(summary) == {"client.dll": "indexed"} and reasons(summary) == {"engine.dll": "the job failed before it was read"}
+    assert len(build.recordings()) == 1 and summary["status"] == "COMPLETED_WITH_GAPS"
+
+
 def test_the_container_of_a_killed_worker_is_removed_at_the_next_start_and_no_other_one(build):
     build.linked("engine", ONE)
     build.docker.killed = True
@@ -153,7 +199,7 @@ def test_a_container_that_docker_cannot_remove_now_costs_no_recording_and_is_rem
     assert left in build.go()["removed_containers"] and build.docker.there == set() and not marks(build)
 
 
-def test_an_error_of_the_job_or_a_fault_that_stays_is_a_gap_and_does_not_stop_the_review(build, monkeypatch):
+def test_an_error_of_the_job_is_a_gap_and_does_not_stop_the_review(build, monkeypatch):
     def broken(_settings):
         raise KeyError("something unexpected")
     build.linked("engine", ONE)
@@ -161,9 +207,6 @@ def test_an_error_of_the_job_or_a_fault_that_stays_is_a_gap_and_does_not_stop_th
     summary = build.go()
     assert build.outcome["status"]["terminal_status"] == summary["status"] == "COMPLETED_WITH_GAPS"
     assert summary["binaries"] == [] and "something unexpected" in summary["gaps"][0]
-    # The runner calls this after the last try.
-    kept = build_job().units[0].handler.salvage_degraded(None, reason="No space left on device")
-    assert kept["binaries"] == [] and "No space left" in kept["gaps"][0]
 
 
 def test_only_binaries_with_a_pdb_of_the_same_link_that_names_reviewed_source_are_read(build):
@@ -220,13 +263,25 @@ def test_what_a_setting_leaves_out_is_named(tmp_path, monkeypatch, settings, rea
     assert any(other in gap for gap in build.gaps())
 
 
+class Clock:
+    """The job's clock. It stands still, apart from the seconds that a container takes."""
+
+    def __init__(self, build, monkeypatch, takes):
+        self.now = 0.0
+        build.docker.before = lambda name: setattr(self, "now", self.now + takes.get(name, 0.0))
+        monkeypatch.setattr(module, "time", self)
+
+    def monotonic(self):
+        return self.now
+
+
 def test_binaries_whose_turn_comes_too_late_are_named(build, monkeypatch):
     build.linked("engine", ONE)
     build.linked("client", TWO, more=4096)
-    clock = iter([0.0, 0.0, 0.0, 10.0, 10.0**6])
-    monkeypatch.setattr(module, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(clock))}))
+    clock = Clock(build, monkeypatch, {"client.dll": 10.0**6})
     summary = build.go()
     assert build.docker.read == ["client.dll"] and "total_timeout_seconds" in reasons(summary)["engine.dll"]
+    assert outcomes(summary) == {"client.dll": "indexed"} and clock.now == 10.0**6
 
 
 def test_all_binaries_share_the_time_to_wait_for_memory(tmp_path, monkeypatch):

@@ -11,6 +11,7 @@ import shutil
 import struct
 import sys
 from types import MappingProxyType
+import uuid
 
 from appsec_review.codeql import windows_runtime
 from appsec_review.config import load_config
@@ -150,7 +151,7 @@ class Docker:
             docker.before(request["binary"])
             if docker.hangs:
                 return None
-            made = docker.folder / f"index-{len(docker.read)}"
+            made = docker.folder / f"index-{uuid.uuid4().hex}"
             docker.tool.change(index=str(small_index(made, request["binary_sha256"], request["symbols_sha256"])))
             (docker.folder / "guest-work").mkdir()
             return index_runner.run(guest, docker.folder / "guest-work")
@@ -224,11 +225,27 @@ class Build:
 
     def go(self) -> dict:
         """The published summary."""
+        self._inputs()
+        self.outcome = self.runner.run(build_job(), run_id=self.run_id)
+        return self._summary()
+
+    def go_in_steps(self) -> dict:
+        """Like Dagster: each step runs in a process of its own, and once more if that ends or raises."""
+        self._inputs()
+        job = build_job()
+        claim = self.runner.begin_attempt(job, run_id=self.run_id)
+        for unit in job.units:
+            self.runner.execute_unit(job, claim, unit.unit_id, oom_guard=True)
+        self.outcome = self.runner.finalize_attempt(job, claim)
+        return self._summary()
+
+    def _inputs(self) -> None:
         if not (self.root / "jobs/job_language_build").exists():
             output = completed(self.root, LANGUAGE_BUILD_RECEIPTS)
             (output / "accepted-language-builds.json").write_text(json.dumps({
                 "schema": "appsec-review/language-build-handoff/2", "source_fingerprint": FINGERPRINT, "receipts": self.receipts}))
-        self.outcome = self.runner.run(build_job(), run_id=self.run_id)
+
+    def _summary(self) -> dict:
         return json.loads((self.output / "linked_binary_index_summary/linked-binaries.json").read_text())
 
     @property

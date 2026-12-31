@@ -30,8 +30,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L155) |
-| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L116) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L220) |
+| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_linked_binary_index/job.py#L147) |
 
 ### Accepted input declarations
 
@@ -251,6 +251,7 @@ belongs to, version and hash of the tool, exit code, size of the index, time, an
 | `export_failed` | The tool failed for another reason. |
 | `unreadable_index` | The index isn't finished or isn't as the schema says. |
 | `container_failed` | The container didn't start or end as it should, or Docker didn't answer. |
+| `machine_fault` | The review's own machine had a fault at this binary twice, for example a full disk. |
 
 `left_out` names every file that wasn't tried, with the reason. `removed_containers` has the names of the containers of killed workers
 that this start removed.
@@ -261,7 +262,10 @@ Each binary without a recording is a gap with its name and reason, and so are fi
 binary that is read. The review goes on, and the program store is built as if that binary had never been read. A call through a pointer
 that it could have named stays open, so nothing looks safer than it is.
 
-A full disk or too little memory on the side of the review itself ends the attempt, like in every job, and it is tried again.
+A full disk or too little memory on the side of the review itself is a fault of the machine, like in every job. The other binaries are
+read first, then the step runs once more and reads only what is missing. The same happens if the worker is killed. If the second try
+fails too, the recordings of the finished binaries are still used, and each other binary is named: with the outcome `machine_fault`, or in
+`left_out` if the job had not read it yet. `progress.json` in the step's folder has what is finished.
 
 ## Acceptance
 
