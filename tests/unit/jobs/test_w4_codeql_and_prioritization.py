@@ -218,7 +218,7 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
     target_root = run_root / "target"
     file_map = {
         "app/src/api.cpp": b"int main() { return 0; }\n",
-        "app/src/pool.inl": b"inline int take() { return 0; }\n",
+        "app/src/pool.inc": b"inline int take() { return 0; }\n",
         "third_party/studio_compat/httplib.h": b"#pragma once\nclass Server {};\n",
         "third_party/studio_compat/zip.h": b"#pragma once\nstruct zip_t {};\n",
         "vendor/zlib/inflate.c": b"int inflate_stub() { return 0; }\n",
@@ -241,7 +241,7 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
         supported_extractors=("cpp",), source_image_id=IMAGE,
     )
     (scope,) = planned.scopes
-    assert "app/src/pool.inl" not in {item["path"] for item in scope.files}
+    assert "app/src/pool.inc" not in {item["path"] for item in scope.files}
     monkeypatch.setattr(codeql_job, "load_target_catalog", lambda _root: SimpleNamespace(
         source_fingerprint="f" * 64, files=tuple(catalog_files)))
 
@@ -285,7 +285,7 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
                 _sarif_res("cpp/cert/remove-const-or-volatile-qualification-cert", "web/node_modules/pkg/index.js"),
                 _sarif_res("cpp/cert/handle-all-exceptions", "app/src/api.cpp",
                            flows=["third_party/studio_compat/httplib.h", "app/src/api.cpp"]),
-                _sarif_res("cpp/cert/handle-all-exceptions", "app/src/pool.inl"),
+                _sarif_res("cpp/cert/handle-all-exceptions", "app/src/pool.inc"),
             ],
         }],
     }
@@ -326,7 +326,7 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
             "WHERE e.kind = 'tool_observation' ORDER BY l.path"
         ).fetchall()
     assert obs_rows == [("cpp/cert/handle-all-exceptions", "app/src/api.cpp"),
-                        ("cpp/cert/handle-all-exceptions", "app/src/pool.inl")]
+                        ("cpp/cert/handle-all-exceptions", "app/src/pool.inc")]
 
 
 def test_review_prioritization_refreshes_corroborating_family_count_and_tools(

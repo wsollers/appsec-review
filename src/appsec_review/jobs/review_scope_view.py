@@ -383,9 +383,10 @@ def _owasp(source: Any) -> dict[str, Any]:
     """
     unknown = " Whether the target meets the OWASP controls is unknown."
     try:
-        path = artifact_files(source, OWASP_DOCUMENTS).get("control-results.json")
+        files = artifact_files(source, OWASP_DOCUMENTS)
     except FileNotFoundError:
-        path = None
+        files = {}
+    path = files.get("control-results.json")
     if path is None:
         return {"assessed": 0, "applicable": None, "numbers": {}, "statement":
                 "No OWASP control was assessed: this run has no published control assessment." + unknown}
@@ -405,12 +406,27 @@ def _owasp(source: Any) -> dict[str, Any]:
         statement = "No OWASP control was assessed in this run." + (
             f" {applicable:,} checks apply to the target, and none of them has a result." if applicable else
             " No check was found to apply to the target.") + unknown
+    if (result := files.get("owasp-workbench-result.json")) is not None:
+        statement += _never_asked(read_document(result, ("telemetry", "non_dispatch_dispositions")).get("coverage") or {})
     return {"assessed": assessed, "applicable": applicable, "statement": statement, "numbers": {
         "Controls": len(controls), "Components": len(components), "Checks (one control for one component)": found.total(),
         "Applicable": applicable, "– met": met, "– not met": not_met,
         "– no result, never given to an assessor": found["not_dispatched"],
         "– no result, the assessor couldn't decide": found["cannot_verify"],
         "Not applicable": found["not_applicable"], "Applicability not determined": found["undetermined"]}}
+
+
+def _never_asked(coverage: Mapping[str, Any]) -> str:
+    """What the counted checks don't show: source and message handlers that no question was asked about."""
+    unread, handlers = coverage.get("source_not_read") or {}, coverage.get("message_handlers") or {}
+    limits = sum((coverage.get("questions_beyond_limit") or {}).values()) + sum(
+        coverage.get(name) or 0 for name in ("questions_in_batches_not_run", "questions_left_out_by_control_choice"))
+    parts = [f"{count:,} {what}" for count, what in (
+        (unread.get("blocks") or 0, f"code blocks ({unread.get('lines') or 0:,} lines) that could not be read"),
+        (len(handlers.get("not_checked") or ()), "handlers of remote messages without a question"),
+        (handlers.get("messages_without_a_known_handler") or 0, "messages whose handler is not known"),
+        (limits, "questions left out by the settings of the run")) if count]
+    return f" Not checked: {'; '.join(parts)}." if parts else ""
 
 
 def _control_result(row: Mapping[str, Any]) -> str:

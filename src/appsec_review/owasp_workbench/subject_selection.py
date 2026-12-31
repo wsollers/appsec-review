@@ -93,12 +93,12 @@ def parse_gaps(text: str, *, language: str) -> tuple[str, ...]:
 
 def parse_late(text: str) -> tuple[SourceSubject, ...]:
     """The C/C++ definitions that only the second reading of the file finds (``c_heads``)."""
-    return _c_subjects(text, c_subjects.scan(text).late, late=True)
+    return _c_subjects(text, c_subjects.scan_late(text).functions, late=True)
 
 
 def unread_blocks(text: str) -> tuple[tuple[int, int], ...]:
     """First and last line of each C/C++ block with statements that neither reading could name."""
-    return c_subjects.scan(text).unread
+    return c_subjects.scan_late(text).unread
 
 
 def _parse_c(text: str) -> tuple[SourceSubject, ...]:

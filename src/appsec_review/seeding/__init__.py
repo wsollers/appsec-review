@@ -17,7 +17,8 @@ from .ledger import (
     whole_program_section,
 )
 from .flows import (
-    FLOW_STEP_TIER, MAX_FLOW_PLACES, ReportedFlow, merge_sources, reported_flows, select_flow_seeds, starts_outside,
+    FLOW_STEP_TIER, MAX_FLOW_PLACES, ReportedFlow, count_flow_ends, flow_end_seeds, merge_sources, reported_flows,
+    select_flow_seeds, starts_outside,
 )
 from .plan import project_scope, seed_plan, source_reader
 from .record import (

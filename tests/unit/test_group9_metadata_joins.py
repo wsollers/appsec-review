@@ -92,7 +92,7 @@ def _ref_bind_headers(
     closures: dict[int, set[str]] = {}
     for path in paths:
         if (
-            PurePosixPath(path).suffix.lower() not in build_discovery._HEADER_SUFFIXES
+            PurePosixPath(path).suffix.lower() not in build_discovery.C_FAMILY_HEADER_SUFFIXES
             or path in claimed
             or build_discovery._under_generated_dir(path)
             or build_discovery._under_build_tree(path, build_trees)

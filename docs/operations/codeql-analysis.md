@@ -662,7 +662,10 @@ By default the export is seeded from finding locations instead of running over t
   `0` exports the seed functions only, capped by `max_seed_depth` (8). A scope where that reaches
   more than 25,000 functions is exported at a smaller depth, with a `seed_depth_reduced` gap. Seed lines in heavily
   instantiated templates are left out when that is still too many (`broad_seeds_left_out`).
-- `seed_limit`: maximum distinct seeds per scope (default 400); the overflow is a named gap.
+- `seed_limit`: maximum distinct seeds per scope (default 400); the overflow is a named gap. The first
+  and last step of every critical and high flow CodeQL reported are seeded before anything else, so an
+  export with a `seed_limit_exceeded` gap still covers both ends of those flows. Ends that do not fit
+  are counted by severity in a separate `flow_ends_left_out` gap.
 
 The export may use as many `threads` and as much `ram_mb` as the query sets, because it repeats the
 same program-wide analyses; too little memory makes CodeQL write its working data to disk and read

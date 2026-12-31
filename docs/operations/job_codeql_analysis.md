@@ -33,9 +33,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3508) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3307) |
-| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3180) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3517) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3316) |
+| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3189) |
 
 ### Accepted input declarations
 
@@ -475,7 +475,7 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    located supporting flow spans. The database builds the whole unit so calls into vendored code
    resolve, while query results located in non-`first_party` files under the frozen disposition
    table (`config/first_party.py`, [T-5016](../TODO.md)) are counted per query (`excluded_results`)
-   instead of published. A location the scope's language file list cannot place (a C++ `.inl` file,
+   instead of published. A location the scope's language file list cannot place (a C++ `.inc` file,
    a script inside HTML) is looked up by exact path in the whole accepted source catalog; a result in
    a file the accepted source does not contain is not published and is named with its file types in an
    `outside_target` gap. Preserve unresolved locations and normalization gaps. Retain

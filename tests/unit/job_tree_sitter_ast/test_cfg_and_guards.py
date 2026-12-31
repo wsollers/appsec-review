@@ -60,6 +60,43 @@ def test_guard_polarity_classifier_covers_all_closed_polarities(expr: str, expec
     assert isinstance(identifiers, list)
 
 
+RECORDED_FUNCTIONS = json.loads(
+    Path("tests/fixtures/tree_sitter_functions/parameters.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize("case", RECORDED_FUNCTIONS, ids=[case["id"] for case in RECORDED_FUNCTIONS])
+def test_function_entry_defines_exactly_its_named_parameters(case: dict[str, Any]) -> None:
+    nodes = []
+    for record in case["nodes"]:
+        ordinal, field, kind, start, end = record.split(" ")
+        nodes.append({
+            "ordinal_path": [] if ordinal == "-" else [int(part) for part in ordinal.split(".")],
+            "field": None if field == "-" else field, "type": kind,
+            "start_byte": int(start), "end_byte": int(end),
+            "start_point": [0, int(start)], "end_point": [0, int(end)],
+        })
+    result = synthesize_file_cfg(nodes, case["source"].encode(), language=case["grammar"], path="src/recorded")
+
+    (function,) = result.functions
+    assert function.function_name == case["function_name"]
+    assert list(function.parameters) == case["parameters"]
+    entry = next(node for node in function.nodes if node.kind == "entry")
+    assert set(entry.defs) == set(case["parameters"])
+
+
+def test_long_parameter_lists_are_kept_whole() -> None:
+    names = tuple(f"argument_{index}" for index in range(40))
+    tree = {"type": "module", "children": [{"type": "function_definition", "children": [
+        {"type": "identifier", "field": "name", "text": "configure"},
+        {"type": "parameters", "field": "parameters",
+         "children": [{"type": "identifier", "text": name} for name in names]},
+        {"type": "block", "field": "body", "children": [{"type": "pass_statement", "text": "pass"}]},
+    ]}]}
+    (function,) = synthesize_file_cfg(tree, language="python", path="app/setup.py").functions
+    assert function.parameters == names
+
+
 LANGUAGE_FIXTURES: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     ("cpp", "src/parser.cpp", "function_definition", "compound_statement", "if_statement", "while_statement", "return_statement", "ptr == nullptr", "null_check"),
     ("java", "src/AuthController.java", "method_declaration", "block", "if_statement", "for_statement", "return_statement", "!user.hasRole('ADMIN')", "auth_or_role_check"),

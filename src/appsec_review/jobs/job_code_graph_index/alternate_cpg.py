@@ -60,6 +60,7 @@ from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILE
 from appsec_review.jobs.job_code_graph_index.call_targets import (
     COMPILER, FREE_FUNCTION, MAX_TARGETS, NAME_ONLY, QUALIFIED, CallTargets, Candidate, name_behind_call, plain_name,
 )
+from appsec_review.jobs.cataloging import C_FAMILY_SUFFIXES
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
     DigestTable,
@@ -250,7 +251,7 @@ _OPAQUE_SCHEMES: frozenset[str] = frozenset({
     "asr", "rel", "cpg", "cfgfn", "graph", "truncated", "component",
 })
 _SOURCE_EXTS: frozenset[str] = frozenset({
-    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
+    *C_FAMILY_SUFFIXES,
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
     ".java", ".kt", ".kts", ".go", ".rs", ".cs", ".rb", ".php", ".swift", ".m", ".mm",
 })
@@ -448,13 +449,7 @@ _LANG_ALIASES: dict[str, str] = {
 }
 
 _EXT_LANG: dict[str, str] = {
-    ".c": "cpp",
-    ".cc": "cpp",
-    ".cpp": "cpp",
-    ".cxx": "cpp",
-    ".h": "cpp",
-    ".hh": "cpp",
-    ".hpp": "cpp",
+    **dict.fromkeys(C_FAMILY_SUFFIXES, "cpp"),
     ".java": "java",
     ".kt": "java",
     ".js": "javascript",

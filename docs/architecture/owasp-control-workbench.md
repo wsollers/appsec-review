@@ -323,7 +323,9 @@ that only this reading finds are asked about as the question set `late-read`, in
 the same procedures. The questions and batch ids that existed before don't change.
 
 A block that still can't be read is a gap `not checked: <file> lines <first>-<last>`, and `coverage.source_not_read`
-counts files, blocks and lines. Tables, enumerations and the bodies of macros are no such blocks.
+counts files, blocks and lines. Tables, enumerations and the bodies of macros are no such blocks. Code inside more than
+64 nested blocks is not read and is named the same way. The time of the second reading grows with the size of the file
+only, and without `handler_questions` it doesn't run.
 
 ### Handlers of remote messages
 
@@ -333,7 +335,15 @@ the job takes them from the program's own declaration instead of from names in t
 - a list of macro uses with one message class each, in which the macro's name says that the messages go to the server or
   can come from either side. A list counts only when at least three of its classes have a handler method;
 - registrations that pass a message name or value and a function, when the function takes a sender or the call names a
-  network.
+  network. Tables such as `{OP_X, &Bank::Handle}`, assignments such as `handlers[OP_X] = &Bank::Handle`, and the `case`
+  of an `OP_` or `CMSG_` value that calls one function count too, and so do methods that take a gRPC `ServerContext`.
+
+A message class without a handler of its own runs the one of its base class. The base function gets the questions when
+every class on the way is declared once, exactly one handler is found, and nothing suggests that the class has its own.
+The name of a base class is looked up as C++ does it: from the namespace of the class outwards, then through `using`
+and aliases of the same file. A `using` in another header counts only if the program has no second class of that name.
+If two classes could be meant, or the name is a template parameter, an alias of something else than a plain class, or is
+written in a file whose namespaces can't be told, the message stays "not checked".
 
 Every declared handler gets the questions that fit what its code does (`handler_code.py`, `handler_procedures.py`), as
 the question set `messages`:
@@ -360,10 +370,17 @@ What is not covered is said:
 - A handler without a question is a gap `not checked: <function> (<file>:<lines>)` with the reason, for example that it
   changes nothing, that it is too long, or that its control was not chosen. `coverage.message_handlers` has the number of
   declared handlers, the number with a question, and the others by name.
-- Declared messages without a known handler, and messages that go to a client, are counted in the limitations.
+- A declared message without a certain handler is a gap `not checked: message <name>, declared at <file>:<line>`. The gap
+  says when the handler may be inherited, and from which classes, or when a macro seems to write it.
+- Places that look like handlers of remote messages but don't say for certain which function runs are gaps too, by file
+  and name: a lambda, a function that isn't found or isn't the only one of its name, a `case` that calls no single
+  function, and a clear message list with fewer than three known handlers.
+- Messages that go to a client, and functions registered for an event that nothing calls remote, are counted in the
+  limitations.
 - Only direct calls are searched for ignored rule breaks, one step deep; a name that several functions have is skipped.
-- A check whose refusal depends on what the log function returns is no ignored rule break. The other handler questions
-  show that code.
+- A check whose refusal depends on what the log function returns is no ignored rule break, and neither is one whose log
+  call may end the function or the program, such as `LOG_FATAL` or `LOG_AND_RETURN`. The other handler questions show
+  that code.
 
 ### Places that the network reaches come first
 
@@ -915,8 +932,9 @@ copy, never less; only more source may answer what the copy calls unknown. The [
 and the functions that are found late always use this rule. For the other questions it takes copies out of requests, so
 answers that an earlier attempt of the run paid for don't fit them anymore. Set it to `false` to keep those.
 
-- The component that is shown the most source asks, then the one that may read the most files. A component that is only
-  for tests asks only when no other one does. The other obligations carry `not_asked` with the row they
+- The component that is shown the most source asks, then one that faces the network, then the one that may read the most
+  files. A component that is only for tests asks only when no other one does. A copy whose component has other roles
+  than the one that was asked names both in its limitations. The other obligations carry `not_asked` with the row they
   repeat, and leave the requests together with source that only they needed.
 - At the join each copy gets the assessor's and the reviewer's answer. Its citations are read again for its own
   component and pass the same acceptance checks. One that this component cannot read is rejected, so the copy is
