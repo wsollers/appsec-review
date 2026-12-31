@@ -405,3 +405,69 @@ def test_a_value_calculated_after_a_block_is_followed_to_its_check(before):
     found = checks({"src/load.cpp": load})
     line = load[:load.index("if (Saved")].count("\n") + 1
     assert f"src/load.cpp:{line}" in at(found)
+
+
+HEAD_H = "struct Head\n{\n    int m_Cols;\n    int m_Rows;\n" + "".join(f"    int m_Name{number};\n" for number in range(20)) + "};\n"
+PARSE_HEAD = """#include "head.h"
+bool Open(const void *pData, size_t Size)
+{
+    const Head *pHead = (const Head *)pData;
+    if((size_t)pHead->m_Cols * pHead->m_Rows > Size - 64)
+        return false;
+    return true;
+}
+"""
+
+
+def test_the_size_of_a_copy_is_followed_before_the_many_offsets_of_names_around_it():
+    names = "".join(f"    copy_text(pOut, Text(pHead->m_Name{number}));\n" for number in range(20))
+    code = f'#include "head.h"\nvoid Use(const Head *pHead, char *pOut)\n{{\n{names}    copy_bytes(pOut, Rows(), pHead->m_Cols * pHead->m_Rows);\n}}\n'
+    found = checks({"src/head.h": HEAD_H, "src/open.cpp": PARSE_HEAD, "src/use.cpp": code},
+                   [("Open", "src/open.cpp", 2), ("Use", "src/use.cpp", 2)], at=("src/use.cpp", 2, 25))
+    assert found.values[:2] == ("Head::m_Cols", "Head::m_Rows") and "src/open.cpp:5" in required(found)
+    assert any("not followed" in text and "Head::m_Name19" in text for text in found.doubts())
+
+
+def test_a_size_that_an_object_got_from_the_file_is_followed_back_before_the_names_in_the_same_function():
+    names = "".join(f"    copy_text(pOut, Text(pHead->m_Name{number}));\n" for number in range(20))
+    code = f'''#include "head.h"
+struct Grid
+{{
+    int m_Cells;
+    Grid(int Cells) : m_Cells(Cells) {{}}
+}};
+void Use(const Head *pHead, char *pOut)
+{{
+{names}    Grid *pGrid = new Grid(pHead->m_Cols);
+    copy_bytes(pOut, Rows(), pGrid->m_Cells * 4);
+}}
+'''
+    found = checks({"src/head.h": HEAD_H, "src/open.cpp": PARSE_HEAD, "src/use.cpp": code},
+                   [("Open", "src/open.cpp", 2), ("Use", "src/use.cpp", 7)], at=("src/use.cpp", 7, 32))
+    assert "Head::m_Cols" in found.values and "src/open.cpp:5" in required(found)
+
+
+def test_a_calculated_size_is_followed_before_the_many_sizes_that_are_used_as_they_are():
+    names = "".join(f"    copy_bytes(pOut, pHead, pHead->m_Name{number});\n" for number in range(20))
+    code = f'#include "head.h"\nvoid Use(const Head *pHead, char *pOut)\n{{\n{names}    copy_bytes(pOut, pHead, (size_t)pHead->m_Cols * pHead->m_Rows * 4);\n}}\n'
+    found = checks({"src/head.h": HEAD_H, "src/open.cpp": PARSE_HEAD, "src/use.cpp": code},
+                   [("Open", "src/open.cpp", 2), ("Use", "src/use.cpp", 2)], at=("src/use.cpp", 2, 25))
+    assert found.values[:2] == ("Head::m_Cols", "Head::m_Rows") and "src/open.cpp:5" in required(found)
+
+
+def test_every_check_of_what_is_read_from_bytes_comes_before_those_of_other_values():
+    code = """#include "head.h"
+#include "image.h"
+void Use(const Head *pHead, const Window *pWindow, char *pOut)
+{
+    copy_bytes(pOut, Rows(), pHead->m_Cols * pHead->m_Rows);
+    fill_bytes(pOut, 0, pWindow->m_Width);
+}
+"""
+    window = LOAD.replace("LoadImage(Image *pImage", "Resize(Window *pImage")
+    late = PARSE_HEAD.replace("bool Open", "bool Verify").replace("(const Head *)pData", "Current(pData)")
+    found = checks({"src/head.h": HEAD_H, "src/open.cpp": PARSE_HEAD, "src/use.cpp": code, "src/a_window.cpp": window, "src/verify.cpp": late},
+                   [("Open", "src/open.cpp", 2), ("Use", "src/use.cpp", 3), ("Resize", "src/a_window.cpp", 2),
+                    ("Verify", "src/verify.cpp", 2)], at=("src/use.cpp", 5, 6))
+    order = required(found)
+    assert max(order.index("src/open.cpp:5"), order.index("src/verify.cpp:5")) < order.index("src/a_window.cpp:5")

@@ -37,7 +37,8 @@ CHECK, COMPARED, SET, ENTERS = "check", "compared", "set", "enters"
 SHOWN, NOT_SHOWN = "in this request", "not shown; read_source gives it"
 
 _FAMILY = (".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".inc", ".tcc", ".m", ".mm")
-_CLAIMED = 80                   # the risk of a name at the claimed lines is below this, see ``_starts`` and ``find_checks``
+_RISK = 16                      # how much one step of risk counts, below it is the place of the function in the claim
+_CLAIMED = 96                   # the risk of a name at the claimed lines is below this, see ``_starts`` and ``find_checks``
 _MAX_HOPS = 4                   # from the claimed code back over arguments, assignments and fields
 _MAX_VALUES = 16                # fields that are followed for one claim, and as many again of what is read from bytes
 _MAX_STEPS = 600                # expressions that are followed for one claim
@@ -707,7 +708,7 @@ class _Site(NamedTuple):
 class _Search:
     def __init__(self, program: _Program, claimed: set[tuple[str, int]], callers: Callable[..., int] | None) -> None:
         self.program, self.claimed, self.callers = program, claimed, callers
-        self.queue: list[tuple[tuple[int, int, int], int, tuple[Any, ...]]] = []
+        self.queue: list[tuple[tuple[int, int, int, int], int, tuple[Any, ...]]] = []
         self.done: set[tuple[Any, ...]] = set()
         self.members: dict[tuple[str, str], int] = {}
         self.spots: dict[tuple[str, int, str], Spot] = {}
@@ -736,7 +737,7 @@ class _Search:
         self.led.setdefault(origin, set()).add(key)
         if key not in self.done:
             self.done.add(key)
-            heapq.heappush(self.queue, ((hops, 0, risk), len(self.done), (function, first, last, hops, risk)))
+            heapq.heappush(self.queue, ((risk // _RISK, hops, 0, risk), len(self.done), (function, first, last, hops, risk)))
 
     def run(self) -> None:
         while self.queue:
@@ -1011,7 +1012,8 @@ class _Search:
     # -- fields ----------------------------------------------------------------------------------------
 
     def member(self, known: tuple[str, Type, bool], word: str, hops: int, risk: int) -> None:
-        """Queue a field. What is read from bytes comes first, it is what the claim is about; then the fields in the fewest files."""
+        """Queue a field. The sizes and indexes of the claim are followed back to their start before anything else is; among
+        equals what is read from bytes comes first, then the fields in the fewest files."""
         owner, kind, _only = known
         if risk < _CLAIMED:
             self.used.add(f"{owner}::{word}")
@@ -1019,7 +1021,7 @@ class _Search:
             return
         self.done.add(("field", owner, word))
         raw = bool(self.program.raw(owner))
-        order = (-1, hops, 0) if raw else (hops, 1, len(self.program.named_in(word)))
+        order = (risk // _RISK, -1, hops, 0) if raw else (risk // _RISK, hops, 1, len(self.program.named_in(word)))
         heapq.heappush(self.queue, (order, len(self.done), (known, word, hops, risk)))
 
     def _field(self, known: tuple[str, Type, bool], word: str, hops: int, risk: int) -> None:
@@ -1340,22 +1342,28 @@ def _owners(spot: Spot) -> list[str]:
 
 def _widest_first(spots: list[Spot], raw: frozenset[str]) -> list[Spot]:
     """The deciding places in an order that shows each value's checks early: next is always the function that checks the most
-    values, those read from bytes before others, that no function before it checks. One value with many checks would
-    otherwise take all of the room."""
+    values that no function before it checks. One value with many checks would otherwise take all of the room. All checks of
+    what is read from bytes come before those of other values."""
     groups: dict[tuple[str, int], list[Spot]] = {}
     for spot in spots:
         if spot.entry:
             groups.setdefault((spot.path, spot.extent[0]), []).append(spot)
-    covers = {key: {(spot.kind, value, owner in raw) for spot in own for value, owner in zip(spot.values, _owners(spot))}
-              for key, own in groups.items()}
     first: list[Spot] = []
-    while covers:
-        key = max(covers, key=lambda one: (sum(known for _kind, _value, known in covers[one]), len(covers[one])))
-        if not (new := covers.pop(key)):
-            break
-        first += groups.pop(key)
-        covers = {other: values - new for other, values in covers.items()}
-    return first + [spot for spot in spots if not spot.entry or (spot.path, spot.extent[0]) in groups]
+    for read in (True, False):
+        covers = {key: {(spot.kind, value) for spot in own for value, owner in zip(spot.values, _owners(spot)) if owner in raw or not read}
+                  for key, own in groups.items()}
+        covers = {key: values for key, values in covers.items() if values}
+        keys = list(covers)
+        while covers:
+            key = max(covers, key=lambda one: len(covers[one]))
+            new = covers.pop(key)
+            if not new:
+                break
+            first += groups.pop(key)
+            covers = {other: values - new for other, values in covers.items()}
+        for key in [key for key in keys if key in groups]:
+            first += groups.pop(key)
+    return first + [spot for spot in spots if not spot.entry]
 
 
 def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, str | None, int | None]],
@@ -1375,8 +1383,8 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
     search = _Search(program, {own.key for own in wanted}, callers)
     for number, own in enumerate(wanted):
         for first, risk in _starts(own, focus.get(own.file.path, set())):
-            search.add(own, first, first, 0, risk * 20 + min(number, 19))
-            if risk * 20 < _CLAIMED:
+            search.add(own, first, first, 0, risk * _RISK + min(number, _RISK - 1))
+            if risk * _RISK < _CLAIMED:
                 search.last[own.key] = max(first, search.last.get(own.key, -1))
     search.run()
     for owner, hops in sorted({owner: hops for (owner, _word), hops in search.members.items()}.items(), key=lambda item: item[1]):
@@ -1414,30 +1422,35 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
 
 
 def _starts(function: _Function, focus: set[int]) -> list[tuple[int, int]]:
-    """The names in the claimed function that a memory access, a calculation or a loop depends on, the claimed lines first."""
+    """The names in the claimed function that a memory access, a calculation or a loop depends on, the claimed lines first.
+
+    A size or index that is calculated (1) comes before one that is used as it is (2), what another call in the access gets (3)
+    and a calculation or a loop limit elsewhere (4).
+    """
     text = function.text
     found: list[tuple[int, int]] = []
     for at in range(function.closed + 1, len(text)):
         if not is_name(text[at]) or text[at + 1] in ("(", "::") or _CONSTANT.fullmatch(text[at]) and text[at - 1] not in _ACCESS:
             continue
-        risk = 3
+        risk, inner = 5, False
         around = text.around(at)
         first, last = _expression(text, at)
         if text[first - 1] in ("*", "+", "<<", "-", "/", "%") or text[last + 1] in ("*", "+", "<<", "-", "/", "%"):
-            risk = 2
+            risk = 4
         while around > function.body:
             before = text[around - 1]
             if text[around] == "[" or text[around] == "(" and _RISKY_CALL.search(before):
-                risk = 1
+                risk = 3 if inner else 1 if risk == 4 else 2
                 break
             if text[around] == "(" and before in ("for", "while"):
-                risk = min(risk, 2)
+                risk = min(risk, 4)
+            inner = inner or text[around] == "(" and is_name(before) and before not in _LIMITS and before not in _CASTS
             if text[around] == "{":
                 break
             around = text.around(around)
         near = not focus or function.line(at) in focus
-        found.append((at, risk if near else risk + 3))
-    return [item for item in found if item[1] % 3] or found
+        found.append((at, risk if near else risk + 5))
+    return [item for item in found if item[1] % 5] or found
 
 
 def _window(checks: ValueChecks, spot: Spot, *, whole: bool) -> tuple[int, int]:
