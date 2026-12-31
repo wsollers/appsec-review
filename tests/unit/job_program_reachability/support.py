@@ -189,11 +189,12 @@ def completed(folder: Path, artifact: Artifact, instance: str = "default") -> Pa
 
 class Run:
     """``windows``: the settings of the Windows engine, or True for made-up ones. ``finished``: a real database, which the
-    real containers read; ``source`` is its source."""
+    real containers read; ``source`` is its source. ``index``: ``job_linked_binary_index`` is on;
+    None: the run's configuration doesn't name it."""
 
     def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch, *, databases: dict[str, str] | None = None,
                  windows: bool | dict[str, Any] = False, finished: Path | None = None, source: dict[str, str] = SOURCE,
-                 declared: str = "", metadata: Path | None = None, **settings: Any) -> None:
+                 declared: str = "", metadata: Path | None = None, index: bool | None = False, **settings: Any) -> None:
         databases = {"server": SERVER} if databases is None else databases
         folder.mkdir(exist_ok=True)
         self.metadata = metadata or folder / "metadata"
@@ -204,6 +205,10 @@ class Run:
         if windows:
             document["jobs"]["job_codeql_analysis"]["settings"]["windows_analysis"] = _WINDOWS if windows is True else windows
         document["jobs"][JOB]["settings"].update(settings)
+        if index is None:
+            del document["jobs"]["job_linked_binary_index"]
+        else:
+            document["jobs"]["job_linked_binary_index"]["settings"]["enabled"] = index
         document["runtime"]["metadata_dir"] = str(self.metadata)
         if declared:
             path, _, function = declared.partition(":")

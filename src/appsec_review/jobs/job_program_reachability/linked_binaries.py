@@ -17,6 +17,7 @@ from appsec_review.storage import file_sha256
 from .container import captured_database
 
 NOT_LISTED = "binaries.txt of the evidence folder doesn't list it"
+OF_BUILD = "of this build"      # when it isn't about a single binary
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,10 +73,17 @@ def _placed_by_hand(evidence: BinaryEvidence) -> set[str]:
     return found
 
 
-def linked_binaries(run_root: Path, scope_id: str, evidence: BinaryEvidence) -> LinkedBinaries:
-    """The recordings of the build whose captured database the scope uses. A file placed by hand counts more than a recording."""
+def linked_binaries(run_root: Path, scope_id: str, evidence: BinaryEvidence, *, missing: str = "") -> LinkedBinaries:
+    """The recordings of the build whose captured database the scope uses. A file placed by hand counts more than a recording.
+
+    ``missing``: what a gap says if ``job_linked_binary_index`` has no accepted output. Without it, that is no gap.
+    """
     try:
-        recorded = [row for row in (_summary(run_root) or {}).get("binaries") or () if row["recording"]]
+        summary = _summary(run_root)
+        if summary is None and missing:
+            # Nothing to retry here: once the index job has an accepted output, this job runs again anyway.
+            return LinkedBinaries(unused=((OF_BUILD, missing),))
+        recorded = [row for row in (summary or {}).get("binaries") or () if row["recording"]]
         database = captured_database(run_root, scope_id) if recorded else None
         rows = [row for row in recorded if row["database"] == database]
         if not rows or database is None:
@@ -97,7 +105,7 @@ def linked_binaries(run_root: Path, scope_id: str, evidence: BinaryEvidence) -> 
         return LinkedBinaries(tuple(usable), tuple(unused))
     except Exception as exc:
         # Never a reason to stop: the store without these facts leaves more open, not less.
-        return LinkedBinaries(unused=(("of this build", f"{type(exc).__name__}: {exc}"),), retry=shows_machine_fault(exc))
+        return LinkedBinaries(unused=((OF_BUILD, f"{type(exc).__name__}: {exc}"),), retry=shows_machine_fault(exc))
 
 
 __all__ = ["NOT_LISTED", "LinkedBinaries", "Recording", "linked_binaries"]

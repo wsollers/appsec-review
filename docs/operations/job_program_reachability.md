@@ -34,8 +34,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L396) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L362) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L399) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L365) |
 
 ### Accepted input declarations
 
@@ -467,6 +467,9 @@ If [`job_linked_binary_index`](job_linked_binary_index.md) is on and read binari
 A recording belongs to a database only if the build's receipt says so. One that can't be read or converted is left out with a gap, and
 the others are still used. If the second step fails as a whole, the first store is published with a gap for each binary. After a
 machine fault, such as too little memory, the step is tried once more first. A later run of the job tries again in both cases.
+
+If the job is on but has no accepted output, a gap names `of this build` instead of a binary, and the store is built without these
+facts. This job runs again by itself once `job_linked_binary_index` has an output. There is no such gap if that job is off.
 
 These files never close an open call, because the job doesn't say that they are all binaries of the build.
 

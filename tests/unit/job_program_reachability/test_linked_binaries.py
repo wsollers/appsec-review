@@ -22,7 +22,7 @@ from appsec_review.reachability.published import published_stores
 from appsec_review.reachability.recorded_index import record
 from appsec_review.storage import file_sha256
 from tests.reachability.test_binary_index import Fake
-from tests.unit.job_program_reachability.support import ROOT, SERVER, Run, completed, module
+from tests.unit.job_program_reachability.support import JOB, ROOT, SERVER, Run, completed, module
 
 GAME, TOOLS = "1" * 64, "4" * 64
 PLUGIN = "src/parse.cpp:20"      # nothing in the source calls it
@@ -37,9 +37,10 @@ def recording(path: Path, sha256: str) -> None:
     record(index, path)
 
 
-def reviewed(folder: Path, monkeypatch, *, binaries=(GAME,), database: str = "nightly", captured: bool = True) -> Run:
+def reviewed(folder: Path, monkeypatch, *, binaries=(GAME,), database: str = "nightly", captured: bool = True,
+             index: bool = False) -> Run:
     """A run that ``captured`` the database "nightly", and read these binaries of the build that made ``database``."""
-    run = Run(folder, monkeypatch)
+    run = Run(folder, monkeypatch, index=index)
     path = next((run.root / "jobs").rglob("plan.json"))
     document = json.loads(path.read_text())
     if captured:
@@ -131,6 +132,31 @@ def test_a_run_without_recordings_has_the_same_identity_as_before(tmp_path, monk
     assert module.external_input_identity(run.root, run.metadata, ROOT) == plain
     run.go()
     assert not any(UNUSED in gap for gap in run.gaps())
+
+
+@pytest.mark.parametrize("index", (True, False, None), ids=("on", "off", "unknown"))
+def test_an_index_job_without_an_accepted_output_is_a_gap_only_if_it_is_on(tmp_path, monkeypatch, index):
+    run = Run(tmp_path, monkeypatch, index=index)
+    (database,) = run.go()["databases"]
+    assert [gap.partition(": ")[2] for gap in database["gaps"] if UNUSED in gap] == ([
+        "what the linked binary of this build says about calls isn't used: job_linked_binary_index has no accepted output",
+    ] if index else [])
+    assert any(UNUSED in gap for gap in run.gaps()) is bool(index)
+    # No retry: that would repeat the jobs that read the store at every restart.
+    assert json.loads((run.root / "jobs" / JOB / "default/current/status.json").read_text())["retry_required"] is False
+    assert "linked_binaries" not in database and run.answers(PLUGIN) == {PLUGIN: "not_reachable"}
+    assert linked_binaries.linked_binaries(run.root, "server", BinaryEvidence((), ()), missing="why").identity() is None
+
+
+def test_the_output_of_an_index_job_that_is_on_is_used_and_no_gap(tmp_path, monkeypatch):
+    run = reviewed(tmp_path, monkeypatch, index=True)
+    run.go()
+    assert run.answers(PLUGIN) == {PLUGIN: "reachable"} and not any(UNUSED in gap for gap in run.gaps())
+
+
+def test_the_store_is_the_same_whether_the_index_job_is_off_or_has_no_output(tmp_path, monkeypatch):
+    off, on = (Run(tmp_path / str(index), monkeypatch, index=index).go()["databases"][0] for index in (False, True))
+    assert on["stores"] == off["stores"] and on["gaps"] != off["gaps"]
 
 
 def test_without_recordings_the_plan_of_codeql_is_not_asked(tmp_path, monkeypatch):
