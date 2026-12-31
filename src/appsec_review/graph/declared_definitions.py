@@ -10,7 +10,7 @@ import re
 
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint, name_regex
 from appsec_review.graph.crosscheck import SourceFile
-from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncodingError, decode_source_text
+from appsec_review.retrieval.source_text import decode_source_text
 
 MAX_DECLARED_SOURCE_BYTES = 16 * 1024 * 1024
 _MAX_PARAMETER_TEXT = 8192
@@ -24,17 +24,16 @@ _BEFORE_BODY = re.compile(
 def source_lines(data: bytes) -> list[tuple[int, int, int, str]]:
     """``(line_number, start_byte, end_byte, text)`` per line, bytes exact, text decoded for matching."""
     decoded = decode_source_text(data)
-    if decoded.encoding not in {UTF_8, WINDOWS_1252}:
-        raise SourceEncodingError("UTF-16 source has no byte-exact line table")
     source = SourceFile.from_bytes(data)
+    newline, carriage_return = decoded.encode("\n"), decoded.encode("\r")
     result = []
     for number, start in enumerate(source.line_starts, 1):
         if start == len(data):
             break
         end = source.line_starts[number] if number < source.line_count else len(data)
         raw = data[start:end]
-        if raw.endswith(b"\n"):
-            raw = raw[:-1].removesuffix(b"\r")
+        if number < source.line_count:
+            raw = raw.removesuffix(newline).removesuffix(carriage_return)
         result.append((number, start, start + len(raw), decoded.decode(raw)))
     return result
 

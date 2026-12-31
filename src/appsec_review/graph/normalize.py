@@ -380,7 +380,7 @@ class _Locator:
         starts = source.line_starts
         end_line = end_line if start_line <= end_line <= len(starts) else start_line
         start = starts[start_line - 1]
-        end = starts[end_line] - 1 if end_line < len(starts) else source.size
+        end = source.line_end(end_line)
         return _Mapped(SourceLocation(self.snapshot, path, source.sha256, start, max(start, end), start_line, end_line,
                                       1, 1, self._producer(raw, start_line, start_column, end_line, end_column),
                                       METHOD_LINE_ONLY, 0.5, True), reason)
@@ -425,15 +425,17 @@ class _Locator:
                 # Managed languages qualify with "." (Namespace.Type.Member); try that tail last.
                 dotted = tail.rsplit(".", 1)[-1].strip()
                 found = next((candidate for candidate in (tail, name, dotted) if candidate
-                              and source.data.startswith(candidate.encode("utf-8"), start)), None)
+                              and source.data.startswith(source.encode(candidate), start)), None)
                 reason = None if found else "symbol_name_mismatch"
-                if found is None:
+                if found is None and source.utf_16:
+                    found = re.match(r"[\w~]*", source.data[start:source.line_end(line)].decode(source.utf_16))[0]
+                elif found is None:
                     end = start
                     while end < source.size and (chr(source.data[end]).isalnum() or source.data[end] in b"_~"):
                         end += 1
                     found = source.data[start:end].decode("utf-8", errors="replace")
                 width = len(found.encode("utf-16-le")) // 2
-                end_byte = start + len(found.encode("utf-8"))
+                end_byte = start + len(source.encode(found))
                 mapped = _Mapped(SourceLocation(
                     self.snapshot, path, source.sha256, start, end_byte, line, line, column, column + max(width, 0),
                     {"producer": Producer.CODEQL_EXPORT.value, "export_path": raw, "start_line": line,
@@ -769,8 +771,9 @@ class _Normalizer:
             elif row["in_macro"] == "true" and key == condition:
                 gaps.append(f"operand_text_unavailable: {role} operand is reported at the macro expansion site")
             else:
-                data = self.locator.sources[mapped.location.path].data
-                text = data[mapped.location.start_byte:mapped.location.end_byte].decode("utf-8", errors="replace")
+                source = self.locator.sources[mapped.location.path]
+                text = source.data[mapped.location.start_byte:mapped.location.end_byte].decode(
+                    source.utf_16 or "utf-8", errors="replace")
                 if len(text) > GUARD_OPERAND_TEXT_LIMIT:
                     text = text[:GUARD_OPERAND_TEXT_LIMIT]
                     gaps.append(f"operand_text_truncated: {role} operand text is cut at "

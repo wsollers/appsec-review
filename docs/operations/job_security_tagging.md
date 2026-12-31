@@ -918,7 +918,7 @@ tags; interpret canonical projection through [job interchange](../architecture/j
 | Source reason family | Scope and cost |
 | --- | --- |
 | Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 500000`, `max_files_per_component = 500000`). |
-| `collation:source_unread:<path>: source is not decodable text` | The file is UTF-16 or other text that cannot be decoded, so it gets no facets. |
+| `collation:source_unread:<path>: source is not decodable text` | The file is not readable as UTF-8, UTF-16 with a byte order mark or Windows-1252, so it gets no facets. |
 | Disabled Swift and `language has no lang tag mapping` | Language facts are unsupported or policy-excluded. |
 | `graph-capability:missing_graph`, `producer_coverage`, `producer_fact_gap`, `entity_bound`, `missing_site_facts` | Graph capability coverage is incomplete or absent. |
 | `graph-capability:conflicting_fact`, `malformed_fact`, `ineligible_fact`, `unsupported_language`, `unmapped_class` | Named fact cannot supply an invoked tag. |

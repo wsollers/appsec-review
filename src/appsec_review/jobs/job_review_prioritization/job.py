@@ -37,6 +37,7 @@ from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_sw
 from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.jobs.delivery_scope import POLICY_IDENTITY, delivery_gap, scope_fields, source_in_scope
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
+from appsec_review.retrieval.source_text import utf_16_text
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY, SourceDispositions
 
 from . import scoring
@@ -1852,9 +1853,10 @@ def build_job() -> Job:
                 return None
             info = files[file_path]
             file_bytes = data_of(file_path)
+            utf_16 = utf_16_text(file_bytes)
             identity = LogicalIdentity.derive(EntityKind.REVIEW_CONTEXT_FILE, snapshot, {"path": file_path})
             location = SourceLocation(snapshot, file_path, info["sha256"], 0, len(file_bytes), 1,
-                                      max(1, len(file_bytes.splitlines())), 1, 1,
+                                      max(1, len((utf_16.text if utf_16 else file_bytes).splitlines())), 1, 1,
                                       {"producer": "accepted-source", "scope": "dependency-context",
                                        **source_native(info)},
                                       "accepted-file-span", 1.0)

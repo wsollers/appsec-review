@@ -9,7 +9,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from appsec_review.config.exclusions import PathExclusions
 from appsec_review.jobs.build_discovery import C_FAMILY_HEADER_SUFFIXES, is_build_descriptor
-from appsec_review.retrieval.source_text import decode_source_text
+from appsec_review.retrieval.source_text import decode_source_text, has_utf_16_mark, utf_16_text
 from appsec_review.storage.odd_names import storable_path
 from appsec_review.storage.whole_file import read_pieces
 
@@ -267,17 +267,20 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
         if not descriptor:
             content_files += 1
             content_bytes += size
-            with path.open("rb") as stream:
-                sample = stream.read(8192)
-        if not descriptor and b"\0" in sample:
+        with path.open("rb") as stream:
+            sample = stream.read(8192)
+        utf_16 = has_utf_16_mark(sample) and utf_16_text(path.read_bytes()) is not None
+        if not descriptor and not utf_16 and b"\0" in sample:
             artifact_candidates.append({"path": relative, "size_bytes": size,
                                         "sha256": sha256_file(path)})
+            if language is not None:
+                gaps.append({"path": relative, "reason": "binary_source_file"})
             continue
         digest = sha256_file(path)
         from appsec_review.runtime.scope import target_role
         from appsec_review.config.assurance import SCOPE_VERSION
         files.append({"path": relative, "size_bytes": size, "sha256": digest,
-                      "language": language,
+                      "language": language, **({"encoding": "utf-16"} if utf_16 else {}),
                       "generated": any(part in {"generated", "gen"} for part in parts),
                       "scope_role": target_role(relative).value, "scope_version": SCOPE_VERSION,
                       "delivery_status": "unknown"})
