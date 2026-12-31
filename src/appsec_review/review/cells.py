@@ -3473,18 +3473,22 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
     known = set(seen) | granted
     kept: list[Any] = []
     places: list[int] = []
-    withheld = 0
+    withheld, unjudged = 0, []
     for place, row in enumerate(rows):
         scoped, dropped = _scope_row(tool, row, capability, known, locator_paths)
         withheld += dropped
+        if scoped is None and (at := _without_scope_data(row)) is not None:
+            unjudged.append(at)
         if scoped is not None:
             kept.append(scoped)
             places.append(place)
     used = len(rows)
     manifest = response.get("index_manifest") if isinstance(response.get("index_manifest"), Mapping) else {}
     pagination = response.get("pagination") if isinstance(response.get("pagination"), Mapping) else {}
-    gaps = response.get("coverage_gaps", ()) or ()
-    notes, notes_omitted = [str(item)[:256] for item in gaps[:20]], len(gaps) > 20
+    gaps = [*(f"{at} was found and can't be shown: our own row lacks what the scope check needs. "
+              "This doesn't mean that there is nothing" for at in unjudged[:3]),
+            *(response.get("coverage_gaps", ()) or ())]
+    notes, notes_omitted = [str(item)[:256] for item in gaps[:20]], len(gaps) > 20 or len(unjudged) > 3
     if seen_notes is not None:
         fresh = _new_notes(notes, seen_notes, has_rows=bool(kept))
         notes, notes_omitted = fresh[:MAX_ECHOED_COVERAGE_GAPS], notes_omitted or len(notes) > min(
@@ -3865,6 +3869,15 @@ def _scope_row(tool: str, row: Any, capability: CellCapability,
         dropped += len(row.get("relationships", ()) or ()) - len(relationships)
         return {**row, "entity": entity, "relationships": relationships}, dropped
     return (row, 0) if _endpoints_in_scope(row, capability, known) else (None, 1)
+
+
+def _without_scope_data(row: Any) -> str | None:
+    """The place of a debug symbol whose row came without the artifact that the scope check reads; else ``None``."""
+    if not isinstance(row, dict) or row.get("index") != "debug_symbols" or (
+            isinstance(row.get("payload"), Mapping) and row["payload"].get("artifact_identity")):
+        return None
+    location = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+    return f"{location.get('path') or row.get('name') or row.get('identity')}:{location.get('start_line') or '?'}"
 
 
 def _endpoints_in_scope(row: Mapping[str, Any], capability: CellCapability,

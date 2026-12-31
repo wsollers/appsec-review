@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from appsec_review.debug_symbols.contract import INDEX_NAME as DEBUG_SYMBOL_INDEX
 from appsec_review.reachability.store import short_name
 from appsec_review.review.lead_first_check_sources import FUNCTION_KINDS, TYPE_KINDS, _File
 from appsec_review.review.neighborhood import function_extent
@@ -459,11 +460,15 @@ class SourceReads(AcceptedFunctionSources):
         return row
 
     def _identity_row(self, file: _File, function: Function | None, indexes: Sequence[str]) -> dict[str, Any]:
-        """Identity, kind, index and name of the function's index row, or of the file's when it has none."""
+        """Identity, kind, index and name of the function's index row, or of the file's when it has none.
+
+        Not of a debug symbol: whether a cell may see one depends on the rest of its row, which is not in the answer.
+        """
         if function is not None and function[2]:
             for name in dict.fromkeys((short_name(function[2]), function[2])):
-                rows, _cut = self._rows(self.core.find, kind="symbol", name=name, path=file.path)
-                rows = [row for row in rows if (not indexes or row.get("index") in (None, *indexes))
+                rows, _cut = self._rows(self.core.find, kind="symbol", name=name, path=file.path, pages=None)
+                rows = [row for row in rows if row.get("index") != DEBUG_SYMBOL_INDEX
+                        and (not indexes or row.get("index") in (None, *indexes))
                         and function[0] <= ((row.get("location") or {}).get("start_line") or 0) <= function[1]]
                 if rows:
                     row = min(rows, key=lambda item: (item["location"]["start_line"], item["identity"]))

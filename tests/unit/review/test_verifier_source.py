@@ -445,6 +445,38 @@ def test_a_verifier_that_asks_for_lines_gets_them_and_the_receipt_says_which(tmp
     assert receipt["turns"][0]["retrievals"][0]["places"][0][:2] == ["src/net.cpp", 1]
 
 
+class DebugCore(CellCore):
+    """A core whose first row for each function is a debug symbol, as in a run with debug information."""
+
+    def find(self, *, kind, path=None, name=None, indexes=None, **_):
+        found = super().find(kind=kind, path=path, name=name)
+        if kind == "symbol":
+            found["results"] = [{**row, **more} for row in found["results"] for more in (
+                {"identity": f"asr:symbol:0{row['name']}", "index": "debug_symbols"},
+                {"identity": f"asr:symbol:1{row['name']}", "index": "analysis"}) if indexes is None or more["index"] in indexes]
+        return found
+
+
+ASKS = {"tool": "read_source", "parameters": {"locator": {"path": "src/net.cpp", "line": 4}}}
+FINDS = {"tool": "find", "parameters": {"kind": "symbol", "locator": {"path": "src/net.cpp", "line": 1}}}
+
+
+@pytest.mark.parametrize(("request_", "indexes", "shown", "withheld", "named"), [
+    (ASKS, ("analysis", "debug_symbols", "source"), ["asr:symbol:1on_packet"], 0, False),
+    (ASKS, ("debug_symbols", "source"), ["source_file:src/net.cpp"], 0, False),
+    (ASKS, ("debug_symbols",), [], 1, False),
+    (FINDS, ("analysis", "debug_symbols"), ["asr:symbol:1on_packet"], 1, True),
+], ids=["also-in-another-index", "in-no-other-index", "out-of-scope", "a-row-that-we-cannot-judge"])
+def test_a_debug_symbol_of_a_function_never_takes_its_lines_away(tmp_path, request_, indexes, shown, withheld, named):
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256, entities=(LEAD,),
+                       indexes=indexes, tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(request_), final(LEAD))
+    run(tmp_path, infer, core=DebugCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert [row["identity"] for row in answer["results"]] == shown and answer["withheld_out_of_scope"] == withheld
+    assert any("src/net.cpp:1" in note and "our own row" in note for note in answer["coverage_gaps"]) is named
+
+
 @pytest.mark.parametrize(("request_", "status"), [
     ({"tool": "read_source", "parameters": {"locator": {"path": "a.js", "line": 1, "character": 1001}}}, "ok"),
     ({"tool": "read_source", "parameters": {"path": "a.js", "line": 1, "character": 1001}}, "ok"),
