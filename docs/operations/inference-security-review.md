@@ -403,6 +403,11 @@ such check". Two rules hold for the outcome, in the review lanes and in the club
 Checks in the callers of the claimed function count for the second rule only when every known caller checks the value. If one
 way in is open already, checks on the other ways can't prevent the fault; they are listed, not required.
 
+Only code that can decide counts for the second rule. When the bytes of an object come in raw, a function that compares its
+fields is required if the check ends in a failure (`return false`, an error value, a throw, a logged error) or if the function sets the
+field; one that only skips, stops drawing or picks a value is listed. A function that sets the field of a local object that is
+neither returned nor stored nor given to the claimed code is listed too.
+
 Code that nobody can read, such as a missing header or a generated file, never keeps a claim from being confirmed and
 starts no round. It is named in the request and in the result (`checks_elsewhere.not_read`, with the gap "nobody could read
 this code"). The one exception is a function whose name says that it checks, that the shown code calls with the claimed value, and
@@ -411,8 +416,23 @@ named (`in_no_index`). No round is started for it either.
 
 Generated code is searched and shown when the syntax job recorded it (`generated_code: true`). When the type that holds the
 value is in a generated or other project header that is missing from the index, the request says so by name, and a check
-elsewhere can't refute the claim. The search covers C and C++; for other languages the section is absent.
-The adjudication records both rules as `checks_elsewhere`.
+elsewhere can't refute the claim. The search covers C and C++. For claimed code in another language the section says only that
+(`not_available`), and nothing follows from it.
+The adjudication records both rules as `checks_elsewhere`. Its `policy_sha256` contains the version of these rules and of the
+rule for a single verifier.
+
+What an entry says about the effect of a check is limited to what the text shows: that the check is an assertion or exists only
+in a debug build (it can then neither be required nor refute a claim), that the line rejects only small or only large values,
+or that the field is set again further down. Beyond that the section says that the effect was not judged.
+
+These ways to fill a field are followed: assignments, `T x = {a, b}` and `{.field = a}`, reads and copies of the size of the
+object (`sizeof(T)`, `sizeof(*p)`, arrays, `Read<T>()`). These are only named in `not_known`, since the text doesn't show whether
+they fill the field: `Load<T>()`, an object used as raw memory (`(int *)&x`), macros that build the field's name with `##`,
+lists whose parts can't be matched to the fields, and claimed code that takes the bytes itself.
+
+The search stays bounded in a large source tree. It reads the text index directly and keeps what it found for all claims of
+the job. For one claim it reads at most 1,500 different files and looks for a type in at most 200 files, for a member in at most
+60; what a limit cuts off is in `not_known`. The limits don't depend on time, so the same claim gives the same request.
 
 #### When the only verifier rejects a claim
 

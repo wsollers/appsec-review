@@ -34,6 +34,7 @@ _AROUND_USE = 200                   # characters before and after a use in a lin
 _KEPT_EXTENTS = 8192             # three values for each function of a file
 _KEPT_SHOWN = 256
 _KEPT_WORDS = 4096
+KEPT_PATHS = 2_000_000              # paths in the kept answers about words; a common word has one for most files
 
 Function = tuple[int, int, str | None]
 
@@ -46,6 +47,7 @@ class SourceReads(AcceptedFunctionSources):
         self._extents: OrderedDict[tuple[str, str], list[Function]] = OrderedDict()
         self._shown: OrderedDict[tuple[str, str], ShownLines] = OrderedDict()
         self._named_in: dict[str, tuple[str, ...]] = {}
+        self._named_paths = 0
         self._extents_lock = threading.Lock()
         self.kept: dict[str, Any] = {}          # what others work out from the same source, for the whole job
 
@@ -128,8 +130,7 @@ class SourceReads(AcceptedFunctionSources):
 
     @cached_property
     def _paths(self) -> frozenset[str]:
-        rows, _cut = self._rows(self.core.find, pages=None, kind="source_file", indexes=("source",))
-        return frozenset(str(row["location"]["path"]) for row in rows if (row.get("location") or {}).get("path"))
+        return frozenset(self._source_files[0])
 
     def functions(self, file: _File) -> list[Function]:
         """First line, last line and name of every function of the file, as its text shows them."""
@@ -256,9 +257,11 @@ class SourceReads(AcceptedFunctionSources):
         paths = tuple(sorted((path for path in self.naming(word)[0] if not never_shown(path)),
                              key=lambda path: (language_of(path) is None, path)))
         with self._extents_lock:
-            if len(self._named_in) >= _KEPT_WORDS:
+            if len(self._named_in) >= _KEPT_WORDS or self._named_paths + len(paths) > KEPT_PATHS:
                 self._named_in.clear()
+                self._named_paths = 0
             self._named_in[word] = paths
+            self._named_paths += len(paths)
         return paths
 
     def uses(self, name: str, *, room: int, first: Sequence[str] = ()) -> tuple[list[dict[str, Any]], int]:

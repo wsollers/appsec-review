@@ -25,7 +25,7 @@ from appsec_review.review.team_contracts import (
     BlueClaimClassification,
     BlueClaimSummary,
 )
-from appsec_review.review.verifier_facts import VerifierFacts
+from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts
 from appsec_review.review.verifier_models import DISAGREES
 from appsec_review.review.verifier_pair import (
     CONFIRMED_OUTCOMES, DECISION_RULE_VERSION, PanelDecision, PanelOutcome, VerifierPanel, decide,
@@ -70,6 +70,7 @@ _BASE_POLICY_DOCUMENT: dict[str, Any] = {
     "rows": [row.value for row in DecidingRow],
     "contradiction_states": [[p.value, s.value] for p, s in _CONTRADICTION_STATES],
     "counted_admissibility": ["direct", "direct_for_mapped_predicate"], "requires_complete": True,
+    "limits": list(LIMIT_RULE_VERSIONS),
 }
 
 POLICY_SHA256 = sha256_hex(_BASE_POLICY_DOCUMENT)

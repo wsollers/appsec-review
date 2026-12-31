@@ -7200,7 +7200,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** review
-- **Why:** The search for the checks of a claim's values covers only C and C++. A member that no code sets, or
+- **Why:** The search for the checks of a claim's values covers only C and C++; for other languages the section only says that. A member that no code sets, or
   that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
   construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
 - **Scope:** Give the search the other languages that the syntax index has. Decide whether a single verifier may refute a claim with lines that need reading.

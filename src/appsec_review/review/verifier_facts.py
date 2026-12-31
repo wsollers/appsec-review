@@ -26,6 +26,7 @@ from appsec_review.review.verifier_pair import (
 )
 
 OBJECTION_RULE_VERSION = "verifier-objection/1"
+LIMIT_RULE_VERSIONS = (OBJECTION_RULE_VERSION, "checks-elsewhere/1")       # part of the adjudication policy's hash
 SOLE_VERIFIER = "sole_verifier"             # the row's answer of the only verifier; "verifier" is one of several
 CHECKS_ELSEWHERE = "checks_elsewhere"
 _MAX_NAMED = 5
@@ -51,10 +52,10 @@ def checks_row(checks: ValueChecks, read: Lines) -> dict[str, Any]:
     """
     unread, gaps = checks.unread(read), checks.gaps(read)
     doubts = checks.doubts()
-    places = checks.places() if doubts else ()
+    places = checks.places() if doubts else checks.weak_places()
     if not unread and not gaps and not places:
         return {}
-    why = [text[:_MAX_WHY_CHARS] for text in doubts[:_MAX_WHY]]
+    why = [text[:_MAX_WHY_CHARS] for text in doubts[:_MAX_WHY]] or ["an assertion or debug check may not be in a release build"]
     if len(doubts) > _MAX_WHY:
         why.append(f"{len(doubts) - _MAX_WHY} more reasons")
     return {CHECKS_ELSEWHERE: {"unread": list(unread), **({"in_no_index": list(checks.hidden)} if checks.hidden else {}),

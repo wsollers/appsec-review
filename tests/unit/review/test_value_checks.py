@@ -350,7 +350,9 @@ def test_strange_text_never_stops_the_search(text, path):
 
 def test_other_languages_have_no_section():
     held = context({"app/draw.py": "def draw(image):\n    copy(image.width)\n"}, [("draw", "app/draw.py", 1)], at=("app/draw.py", 2, 2))
-    assert held.checks == ValueChecks() and SECTION not in held.task_input({})
+    assert held.checks.notice.endswith("app/draw.py") and held.checks == ValueChecks(notice=held.checks.notice)
+    assert held.task_input({})[SECTION] == {"not_available": held.checks.notice}
+    assert held.checks.doubts() == () and held.checks.unread() == ()
 
 
 @pytest.mark.parametrize("fault", [MemoryError(), OSError(errno.EIO, "input/output error"), KeyError("a fault of ours")])
@@ -360,6 +362,17 @@ def test_faults_of_the_machine_and_of_our_own_code_get_out(monkeypatch, fault):
     monkeypatch.setattr(verifier_context, "find_checks", broken)
     with pytest.raises(type(fault)):
         context()
+
+
+def loader(body: str, *, before: str = "", numbers: bool = False):
+    """The checks when one more function, whose text is given, does something to an ``Image``, which may have no pointer."""
+    code = f'#include "image.h"\n{before}void Fill(Reader *pReader, Image *pOut)\n{{\n{body}\n}}\n'
+    header = IMAGE_H.replace("unsigned char *m_pPixels", "unsigned char m_pPixels[64]") if numbers else IMAGE_H
+    return checks({"src/fill.cpp": code, "src/image.h": header}, [("Fill", "src/fill.cpp", 2 + before.count("\n"))])
+
+
+def places_in(found, path="src/fill.cpp"):
+    return [(spot.kind, spot.line, spot.how) for spot in found.spots if spot.path == path]
 
 
 def test_a_comparison_of_another_field_of_the_same_object_is_not_a_check_of_the_value():
@@ -471,3 +484,163 @@ void Use(const Head *pHead, const Window *pWindow, char *pOut)
                     ("Verify", "src/verify.cpp", 2)], at=("src/use.cpp", 5, 6))
     order = required(found)
     assert max(order.index("src/open.cpp:5"), order.index("src/verify.cpp:5")) < order.index("src/a_window.cpp:5")
+
+
+@pytest.mark.parametrize("body", [
+    "    Image *p = Make();\n    pReader->Read(p, sizeof(*p));",
+    "    Image *p = Make();\n    pReader->Read(p, sizeof *p);",
+    "    Image *p = Make();\n    memcpy(p, pReader->m_pData, sizeof(p[0]));",
+    "    Image aList[4];\n    recv(pReader->m_Socket, aList, sizeof(aList), 0);",
+    "    Image One;\n    pReader->Read((char *)&One, sizeof(One));",
+    "    Image One;\n    pReader->read(reinterpret_cast<char *>(&One), sizeof(One));",
+    "    Image One = pReader->Read<Image>();",
+], ids=["size-of-pointer", "size-of-bare", "copy-in", "array", "cast", "cpp-cast", "template"])
+def test_a_read_of_the_bytes_of_an_object_is_a_place_where_its_fields_come_in(body):
+    assert any("its bytes are read" in how for _kind, _line, how in places_in(loader(body, numbers=True)))
+
+
+@pytest.mark.parametrize("body", [
+    "    memcpy(pReader->m_pData, pOut, sizeof(*pOut));",
+    "    pReader->ReadHeader(pOut);",
+    "    pReader->Skip(sizeof(Image));",
+], ids=["copy-out", "no-size", "no-object"])
+def test_other_uses_of_an_object_are_no_read_of_its_bytes(body):
+    assert not any("its bytes are read" in how for _kind, _line, how in places_in(loader(body, numbers=True)))
+
+
+@pytest.mark.parametrize("body,words", [
+    ("    Image One;\n    int *pRaw = (int *)&One;\n    pRaw[0] = pReader->ReadInt();", "used as raw memory"),
+    ("    Image One = LoadAs<Image>(pReader);", "is made by LoadAs<>()"),
+], ids=["cast", "template"])
+def test_what_may_fill_a_field_without_naming_it_is_named_as_not_known(body, words):
+    found = loader(body, numbers=True)
+    assert any(words in text and "src/fill.cpp:" in text for text in found.doubts())
+    assert found.unread() == ()
+
+
+def test_a_macro_that_makes_the_name_of_the_field_is_named_as_not_known():
+    macro = "#define SETTER(Name) \\\n    void Set##Name(Image *p, int Value) { p->m_##Name = Value; }\nSETTER(Width)\n"
+    assert any("##" in text and "src/fill.cpp:3" in text for text in loader("    Step();", before=macro).doubts())
+    other = "#define SETTER(Name) void Set##Name(Image *p, int Value) { p->m_x##Name = Value; }\n"
+    assert not any("##" in text for text in loader("    Step();", before=other).doubts())
+
+
+@pytest.mark.parametrize("body", [
+    "    int W = pReader->ReadInt();\n    if(W > 50)\n        return;\n    Image One = {W, 4, nullptr};",
+    "    int W = pReader->ReadInt();\n    if(W > 50)\n        return;\n    Image One{W, 4, nullptr};",
+    "    int W = pReader->ReadInt();\n    if(W > 50)\n        return;\n    Draw(Image{W, 4, nullptr});",
+    "    int W = pReader->ReadInt();\n    if(W > 50)\n        return;\n    Image One = {.m_Width = W};",
+], ids=["equals", "braces", "temporary", "by-name"])
+def test_a_field_that_a_list_fills_leads_to_the_checks_before_it(body):
+    found = loader(body)
+    assert "src/fill.cpp:5" in required(found) and "src/fill.cpp:7" in at(found, SET)
+
+
+def test_a_list_gives_a_field_only_its_own_part():
+    found = loader("    int H = pReader->ReadInt();\n    if(H > 50)\n        return;\n    Image One = {8, H, nullptr};")
+    assert "src/fill.cpp:5" not in required(found) and "src/fill.cpp:7" in at(found, SET)
+
+
+def test_a_list_whose_parts_cannot_be_matched_is_named_as_not_known():
+    table = "static const Image s_aTable[] = {{1, 2, nullptr}, {900, 2, nullptr}};\n"
+    found = loader("    Step();", before=table)
+    assert any("from a list is not known" in text and "src/fill.cpp:2" in text for text in found.doubts())
+
+
+def test_a_check_that_only_a_debug_build_has_covers_nothing_by_itself():
+    text = LOAD.replace("    if(Width", "#ifdef CONF_DEBUG\n    if(Width").replace("        return false;\n", "        return false;\n#endif\n")
+    held = context({"src/load.cpp": text})
+    [spot] = [spot for spot in held.checks.spots if spot.kind == CHECK]
+    assert "only a debug build has it" in spot.how and not spot.certain and spot.weak
+    assert held.checks.weak_places() == (("src/load.cpp", *spot.extent),)
+    release = context({"src/load.cpp": text.replace("#ifdef CONF_DEBUG", "#ifdef CONF_NODEBUG")}).checks
+    assert release.weak_places() == () and [spot.weak for spot in release.spots if spot.kind == CHECK] == [False]
+
+
+@pytest.mark.parametrize("condition,side", [
+    ("Width > 4096", "large"), ("4096 < Width", "large"), ("Width < 0", "small"),
+    ("Width < 0 || Width > 4096", ""), ("Width > 4096 && Strict", ""), ("!(Width > 4096)", ""),
+])
+def test_a_check_that_rejects_values_of_one_side_only_says_so(condition, side):
+    found = checks({"src/load.cpp": LOAD.replace("Width <= 0 || Width > 4096", condition)})
+    [how] = [spot.how for spot in found.spots if spot.kind == CHECK]
+    assert ("values only" in how) == bool(side) and (not side or f"rejects {side} values only" in how)
+
+
+def test_a_field_that_is_set_again_after_its_check_is_marked():
+    found = loader("    if(pOut->m_Width > 50)\n        return;\n    pOut->m_Width = pReader->ReadInt();")
+    assert any(kind == CHECK and "set again after it, at line 6" in how for kind, _line, how in places_in(found))
+    found = loader("    pOut->m_Width = pReader->ReadInt();\n    if(pOut->m_Width > 50)\n        return;")
+    assert not any("set again" in how for _kind, _line, how in places_in(found))
+
+
+def test_claimed_code_that_takes_the_bytes_itself_is_named():
+    draw = DRAW.replace("(Image *pImage, unsigned char *pOut)\n{\n", "(char *pData, unsigned char *pOut)\n{   Image *pImage = (Image *)pData;\n")
+    found = checks({"src/draw.cpp": draw, "src/image.h": IMAGE_H.replace("unsigned char *m_pPixels", "unsigned char m_pPixels[64]")})
+    assert any("takes bytes as Image itself" in text and "src/draw.cpp:3" in text for text in found.doubts())
+
+
+PLAIN_IMAGE_H = "struct Image\n{\n    int m_Width;\n    int m_Height;\n    int m_pPixels;\n};\n"
+RAW_IMAGE = """#include "image.h"
+void DrawFile(const char *pData, unsigned char *pOut)
+{
+    const Image *pImage = reinterpret_cast<const Image *>(pData);
+    DrawRow(pImage, pOut);
+}
+"""
+
+
+@pytest.mark.parametrize("branch, asked", [
+    ("return false;", True), ("return nullptr;", True), ("return -1;", True), ("throw BadImage();", True),
+    ("{ log_error(\"too wide\"); return; }", True), ("return ERR_WIDTH;", True),
+    ("continue;", False), ("return;", False), ("return true;", False), ("return pImage->m_Width;", False)])
+def test_code_that_only_chooses_by_a_field_of_a_raw_object_is_listed_but_not_required(branch, asked):
+    other = f"""#include "image.h"
+auto Other(const Image *pImage)
+{{
+    for (;;)
+    {{
+        if (pImage->m_Width > 4096)
+            {branch}
+        break;
+    }}
+}}
+"""
+    found = checks({"src/image.h": PLAIN_IMAGE_H, "src/load.cpp": RAW_IMAGE, "src/other.cpp": other})
+    assert "src/other.cpp:6" in at(found)
+    assert ("src/other.cpp:6" in required(found)) is asked
+
+
+@pytest.mark.parametrize("use, asked", [
+    ("Log(Own.m_Width);", False), ("Paint(&Own);", False),
+    ("return Own;", True), ("g_vImages.push_back(Own);", True), ("*pTo = Own;", True), ("DrawRow(&Own, pOut);", True)])
+def test_an_object_that_stays_in_another_function_does_not_decide(use, asked):
+    other = f"""#include "image.h"
+Image Other(int Width, Image *pTo, unsigned char *pOut)
+{{
+    Image Own;
+    if (Width > 4096)
+        return {{}};
+    Own.m_Width = Width;
+    {use}
+}}
+"""
+    found = checks({"src/load.cpp": other})
+    assert "src/load.cpp:5" in at(found)
+    assert ("src/load.cpp:5" in required(found)) is asked
+
+
+def test_the_index_a_value_is_taken_from_is_not_the_value():
+    load = """#include "image.h"
+bool LoadImage(Image *pImage, const int *pSizes, int Number, int Size)
+{
+    if (Number > 16)
+        return false;
+    if (Size > 4096)
+        return false;
+    pImage->m_Width = pSizes[Number];
+    pImage->m_pPixels = new unsigned char[Size];
+    return true;
+}
+"""
+    assert at(checks({"src/load.cpp": load})) == ["src/load.cpp:6"]

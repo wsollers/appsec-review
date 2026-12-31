@@ -975,6 +975,11 @@ class _ObservationTotals:
                                          if self.by_severity[name]}}
 
 
+def search_expression(query: str) -> str:
+    """The full-text expression for the terms of a query; empty when it has none."""
+    return " AND ".join('"' + token.replace('"', '""') + '"' for token in _WORD.findall(query or "")[:32])
+
+
 def _filled_page(keys: Sequence[tuple], offset: int, build: Callable[[list[tuple]], list[dict[str, Any]]],
                  page_bytes: int | None, page_rows: int | None) -> tuple[list[dict[str, Any]], bool]:
     """The tool results from ``offset`` on that fit, always one, and whether they are to be shown as one line each.
@@ -2274,15 +2279,14 @@ class RetrievalCore:
 
     def search(self, *, query: str, indexes: Iterable[str] | None = None, kinds: Iterable[str] = (),
                limit: int = 20, cursor: str | None = None) -> dict[str, Any]:
-        tokens = _WORD.findall(query or "")[:32]
-        if not tokens:
+        expression = search_expression(query)
+        if not expression:
             raise RequestError("search query requires searchable terms")
         if not 1 <= limit <= self.limits.max_results:
             raise RequestError("result limit exceeds bound")
         names, kind_values = self._names(indexes), tuple(kinds)
         for kind in kind_values:
             EntityKind(kind)
-        expression = " AND ".join('"' + token.replace('"', '""') + '"' for token in tokens)
         parameters = {"query": query, "indexes": names, "kinds": kind_values, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("search", parameters)
         offset = self._offset(cursor, request_hash)

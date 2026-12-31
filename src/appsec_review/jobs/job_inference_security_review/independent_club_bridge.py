@@ -181,7 +181,7 @@ from appsec_review.review.source_reads import source_reads
 from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
-from appsec_review.review.verifier_facts import VerifierFacts, checks_row, sole_answer, unread_places
+from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts, checks_row, sole_answer, unread_places
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
@@ -1701,7 +1701,7 @@ def synthesize_promoted_club_finding(
     )
     f_data = isr_stages._enrich_factor_input_tags(f_data, claim, {}, evidence, source_paths_by_id)
 
-    eff_policy_sha = policy_sha256 or sha256_hex({"adjudication_policy": "r5", "cohort": COHORT_ID})
+    eff_policy_sha = policy_sha256 or sha256_hex({"adjudication_policy": "r5", "limits": list(LIMIT_RULE_VERSIONS), "cohort": COHORT_ID})
     claim_score_entries: list[dict[str, Any]] = []
     projected_scores: list[dict[str, Any]] = []
     score_refs_list: list[dict[str, str]] = []
