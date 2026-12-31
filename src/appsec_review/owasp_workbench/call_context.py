@@ -543,6 +543,10 @@ class CallContext:
         except ValueError:
             return False
 
+    @property
+    def stores(self) -> program.ProgramCallers | None:
+        return self._stores
+
     def gaps(self) -> dict[str, set[tuple[str, str]]]:
         """One counted gap per cause, with the components and controls it concerns."""
         return {label + cause.text.format(functions=len(cause.functions), callers=len(cause.callers)): cause.places
@@ -593,7 +597,8 @@ class CallContext:
             if (path := PurePosixPath(path)).suffix.lower() in c_subjects.SUFFIXES | HEADER_SUFFIXES:
                 self._stems.setdefault(path.stem.casefold(), []).append(path)
         self._records = {(item.get("component_id"), item["evidence_id"]): item for item in self._evidence
-                         if item.get("evidence_id") and not c_subjects.only_apart(item)}
+                         if item.get("evidence_id") and not c_subjects.only_apart(item)
+                         and not item.get("question_set")}
         # Files left out of the evidence can still hold callers; those keep their label.
         self._membership = {**dict.fromkeys(self._not_in_builds, NOT_COMPILED),
                             **{item["reference"]["locator"]["path"]: item["build_membership"]

@@ -203,7 +203,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, attempt: int, last:
             turn.wait(30)
         return answered(request, timeout_seconds=timeout_seconds)
 
-    unit = _unit(SimpleNamespace(run_root=run_root, attempt_root=attempt_root, core=core, scope=scope), monkeypatch)
+    unit = _unit(SimpleNamespace(run_root=run_root, attempt_root=attempt_root, core=core, scope=scope), monkeypatch,
+                 reach_questions=True)
     unit.job.config.typed_settings = replace(unit.job.config.typed_settings, teams=2, max_reanalysis_bounces=1)
     with recording.unit_scope(run_root=run_root, job_id=club_job.JOB_ID, repository_root=REPO_ROOT, target_root=None,
                               attempt_id=attempt_root.name, unit_id="club"):

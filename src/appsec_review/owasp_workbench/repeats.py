@@ -2,13 +2,18 @@
 
 A file that several components build is packaged for each of them, so the same function meets the same control more
 than once. Two questions are the same only when everything the answer rests on is: the reviewed procedure, the
-function, its evidence, the linked callers and callees, and the roles of the component. Routing and graph context
-name the component itself and are never evidence, so they do not count. Any other difference is a separate question.
+function, its evidence, the linked callers and callees, and the roles of the component. Routing and graph context name
+the component itself and are never evidence, so they do not count. Any other difference is a separate question.
+
+The wider rule also ignores the roles, and the question that is asked may show more linked source than its copy, never
+less. A component that is only for tests asks only if no other one does. The question sets always use it. For the other
+questions a setting decides, because it changes requests that an earlier attempt may have paid for.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 from . import earlier_failures, failure_check
@@ -40,25 +45,49 @@ def _same(values: Iterable[Any]) -> list[str]:
 def _asked_about(package: Mapping[str, Any], item: Mapping[str, Any]) -> str:
     """What the question asks; cheap, so that only questions that share it are compared in full."""
     return digest([package.get("standard"), package.get("version"), package.get("profile"), package["control"],
-                   sorted(package["component"].get("roles") or ()), _unbound(item)])
+                   _unbound(item)])
 
 
-def _rests_on(package: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+@dataclass(frozen=True, slots=True)
+class _Rests:
+    """What an answer rests on: the function itself, what is shown with it, and what is said to be unknown."""
+
+    own: tuple[str, ...]
+    shown: frozenset[str]
+    unknown: frozenset[str]
+    context: tuple[str, ...]
+
+    def covers(self, other: _Rests) -> bool:
+        """Whether nothing that the other question shows is missing here; only more source may answer what it calls unknown."""
+        return (self.own == other.own and self.context == other.context and self.shown >= other.shown
+                and (self.unknown == other.unknown or self.shown > other.shown and self.unknown < other.unknown))
+
+
+def _rests_on(package: Mapping[str, Any], item: Mapping[str, Any]) -> _Rests:
     """The source sent with the question: its own, and the callers and callees linked to it."""
     sent = _slice_package_obligations(package, [item])
     own = {record["evidence_id"]: digest(_unbound(record)) for record in sent["evidence_references"]}
     context = sent.get("call_context") or {}
-    return digest([
-        sorted(own[identity] for identity in item["evidence_ids"] if identity in own), sorted(own.values()),
-        sorted(digest([own.get(link["primary_evidence_id"]), own.get(link["evidence_id"]), _unbound(link)])
-               for link in context.get("links", ())),
-        _same(context.get("unknown", ())), *([_same(context["context"])] if context.get("context") else ())])
+    links = {digest([own.get(link["primary_evidence_id"]), own.get(link["evidence_id"]), _unbound(link)])
+             for link in context.get("links", ())}
+    return _Rests(tuple(sorted(own[identity] for identity in item["evidence_ids"] if identity in own)),
+                  frozenset({*own.values(), *links}), frozenset(_same(context.get("unknown", ()))),
+                  tuple(_same(context.get("context") or ())))
 
 
-def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]]) -> int:
+def _roles(package: Mapping[str, Any]) -> list[str]:
+    return sorted(package["component"].get("roles") or ())
+
+
+def _only_tests(package: Mapping[str, Any]) -> bool:
+    return "test_development_only" in _roles(package)
+
+
+def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]], *, wider: bool = True) -> int:
     """Mark every question that another component already asks; return how many were marked.
 
-    The component that may read the most files asks it. A marked question names the one that is asked.
+    The component that is shown the most asks it, then the one that may read the most files. A marked question names the
+    one that is asked.
     """
     questions: dict[str, list[tuple[dict[str, Any], int]]] = {}
     for packages in packages_by_batch.values():
@@ -70,26 +99,32 @@ def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]]) -> int:
     for candidates in questions.values():
         if len({package["component"]["component_id"] for package, _ in candidates}) < 2:
             continue
-        same: dict[str, list[tuple[dict[str, Any], int]]] = {}
-        for package, position in candidates:
-            same.setdefault(_rests_on(package, package["proof_obligations"][position]), []).append((package, position))
-        for group in same.values():
-            group.sort(key=lambda value: (-len(value[0].get("expansion_identities", ())),
-                                          str(value[0]["component"]["component_id"]), value[0]["row_id"], value[1]))
-            asker, position = group[0]
+        order = sorted(
+            ((_rests_on(package, package["proof_obligations"][position]), package, position)
+             for package, position in candidates),
+            key=lambda value: (_only_tests(value[1]), -len(value[0].shown), -len(value[1].get("expansion_identities", ())),
+                               str(value[1]["component"]["component_id"]), value[1]["row_id"], value[2]))
+        askers: list[tuple[_Rests, dict[str, Any], int]] = []
+        for rests, package, copy in order:
+            own_component = package["component"]["component_id"]
+            asker, position = next(((other, at) for held, other, at in askers
+                                    if other["component"]["component_id"] != own_component
+                                    and (held.covers(rests) if wider or package.get("question_set") else
+                                         held == rests and _roles(other) == _roles(package))),
+                                   (None, 0))
+            if asker is None:
+                askers.append((rests, package, copy))
+                continue
             component = asker["component"]["component_id"]
-            for package, copy in group[1:]:
-                if package["component"]["component_id"] == component:
-                    continue
-                items = list(package["proof_obligations"])
-                items[copy] = {
-                    **items[copy], "supported": False,
-                    "reason": f"asked once, for component {component}, which holds the same source; "
-                              "no answer to that question was accepted",
-                    "not_asked": {"why": "repeat", "row_id": asker["row_id"], "component_id": component,
-                                  "obligation_id": asker["proof_obligations"][position]["obligation_id"]}}
-                package["proof_obligations"] = items
-                marked += 1
+            items = list(package["proof_obligations"])
+            items[copy] = {
+                **items[copy], "supported": False,
+                "reason": f"asked once, for component {component}, which holds the same source; "
+                          "no answer to that question was accepted",
+                "not_asked": {"why": "repeat", "row_id": asker["row_id"], "component_id": component,
+                              "obligation_id": asker["proof_obligations"][position]["obligation_id"]}}
+            package["proof_obligations"] = items
+            marked += 1
     return marked
 
 

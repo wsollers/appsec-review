@@ -34,12 +34,13 @@ from .linked_classes import apply_linked_classes
 from .macros import Macros
 from .not_asked import library_files
 from .preprocessor import Range, compiled_definitions, overlap, without_lines
+from .question_sets import QuestionSets, question_sets
 from .read_focus import SourceText
 from .compiled_branches import Branches
 from .recorded_expansions import Expansions, Recorded
 from .subject_selection import (
-    LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
-    subject_language,
+    C_CPP, LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_late, parse_subjects,
+    select_subjects, subject_language, unread_blocks,
 )
 
 
@@ -372,6 +373,8 @@ class EvidenceResolver:
         self.max_source_lines = max_source_lines
         self._subject_cache: dict[tuple[str, tuple[Range, ...]], tuple[SourceSubject, ...]] = {}
         self._parse_gap_cache: dict[tuple[str, str], tuple[str, ...]] = {}
+        self._late_cache: dict[tuple[str, tuple[Range, ...]],
+                               tuple[tuple[SourceSubject, ...], tuple[tuple[int, int], ...]]] = {}
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
         self._subject_indexes: dict[tuple[int, tuple[Any, ...]], _SubjectIndex] = {}
         self._roots: dict[int, tuple[Any, dict[str, tuple[Any, ...]]]] = {}
@@ -748,9 +751,20 @@ class EvidenceResolver:
         if (sha, off) not in self._subject_cache:
             with _PARSING:
                 if (sha, off) not in self._subject_cache:
-                    self._subject_cache[sha, off] = parse_subjects(without_lines(workbench_text(data), off),
-                                                                   language=language)
+                    text = without_lines(workbench_text(data), off)
+                    self._subject_cache[sha, off] = parse_subjects(text, language=language)
+                    if language == C_CPP:  # The scanner still holds this file's result.
+                        self._late_cache[sha, off] = parse_late(text), unread_blocks(text)
         return self._subject_cache[sha, off]
+
+    def _late_subjects(self, data: bytes, sha: str, off: tuple[Range, ...] = ()
+                       ) -> tuple[tuple[SourceSubject, ...], tuple[tuple[int, int], ...]]:
+        """The C/C++ subjects only the second reading finds, and the blocks neither reading could name."""
+        if (sha, off) not in self._late_cache:
+            text = without_lines(workbench_text(data), off)
+            with _PARSING:
+                self._late_cache[sha, off] = parse_late(text), unread_blocks(text)
+        return self._late_cache[sha, off]
 
     def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
         if (sha, language) not in self._parse_gap_cache:
@@ -847,6 +861,10 @@ class EvidenceResolver:
                     try:
                         for item in self._subjects(opened.data, location["file_sha256"], language):
                             opened.subjects.setdefault((item.first, item.last), []).append(item)
+                        if language == c_subjects.LANGUAGE:
+                            late, _ = self._late_subjects(opened.data, location["file_sha256"])
+                            for span in {(item.first, item.last) for item in late} - set(opened.subjects):
+                                opened.subjects[span] = [item for item in late if (item.first, item.last) == span]
                     except (SyntaxError, ValueError, RecursionError):
                         pass
                 complete = opened.subjects.get((start, end))
@@ -1854,6 +1872,13 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             "limitations": [item for item in limitations if item.startswith(component.component_id + ":")],
         })
     limitations.extend(apply_linked_classes(resolver, components))
+    sets = QuestionSets()
+    if settings.handler_questions:
+        sets = question_sets(resolver, [source for source in scope.source_files
+                                        if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY], builds, evidence)
+        evidence.extend(sets.evidence)
+        gaps.extend(sets.gaps)
+        limitations.extend(sets.limitations)
     left_out = _left_out(branches, macros, evidence)
     absent = sorted({source.path for source in scope.source_files if builds is not None
                      and builds.leaves_out(source.path)})
@@ -1879,5 +1904,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         **({"not_in_builds": absent} if absent else {}),
         **({"macros": found} if any(found.get(key) for key in ("entries", "around", "defined")) else {}),
         **({"library_files": libraries} if libraries else {}),
+        **({"handlers": sets.handlers} if sets.handlers else {}),
+        **({"unread_blocks": sets.unread} if sets.unread else {}),
         **left_out,
     }

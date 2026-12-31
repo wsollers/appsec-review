@@ -85,7 +85,7 @@ from .guidance import compose, pin_bundle
 from .known_callers import KNOWN_CALLERS, given_callers
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
 from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
-from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
+from .obligations import CALLER_RULES, VERSION, as_asked, rule_asked, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
 )
@@ -613,7 +613,8 @@ def _receipt_key(
         # These only choose the questions and the model, which the packages and the model policy already say.
         "limits": {key: value for key, value in asdict(settings).items()
                    if key not in {"first_pass_profile", "control_groups", "only_controls", "skip_controls",
-                                  "failure_verifier_profile"}},
+                                  "failure_verifier_profile", "handler_questions", "network_first", "max_questions",
+                                  "wider_repeats"}},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)
@@ -2775,7 +2776,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         value.update({key: item[key] for key in ("rationale", "assumptions", "evidence_requests", "limitations")})
         value["limitations"] = list(value["limitations"])
         language = (obligation.get("procedure") or {}).get("language")
-        rule = procedure_for(package["control"], languages=[language] if language else None)
+        rule = rule_asked(package["control"], obligation, languages=[language] if language else None)
         admitted = {
             *(record["reference"]["source_identity"] for record in package.get("evidence_references", ())),
             *package.get("expansion_identities", ()),
@@ -2797,7 +2798,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     source_identity = str(resolved["reference"]["source_identity"])
                     if rule is None or item["subject_id"] != obligation["subject_id"]:
                         raise ValueError("authentic evidence does not concern the obligation's named subject")
-                    check["subject_binding"] = obligation["subject_id"] in subjects(rule, resolved)
+                    check["subject_binding"] = obligation["subject_id"] in subjects(rule, as_asked(package, resolved))
                     if not check["subject_binding"] and rule.language != "c-cpp":
                         raise ValueError("authentic evidence does not concern the obligation's named subject")
                     redacted_or_ambiguous = (

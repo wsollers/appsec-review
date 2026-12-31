@@ -3096,6 +3096,16 @@ macro_facts_sha256 = ""
 # The same for the lines that the preprocessor left out of each build.
 compiled_branches = ""
 compiled_branches_sha256 = ""
+# Also ask about every handler of a remote message that the program declares (amounts, order, ignored rule breaks), and
+# about functions that the first reading of a C/C++ file doesn't see. They have batches of their own.
+handler_questions = true
+# Ask first about the functions that network input reaches, by the stores of job_program_reachability.
+network_first = true
+# At most this many questions; 0 = no limit. The others are recorded as not checked.
+max_questions = 0
+# Ask a question once also for components that differ in their roles or in how much linked source is shown. Set this to
+# false for a restart that has to reuse as many paid answers as possible: it changes the requests that held a copy.
+wider_repeats = true
 max_turns = 4
 # Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2
@@ -3851,9 +3861,10 @@ batch_size = 20
 # leaves the item unknown and in scope. A function is shown whole however long it is, or in parts if no request can hold it.
 # max_function_lines: only the rating of the club's propositions uses it, as the length of the parts of a longer function. A
 # single unanswered question leaves its items in scope. outage_fallback_model as above: when no model can be reached, the job
-# stops instead of vetting everything. enabled = false: no questions, only the program store decides.
+# stops instead of vetting everything. enabled = false: no questions, only the program store decides. Off by default: on two
+# large C/C++ targets a no removed almost no high or critical issue, and some of the noes were wrong.
 [jobs.job_inference_security_review.settings.reach_judgments]
-enabled = true
+enabled = false
 batch_size = 10
 model_profile = "first_check"
 max_function_lines = 400

@@ -125,24 +125,59 @@ def test_a_shared_question_that_does_not_apply_is_never_a_pass(shared, tmp_path,
     assert coverage_disposition([published]) == ("partial" if status == "cannot_verify" else "complete")
 
 
-@pytest.mark.parametrize("difference", ["roles", "caller", "evidence"])
+@pytest.mark.parametrize("difference", ["caller", "evidence"])
 def test_a_component_whose_own_context_differs_is_asked_separately(shared, difference):
     _, packages, _ = shared
     package = packages["one"][0]
-    if difference == "roles":
-        package["component"]["roles"] = ["client"]
-        expected = 0
+    first = supported(package)[0]["evidence_ids"][0]
+    if difference == "caller":
+        package["call_context"] = {"rule": "linked", "links": [], "unknown": [
+            {"primary_evidence_ids": [first], "reason": "no call in the graph"}]}
     else:
-        first = supported(package)[0]["evidence_ids"][0]
-        if difference == "caller":
-            package["call_context"] = {"rule": "linked", "links": [], "unknown": [
-                {"primary_evidence_ids": [first], "reason": "no call in the graph"}]}
-        else:
-            package["evidence_references"] = [
-                {**item, "excerpt": item["excerpt"] + "#"} if item["evidence_id"] == first else item
-                for item in package["evidence_references"]]
-        expected = 3
-    assert ask_once(packages) == expected
+        package["evidence_references"] = [
+            {**item, "excerpt": item["excerpt"] + "#"} if item["evidence_id"] == first else item
+            for item in package["evidence_references"]]
+    assert ask_once(packages) == 3
+
+
+def test_the_role_of_a_component_does_not_ask_the_same_code_twice(shared):
+    _, packages, _ = shared
+    packages["one"][0]["component"]["roles"] = ["client"]
+    assert ask_once(packages) == 4
+
+
+@pytest.mark.parametrize("question_set", [None, "messages"])
+def test_the_rule_for_paid_requests_keeps_what_differs_except_in_question_sets(shared, question_set):
+    _, packages, _ = shared
+    package = packages["one"][0]
+    package["component"]["roles"] = ["client"]
+    if question_set:
+        for item in (package, packages["two"][0]):
+            item["question_set"] = question_set
+    assert ask_once(packages, wider=False) == (4 if question_set else 0)
+
+
+def test_the_rule_for_paid_requests_still_asks_equal_questions_once(shared):
+    _, packages, _ = shared
+    assert ask_once(packages, wider=False) == 4
+
+
+def test_a_component_that_only_tests_does_not_ask_for_the_others(shared):
+    _, packages, _ = shared
+    packages["two"][0]["component"]["roles"] = ["test_development_only"]
+    assert ask_once(packages) == 4
+    assert not supported(packages["two"][0]) and len(supported(packages["one"][0])) == 4
+
+
+def test_the_component_that_is_shown_more_source_asks(shared):
+    _, packages, _ = shared
+    package = packages["one"][0]
+    first = supported(package)[0]
+    package["evidence_references"] = [*package["evidence_references"], {
+        **package["evidence_references"][0], "evidence_id": "more", "excerpt": "def helper(): pass"}]
+    package["call_context"] = {"rule": "linked", "unknown": [], "links": [{
+        "primary_evidence_id": first["evidence_ids"][0], "evidence_id": "more", "relation": "callee"}]}
+    assert ask_once(packages) == 4 and first in supported(package)
 
 
 def test_without_an_answer_the_copy_names_the_component_that_was_asked(shared, tmp_path):

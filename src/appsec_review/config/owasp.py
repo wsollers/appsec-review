@@ -163,6 +163,14 @@ class OwaspSettings:
     # The same for the lines that the preprocessor left out of a build.
     compiled_branches: str = ""
     compiled_branches_sha256: str = ""
+    # Also ask about declared handlers of remote messages, and about functions that only the second reading finds.
+    handler_questions: bool = False
+    # Launch, and under a limit keep, the questions about places that network input reaches first.
+    network_first: bool = False
+    # Ask at most this many questions; 0 asks all of them. The others are recorded as not checked.
+    max_questions: int = 0
+    # Ask once also when components differ in their roles, or one is shown more linked source than the other.
+    wider_repeats: bool = False
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -201,6 +209,10 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "macro_facts_sha256": "",
         "compiled_branches": "",
         "compiled_branches_sha256": "",
+        "handler_questions": False,
+        "network_first": False,
+        "max_questions": 0,
+        "wider_repeats": False,
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -208,7 +220,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     value = {**optional, **value}
     dispositions = SourceDispositions.from_mapping(
         value["source_dispositions"], "jobs.job_owasp_control_assessment.settings.source_dispositions")
-    for key in ("enabled", "dynamic_authorized"):
+    for key in ("enabled", "dynamic_authorized", "handler_questions", "network_first", "wider_repeats"):
         if type(value[key]) is not bool:
             raise ValueError(f"OWASP {key} must be Boolean")
     mode = AssessmentMode(value["mode"])
@@ -259,6 +271,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     for key, maximum in bounds.items():
         if type(value[key]) is not int or not 1 <= value[key] <= maximum:
             raise ValueError(f"OWASP {key} must be between 1 and {maximum}")
+    if type(value["max_questions"]) is not int or not 0 <= value["max_questions"] <= 10_000_000:
+        raise ValueError("OWASP max_questions must be 0 (no limit) or a positive integer")
     only_batches = batch_names(value["only_batches"])
     if only_batches and value["max_batches"] != NO_BATCH_CAP:
         raise ValueError(f"OWASP only_batches and max_batches cannot both be set: leave max_batches at {NO_BATCH_CAP} "
@@ -289,7 +303,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         first_pass_profile=first_pass, failure_verifier_profile=checker, control_groups=groups,
         only_batches=only_batches, only_controls=only_controls, skip_controls=skip_controls,
         macro_facts=facts, macro_facts_sha256=facts_sha256,
-        compiled_branches=branches, compiled_branches_sha256=branches_sha256)
+        compiled_branches=branches, compiled_branches_sha256=branches_sha256,
+        **{key: value[key] for key in ("handler_questions", "network_first", "max_questions", "wider_repeats")})
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
