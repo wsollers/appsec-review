@@ -73,7 +73,7 @@ def entries(whole: WholeSource, codes: Iterable[str], *, said: str, names: Itera
     Only one that the whole source defines once is given: with several it is not known which value is shipped.
     """
     codes = list(codes)
-    lines = [line for code in codes for line in blank(code).splitlines() if _DECIDES.search(line)]
+    lines = [line for code in codes for line in blank(code).split("\n") if _DECIDES.search(line)]
     lines += [line for code in codes for line in _BUILT.findall(code)]
     found: list[dict[str, Any]] = []
     given = 0

@@ -14,6 +14,7 @@ CHECK = {"kind": "named_code", "name": "First::CheckIndex", "path": "src/first.c
          "match": "possible", "text": "bool First::CheckIndex(int at) {}"}
 SWITCH = {"kind": "switch", "name": "bStrict", "path": "settings.cpp", "lines": [3, 3], "text": "bool bStrict = true;"}
 SURE = {"match": "exact", "found_as": "only_definition"}
+LEFT_OUT = {**CHECK, **SURE, "text": side_context.NO_ROOM}
 
 
 @pytest.mark.parametrize("entry, sure, rationales", [
@@ -23,9 +24,11 @@ SURE = {"match": "exact", "found_as": "only_definition"}
     (LATER, None, [
         "The queued callback drops items that belong to another account.", "The worker filters out foreign items.",
         "Only items that belong to the sender are traded later.", "The owner is checked before the request is stored."]),
-    (CHECK, SURE, ["CheckIndex rejects every index above the array.", "The index is checked in first.cpp."]),
-    (SWITCH, None, ["The check runs because bStrict is true by default."]),
-], ids=["member-uses", "later-work", "called-function", "switch"])
+    (CHECK, SURE, ["CheckIndex rejects every index above the array.", "The index is checked in first.cpp.",
+                   "The helper rejects every index above the array.", "The bounds check in the callee rejects every index above it."]),
+    (LEFT_OUT, {"text": CHECK["text"]}, ["The helper validates it before use.", "The index is a constant."]),
+    (SWITCH, None, ["The check runs because bStrict is true by default.", "Strict mode is enabled as shipped."]),
+], ids=["member-uses", "later-work", "called-function", "left-out", "switch"])
 def test_no_wording_makes_a_pass_of_an_uncertain_entry(accepted, settings, entry, sure, rationales):
     boundary = accepted({"app.py": SQL})
     [item], _ = component_evidence(boundary.resolver, "api", boundary.files, settings)
@@ -44,31 +47,8 @@ def test_no_wording_makes_a_pass_of_an_uncertain_entry(accepted, settings, entry
         assert sure is None or outcome(rationale, {**entry, **sure}) == "satisfied", rationale
 
 
-def held(entry, said, *, asked="Own::Run", cited=(), as_shipped=(), evidence_ids=("e",)):
-    return bool(open_entries.gaps([{**entry, "primary_evidence_ids": ["e"]}], [said], evidence_ids=evidence_ids, asked=[asked],
-                                  cited=cited, as_shipped=as_shipped))
-
-
-@pytest.mark.parametrize("said, asked, holds", [
-    ("The index is a constant.", "Own::Run", False),
-    ("Rechecks and CheckIndexes are other words.", "Own::Run", False),
-    ("First rejects it.", "Own::Run", True),
-    ("First loads it.", "First::Run", False),
-    ("Own::CheckIndex rejects it.", "Own::CheckIndex", False),
-    ("CheckIndex rejects it.", "Own::CheckIndex", True),
-    ("First::CheckIndex rejects it.", "app::First::CheckIndex", True),
-    ("It is checked (first.cpp:12).", "Own::Run", True),
-    ("It is checked in first.cpp, lines 2-10.", "Own::Run", True),
-    ("It is checked (first.cpp:30).", "Own::Run", False),
-    ("It is checked in notfirst.cpp.", "Own::Run", False),
-])
-def test_an_entry_counts_when_its_name_class_file_or_lines_are_used(said, asked, holds):
-    assert held(CHECK, said, asked=asked) is holds
-
-
-@pytest.mark.parametrize("path, lines, holds", [("src/first.cpp", [20, 22], True), ("src/first.cpp", [21, 22], False), ("other.cpp", [10, 20], False)])
-def test_a_citation_of_uncertain_code_holds_the_pass(path, lines, holds):
-    assert held(CHECK, "It is checked.", cited=[{"path": path, "lines": lines}]) is holds
+def held(entry, *, as_shipped=(), evidence_ids=("e",)):
+    return bool(open_entries.gaps([{**entry, "primary_evidence_ids": ["e"]}], evidence_ids=evidence_ids, as_shipped=as_shipped))
 
 
 @pytest.mark.parametrize("change, holds", [
@@ -77,21 +57,18 @@ def test_a_citation_of_uncertain_code_holds_the_pass(path, lines, holds):
     ({"kind": "definition", "text": side_context.NO_ROOM}, True), ({"kind": "macro", "definitions": []}, True),
     ({"looked_for": "vendor::CheckIndex", "match": "possible"}, True), ({"also_not_shown": ["Other::Size at a.cpp:3"]}, True)])
 def test_code_that_was_not_given_in_full_carries_no_pass(change, holds):
-    assert held({**CHECK, **SURE, **change}, "CheckIndex rejects it.") is holds
+    assert held({**CHECK, **SURE, **change}) is holds
 
 
 def test_names_that_were_only_listed_carry_no_pass():
-    assert held({**CHECK, "also_not_shown": ["Other::Size at a.cpp:3"]}, "Size bounds it.")
-    assert held({"kind": "named_code", "name": "Left", "match": "possible", "not_looked_for": ["Left", "Right"], "text": "x"}, "Right bounds it.")
+    assert held({"kind": "named_code", "name": "Left", "match": "possible", "not_looked_for": ["Left", "Right"], "text": "x"})
 
 
 def test_unnamed_code_that_was_not_given_in_full_carries_no_pass():
-    lines = {"kind": "definition", "path": "limits.h", "lines": [3, 3]}
-    [gap] = open_entries.gaps([{**lines, "text": side_context.NO_ROOM, "primary_evidence_ids": ["e"]}], ["The index is bounded."],
-                              evidence_ids=["e"], asked=["Own::Run"], cited=(), as_shipped=())
+    lines = {"kind": "definition", "path": "limits.h", "lines": [3, 3], "primary_evidence_ids": ["e"]}
+    [gap] = open_entries.gaps([{**lines, "text": side_context.NO_ROOM}], evidence_ids=["e"], as_shipped=())
     assert gap.endswith("unnamed code at limits.h:3-3")
-    assert held({"kind": "named_code", "name": "unnamed code", "also_not_shown": ["unnamed code at limits.h:3"]}, "The index is bounded.")
-    assert not held({**lines, "text": "const int kRows = 4;"}, "kRows bounds the index.")
+    assert not held({**lines, "text": "const int kRows = 4;"})
 
 
 @pytest.mark.parametrize("entry", [
@@ -109,10 +86,9 @@ def test_unnamed_code_that_was_not_given_in_full_carries_no_pass():
 ], ids=["further", "list", "note", "cut", "used-macro", "further-used", "limit", "not-established", "macro-function", "called", "ambiguous"])
 def test_every_kind_of_entry_says_itself_that_it_is_uncertain(entry):
     entry = {"name": "ROWS", **entry}
-    assert held(entry, "ROWS bounds the index.") and not held(entry, "The index is a constant.")
+    assert held(entry) and not held(entry, evidence_ids=["other"])
     sure = {"definitions": [{"definition": "#define ROWS 4"}]} if "definitions" in entry else {"text": "int ROWS() { return 4; }"}
-    assert not held({**entry, **sure, "further_definitions": 0, "list_may_be_incomplete": [], "not_established": [], "ambiguous": False},
-                    "ROWS bounds the index.")
+    assert not held({**entry, **sure, "further_definitions": 0, "list_may_be_incomplete": [], "not_established": [], "ambiguous": False})
 
 
 def test_a_macro_that_the_compiler_replaced_by_nothing_or_left_out_is_known_without_its_text():
@@ -121,8 +97,7 @@ def test_a_macro_that_the_compiler_replaced_by_nothing_or_left_out_is_known_with
     possible = {"kind": "macro", "name": "TRACE", "definitions": [{"note": "source left out"}]}
 
     def reasons(*entries):
-        return open_entries.gaps([{**entry, "primary_evidence_ids": ["e"]} for entry in entries], ["TRACE is no code."],
-                                 evidence_ids=["e"], asked=["Own::Run"], cited=(), as_shipped=())
+        return open_entries.gaps([{**entry, "primary_evidence_ids": ["e"]} for entry in entries], evidence_ids=["e"], as_shipped=())
     assert not reasons(recorded) and not reasons(possible, recorded)
     left_out = {"definitions": [], "not_compiled": [{"builds": ["server"], "lines": [3], "directive": 2}]}
     assert not reasons(possible, {**recorded, **left_out})
@@ -134,5 +109,4 @@ def test_a_macro_that_the_compiler_replaced_by_nothing_or_left_out_is_known_with
 
 
 def test_an_answer_that_says_it_depends_on_the_switch_is_not_held_for_it():
-    assert held(SWITCH, "bStrict is on.") and not held(SWITCH, "bStrict is on.", as_shipped=["bStrict"])
-    assert not held(SWITCH, "It is bounded.") and not held(SWITCH, "bStrict is on.", evidence_ids=["other"])
+    assert held(SWITCH) and held(SWITCH, as_shipped=["bOther"]) and not held(SWITCH, as_shipped=["bStrict"])

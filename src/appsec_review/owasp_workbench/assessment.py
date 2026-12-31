@@ -2968,12 +2968,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 else:
                     value["gaps"].append(relied_on.called_gap(called))
         if shown and outcome in {"satisfied", NOT_APPLICABLE}:
-            value["gaps"].extend(open_entries.gaps(
-                shown, [str(text) for text in (item["rationale"], *item["limitations"], *item["assumptions"])],
-                evidence_ids=obligation["evidence_ids"], as_shipped=as_shipped,
-                asked=[str(((record.get("source_subject") or {}).get("name")) or "") for record in package.get("evidence_references", ())
-                       if record.get("evidence_id") in obligation["evidence_ids"]],
-                cited=[resolved["reference"]["locator"] for _, resolved, _ in resolved_citations]))
+            value["gaps"].extend(open_entries.gaps(shown, evidence_ids=obligation["evidence_ids"], as_shipped=as_shipped))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         if as_shipped and outcome == "satisfied" and not value["gaps"]:

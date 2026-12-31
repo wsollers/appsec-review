@@ -60,6 +60,13 @@ def test_what_is_no_switch_with_one_shipped_value_is_not_given(said, files):
     assert found(said, files, names=("CheckEnabled", "bStrict", "bOther", "WITH_LIMITS")) == []
 
 
+def test_only_a_line_feed_ends_the_line_that_a_switch_decides():
+    source = whole({"settings.cpp": "static bool bStrict = true;\n"})
+    entry, = switches.entries(source, ["if (Ready() \f&& bStrict) Run();"], said="The setting bStrict is on.", names=["bStrict"],
+                              own="", hide=str)
+    assert entry["name"] == "bStrict"
+
+
 def test_further_switches_are_named_without_their_code():
     names = [f"bSwitch{number}" for number in range(switches.MAX_SWITCHES + 2)]
     source = whole({"settings.cpp": "".join(f"static bool {name} = true;\n" for name in names)})
@@ -118,9 +125,14 @@ BOTH = {"control_assessor": [HOLDS], "independent_reviewer": [HOLDS]}
 
 
 @pytest.mark.parametrize("limitations", [
-    BOTH, {"control_assessor": [HOLDS]}, {"independent_reviewer": ["Read from the text. " + HOLDS]}], ids=["both", "assessor", "reviewer"])
-def test_a_switch_as_shipped_is_a_result_of_its_own_and_no_pass(case, tmp_path, limitations):  # noqa: F811
+    {"control_assessor": [HOLDS]}, {"independent_reviewer": [HOLDS]}, {}], ids=["assessor", "reviewer", "none"])
+def test_a_switch_that_a_model_does_not_name_leaves_the_question_open(case, tmp_path, limitations):  # noqa: F811
     row, answer = judge(case, tmp_path, limitations)
+    assert answer["final_outcome"] == row["status"] == "cannot_verify"
+
+
+def test_a_switch_as_shipped_is_a_result_of_its_own_and_no_pass(case, tmp_path):  # noqa: F811
+    row, answer = judge(case, tmp_path, {**BOTH, "independent_reviewer": ["Read from the text. " + HOLDS]})
     assert answer["final_outcome"] == answer["disposition"] == "depends_on_switch"
     assert answer["depends_on_switch"] == ["CheckEnabled"] and not answer["evidence_requests"]
     assert row["status"] == "cannot_verify" and row["coverage_completeness"] == "partial"
@@ -132,7 +144,7 @@ def test_a_switch_as_shipped_is_a_result_of_its_own_and_no_pass(case, tmp_path, 
 def test_a_row_with_such_an_answer_is_not_satisfied(case, tmp_path, questions):  # noqa: F811
     package = case[1]
     package["proof_obligations"] = [item for item in package["proof_obligations"] if item["supported"]][:questions]
-    row, _ = judge(case, tmp_path, {})
+    row, _ = judge(case, tmp_path, {}, entry={"primary_evidence_ids": []})
     assert row["status"] == "satisfied"
     row, _ = judge(case, tmp_path / "limited", BOTH)
     assert row["status"] == "cannot_verify" and row["coverage_completeness"] == "partial"
