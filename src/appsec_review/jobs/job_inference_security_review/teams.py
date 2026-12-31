@@ -1336,7 +1336,8 @@ class _VerifierSource:
 
 
 def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageView, *, reachability: Any = None,
-                     before: _VerifierSource | None = None, asked: Sequence[_Cell] = ()) -> _VerifierSource:
+                     judged: Sequence[Mapping[str, Any]] = (), before: _VerifierSource | None = None,
+                     asked: Sequence[_Cell] = ()) -> _VerifierSource:
     """The claimed functions, their calls and the known route; in a later round also what ``asked`` named as missing."""
     reader = source_reads(ctx.core, job_id="job_inference_security_review")
     if before is not None and (reader is None or not asked):
@@ -1355,7 +1356,7 @@ def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageVie
             reader, ctx.core, places=sorted(places), texts=claim.preconditions, aims=(claim.statement,),
             known_callers=ctx.issue_gate.known_callers if ctx.issue_gate is not None else None,
             known_callees=ctx.issue_gate.known_callees if ctx.issue_gate is not None else None,
-            reachability=reachability, given=given, indexes=indexes, room=room))
+            reachability=reachability, judged=judged, given=given, indexes=indexes, room=room))
     context = before.context
     in_request = together(given, lines_shown(context.rows))
     earlier = before.seen if len(before.seen) == len(asked) else ({},) * len(asked)
@@ -5403,6 +5404,7 @@ class _StreamingClaimState:
     )
     blind_verifier_cell_ids: set[str] = field(default_factory=set)
     reachability: Any = None                    # what the gate found; None when it did not look
+    judged: tuple[Mapping[str, Any], ...] = ()  # the places at which it looked
     verifier_sources: dict[int, _VerifierSource] = field(default_factory=dict)      # by round
     judge_runs: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = field(default_factory=list)
     unselected_judging: dict[str, Any] | None = None
@@ -7521,14 +7523,14 @@ def _gate_package_claims(
         with pkg_state.lock:
             for cs in waiting:
                 record = records[cs.claim.claim_id]
-                cs.reachability = record.reachability
+                cs.reachability, cs.judged = record.reachability, record.places
                 if not record.goes_on:
                     _set_claim_aside_under_lock(pkg_state, cs, record.outcome.value)
             to_dispatch = _flush_buffered_candidates_under_lock(pkg_state)
             for cs, tier, lead_ids in built:
                 _register_sca_claim_under_lock(pkg_state, cs, lead_ids)
                 record = records[cs.claim.claim_id]
-                cs.reachability = record.reachability
+                cs.reachability, cs.judged = record.reachability, record.places
                 if not record.goes_on:
                     _set_claim_aside_under_lock(pkg_state, cs, record.outcome.value)
                 elif (dispatched := _admit_sca_claim_under_lock(pkg_state, cs, tier)) is not None:
@@ -7869,8 +7871,9 @@ def _on_streaming_verify_refute_inner(
             before = cs.verifier_sources.get(bounce_index - 1)
             asked = [cell for bounce, _blues, cell, _found, _independent in cs.verifier_runs
                      if bounce == bounce_index - 1]
-            reachability = cs.reachability
-        source = _verifier_source(ctx, cur_work, claim, claim_view, reachability=reachability, before=before, asked=asked)
+            reachability, judged = cs.reachability, cs.judged
+        source = _verifier_source(ctx, cur_work, claim, claim_view, reachability=reachability, judged=judged,
+                                  before=before, asked=asked)
         with pkg_state.lock:
             cs.verifier_sources[bounce_index] = source
         verifiers = _verifier_cells(

@@ -255,6 +255,14 @@ def test_the_claimed_function_is_given_whole_unless_the_request_has_it():
     assert not context(given={"src/parser.cpp": set(range(1, 500))}).claimed
 
 
+def test_the_functions_where_the_gate_judged_the_claim_come_after_those_of_the_finder():
+    judged = [{"path": "src/parser.cpp", "line": 200, "from": ["finder", "rating"]}, {"path": "src/net.cpp", "line": 4, "from": ["evidence"]},
+              {"path": None, "line": None, "from": ["rating"]}, {"path": "src/gone.cpp", "line": 3, "from": ["rating"]}]
+    given = context(judged=judged)
+    assert list(held(given.claimed)) == ["src/parser.cpp", "src/net.cpp"] and held(given.claimed)["src/net.cpp"] == (1, 5, 5)
+    assert context(judged=judged[:1]) == context()
+
+
 def test_callers_say_whether_they_are_established():
     def call(caller, how="direct", certain=True):
         return Call(how=how, certain=certain, path="src/net.cpp", line=4, caller=caller, extent=(1, 5), builds=("b",))
@@ -465,6 +473,8 @@ def test_a_later_look_in_a_lane_holds_what_the_earlier_verifiers_named_as_missin
     work = SimpleNamespace(lane=Lane.HUNT)
     first = teams._verifier_source(ctx, work, claim, view)
     assert held(first.context.rows)["src/parser.cpp"][:2] == READ
+    judged = ({"path": "src/net.cpp", "line": 4, "from": ["rating"]},)
+    assert "src/net.cpp" in held(teams._verifier_source(ctx, work, claim, view, judged=judged).context.rows)
 
     receipt = tmp_path / "attempt-1.json"
     receipt.write_text(json.dumps({"turns": [], "compact_result": {"per_predicate": {

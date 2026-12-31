@@ -19,6 +19,7 @@ from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, outgoing_calls
 from appsec_review.retrieval.cpg_index import alternate_cpg_shards
 from appsec_review.review.asked_source import SOURCE_LINES, Lines, NextSource, facing, lines_shown, together, wants_in
+from appsec_review.review.issue_gate import FINDER
 from appsec_review.review.source_reads import DEFAULT_ROOM, SourceReads, initializes
 from appsec_review.review.source_windows import never_shown
 from appsec_review.review.value_checks import ValueChecks, find_checks, with_source
@@ -110,17 +111,20 @@ class VerifierContext:
 
 def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Place], texts: Sequence[str] = (),
                   aims: Sequence[str] = (), known_callers: KnownCallers | None = None, known_callees: KnownCallees | None = None,
-                  reachability: Any = None, given: Lines | None = None, indexes: Sequence[str] = (),
-                  room: int = DEFAULT_ROOM) -> VerifierContext:
+                  reachability: Any = None, judged: Sequence[Mapping[str, Any]] = (), given: Lines | None = None,
+                  indexes: Sequence[str] = (), room: int = DEFAULT_ROOM) -> VerifierContext:
     """The context of a claim's first round.
 
     ``places`` are the claimed source ranges, the most important first. ``given`` are the lines that the request holds
-    already: a claimed function that is in it as a whole is not repeated. A claim about a whole file has no place; then
+    already: a claimed function that is in it as a whole is not repeated. ``judged`` are the places of the gate's record; those
+    that the finder doesn't name come after ``places``. A claim about a whole file has no place; then
     ``aims`` are texts that may name one. Nothing of them gets into the request but what is found from there.
     """
     route = _route(reachability)
     if reader is None:
         return VerifierContext(route=route)
+    places = [*places, *((item["path"], item["line"], item["line"]) for item in judged
+                         if item.get("path") and item.get("line") and FINDER not in (item.get("from") or ()))]
     functions, bare = _claimed(reader, places, texts)
     held = given or {}
     rows: list[Mapping[str, Any]] = []

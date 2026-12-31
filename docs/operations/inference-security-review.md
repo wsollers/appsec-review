@@ -378,6 +378,10 @@ a fault that cannot happen. `review/value_checks.py` therefore searches the sour
   of another member of the same object doesn't count;
 - the code that sets the value or reads it from raw data.
 
+The search starts at the functions the finder names. If the gate judged the claim at other places too (`places` in its record),
+their functions follow; only their code is shown, not what the gate said about them. The number of values it follows is limited:
+sizes and indexes calculated in an access come first, then those used as they are, then the rest.
+
 The section and its code get at most a quarter of the request's room for source, because every turn of a conversation holds
 them again. The places where the value comes in come first, and among them the functions that check the most
 values, so that one value with many checks doesn't take the room of the others. All other places together get a twentieth of the room.

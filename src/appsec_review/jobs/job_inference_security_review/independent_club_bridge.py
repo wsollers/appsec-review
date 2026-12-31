@@ -2728,6 +2728,7 @@ def preverify_independent_club_propositions(
         unrated: str | None = None
         asked_again: dict[str, int] = {}
         reached: dict[int, Any] = {}
+        judged: dict[int, tuple[Mapping[str, Any], ...]] = {}
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
             ratings, others = ratings_to_keep(
@@ -2751,6 +2752,7 @@ def preverify_independent_club_propositions(
                     ((prop.area_id, record.rating) for prop, record in zip(propositions, records, strict=True)), settings)
             decided = list(zip(vetted, records, strict=True))
             reached = {idx: record.reachability for (idx, _prop), record in decided}
+            judged = {idx: record.places for (idx, _prop), record in decided}
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
             scoring = budget_end(SCORING_STAGE, {
@@ -3115,6 +3117,7 @@ def preverify_independent_club_propositions(
                     known_callers=issue_gate.known_callers if issue_gate is not None else None,
                     known_callees=issue_gate.known_callees if issue_gate is not None else None,
                     reachability=reached.get(seed.idx),
+                    judged=judged.get(seed.idx, ()),
                     given=lines_shown((*ver_excerpts, *peer_excerpts)),
                     indexes=admitted_indexes,
                     room=source_room,
