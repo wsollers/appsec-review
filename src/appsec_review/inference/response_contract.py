@@ -385,7 +385,7 @@ def _inner_worker_turn_contract(
         invariants.extend([
             "Use `verifier-compact/1` when the cell prompt requests compact output, or `verifier-result/1` (matching `output_schema`) with exact `claim_id` when direct verifier output is requested.",
             "`confirmed` requires positive direct citations supporting every required proof obligation with zero contradicted predicates; if any required predicate is refuted use `contradicted`/`not_reachable`/`not_exploitable_in_observed_configuration`, and if unproven use `supported` or `insufficient_evidence`.",
-            "Every cited label or `asr:<kind>:<sha256>` identity MUST come from this cell's supplied package view or retrieval transcript; never invent IDs or cite scanner `tool_observation` entities in scanner-blind verification.",
+            "Every cited label or `asr:<kind>:<sha256>` identity MUST come from this cell's supplied package view or retrieval transcript; never invent IDs.",
         ])
         return final_shape, enums, invariants
 

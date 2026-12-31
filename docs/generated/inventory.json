@@ -56442,7 +56442,7 @@
     "src/appsec_review/inference/recording.py": "2c3cab66fa527137ed616f2fb88ed23a3f05a5cdfa3fadf63e4c7e74ec21176a",
     "src/appsec_review/inference/refusal_fallback.py": "db1d99ea254c9d2f20ae1e65969eab23792f3efad9f457e86102e066f8d57bce",
     "src/appsec_review/inference/request.py": "bb3eac3dc7fc58832f62b8c1d0aada0acc28b9b211520099e66a640a0101dab4",
-    "src/appsec_review/inference/response_contract.py": "f2d995da0af5894d001b81c9137328ef79f925e1ef41183a1cea18fe3cf488ec",
+    "src/appsec_review/inference/response_contract.py": "45560e0e79552ea7e29dd69821e670db8f684504ff881ba4a9b6fe8617ea7d94",
     "src/appsec_review/inference/response_remediation.py": "ebeeadcd39cc4ef84ae2ca0bb52991eaa1f5bce01d1d5e269808f3258399a001",
     "src/appsec_review/inference/untrusted_boundary.py": "2442b4815c0d4ff7c1284e2de7b20f21491d0e4369ea0afbdd4128e51f51b165",
     "src/appsec_review/inference/usage.py": "4af6c3421e294f7447c7b15592e40f80e4a20b8d5dc3084eb29cd681172a6567",
