@@ -332,6 +332,54 @@ def test_a_club_statement_beside_a_lane_claim_is_judged_by_itself(tmp_path: Path
         "claim-old": ("An old row without its proposition.", "supported")}
 
 
+CLUB, REVIEW = "job_independent_review_club", "job_inference_security_review"
+
+
+@pytest.mark.parametrize(("switched_on", "accepted", "check", "expected"), [
+    pytest.param(True, False, None, [f"{CLUB} has no accepted output"], id="no-output"),
+    pytest.param(True, True, None, [f"{REVIEW} published no check of them"], id="not-checked"),
+    pytest.param(False, False, None, [], id="switched-off"),
+    pytest.param(True, True, {"items": []}, [], id="found-nothing"),
+])
+def test_missing_findings_of_the_club_are_one_gap_with_the_reason(
+        tmp_path: Path, switched_on: bool, accepted: bool, check: Any, expected: list[str]) -> None:
+    runs = Runs(tmp_path, club=switched_on).source().review(club=check)
+    if accepted:
+        runs.publish(CLUB, {})
+    outcome, summary = runs.judge(Script(lambda _request: final("cannot_tell")))
+
+    assert summary["gaps"] == [f"no finding of the independent club was judged: {reason}" for reason in expected]
+    assert outcome["status"]["terminal_status"] == ("COMPLETED_WITH_GAPS" if expected else "SUCCEEDED")
+    assert set(rows(summary)) == {"claim-parcel", "claim-ledger-sum"}, "the findings of the review are still judged"
+    valid(summary, "source-only-judgment-summary")
+
+
+def test_a_missing_review_and_club_are_a_gap_each(tmp_path: Path) -> None:
+    outcome, summary = Runs(tmp_path).source().judge(Script({}))
+
+    assert summary["gaps"] == [f"no finding of the review was judged: {REVIEW} has no accepted output",
+                               f"no finding of the independent club was judged: {CLUB} has no accepted output"]
+    assert outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS" and summary["findings"] == []
+
+
+@pytest.mark.parametrize("switched_on", [True, False])
+def test_a_missing_review_is_the_only_gap_when_the_club_has_run_or_is_off(tmp_path: Path, switched_on: bool) -> None:
+    runs = Runs(tmp_path, club=switched_on).source()
+    if switched_on:
+        runs.publish(CLUB, {})
+    _outcome, summary = runs.judge(Script({}))
+
+    assert summary["gaps"] == [f"no finding of the review was judged: {REVIEW} has no accepted output"]
+
+
+def test_a_review_without_its_claim_ledger_is_a_gap(tmp_path: Path) -> None:
+    runs = Runs(tmp_path).source()
+    runs.publish(REVIEW, {"independent_club_verification/report.json": {"propositions": []}})
+    _outcome, summary = runs.judge(Script({}))
+
+    assert summary["gaps"] == [f"no finding of the review was judged: {REVIEW} published no claim ledger"]
+
+
 @pytest.mark.parametrize(("verdict", "ledger", "club", "expected"), [
     ("real", "supported", None, ("supported", "claim_ledger", "real", "agree")),
     ("not_real", "supported", "contradicted", ("supported", "claim_ledger", "real", "differ")),
