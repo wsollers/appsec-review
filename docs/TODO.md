@@ -205,6 +205,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-184 | [Give each job an implementation identity of its own code again](#t-184-give-each-job-an-implementation-identity-of-its-own-code-again) | pipeline | open |
 | T-185 | [Name the identical binary when a debug-symbol lookup finds a duplicate](#t-185-name-the-identical-binary-when-a-debug-symbol-lookup-finds-a-duplicate) | evidence | open |
 | T-186 | [Report gaps of the two older Lean jobs as records](#t-186-report-gaps-of-the-two-older-lean-jobs-as-records) | pipeline | open |
+| T-187 | [Bring the OWASP provider test with 130 rows under ten seconds](#t-187-bring-the-owasp-provider-test-with-130-rows-under-ten-seconds) | review | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3263,6 +3264,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** let the fault barrier and the units of `job_lean_finding_verification` return the records that `record_lean_gap` already creates, read their `reason` where the summary is built, set `strict_gaps=True` in both jobs, and correct the doc and the two tests. The reasons in the summary and the `gap_id` values in `gaps.jsonl` must stay the same. The results of the units change from text to records.
 - **Done when:** the test named above passes without a longer list, and a test of `job_lean_finding_verification` with a failing unit checks the unit's result with `validate_unit_output(..., strict_gaps=True)` and finds the same reasons in the summary as before.
 - **Refs:** `src/appsec_review/lean/fault_barrier.py` (`wrap_non_halting_unit`, `wrap_non_halting_job`), `src/appsec_review/jobs/job_lean_finding_verification/job.py` (`_publish_handler`, `_collect_recorded_gaps`), `src/appsec_review/jobs/job_lean_formalization/job.py`, `src/appsec_review/interchange.py` (`validate_unit_output`).
+
+### T-187 — Bring the OWASP provider test with 130 rows under ten seconds
+
+- **State:** open
+- **Area:** review
+- **Why:** `test_provider_outage.py::test_a_healthy_provider_never_stops_the_job_because_the_first_fifth_gets_no_answer` takes 10.6 to 11.7 seconds, and the limit for a unit test is 10, so it fails for its time only. Its checks pass. It can't simply use fewer rows: it loses 31 answers in a row, one more than `MAX_OUTAGE` allows, and these must stay within the share of `lanes.incomplete_gap_ratio`, which is 25 percent. That needs at least 125 rows; the test has 130. The time goes into real work for each row: the event log, receipts, hashes and file checks.
+- **Scope:** find out which of these grows faster than the number of rows, and make that cheaper in the job, which helps a real run too. If nothing does, give the test a smaller `MAX_OUTAGE` and the matching number of rows, and keep the real value covered by a test without the job. Don't raise the time limit.
+- **Done when:** the test passes in clearly less than 10 seconds together with other tests, still loses more answers in a row than the limit allows, and still fails if the job stops for it.
+- **Refs:** `tests/unit/job_owasp_control_assessment/test_provider_outage.py`, `src/appsec_review/stall.py` (`MAX_OUTAGE`), `src/appsec_review/jobs/job_owasp_control_assessment/job.py`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
