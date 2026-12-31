@@ -206,7 +206,9 @@ review_teams = 1
 `src/appsec_review/config/inference_review.py` classifies this as capacity-only and removes it in
 `semantic_settings_view`. Configuration verification retained the semantic hash, all-package
 scope, languages, roles, STRICT assurance, models and token/tool budgets. In the approved
-configuration, five teams' 15 red-or-review and 20 judge concurrency become 3 and 4 at one team;
+configuration, five teams' 15 red-or-review and 20 judge concurrency become 3 and 4 at one team.
+The number counts per lane, so `review_teams = 1` runs one team in each lane, two in total
+([the rule](inference-security-review.md#capacity-and-local-runs));
 this is not permission to remove packages or reduce assurance.
 
 The overlay is a read-only bind mount from `test/acceptance`, so it does not require rebuilding

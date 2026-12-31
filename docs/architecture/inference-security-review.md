@@ -980,21 +980,25 @@ capacity come separately from `judges_per_claim` and judge `workers`.
     effective guard or control (`blue_control`), the other seeks a reachability or configuration
     break (`blue_reachability`). The blues never see each other's output.
   - *The verifier* stays blind under [R6](#r6-independence).
-- **Concurrency.** `review_teams` (3 dev / 7 prod, `"auto"` in `copilot-dev`) is the number of
-  teams that may run at once within one run. With `"auto"` the
+- **Concurrency.** `review_teams` (3 dev / 7 prod, `"auto"` in `copilot-dev`) sets how
+  many teams may run at once within one run. With `"auto"` the
   [shared dispatcher](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once) starts teams as
   capacity allows, and the semaphore described here is not used.
   A local overlay may lower it. With a number, teams are slots in one application-owned
   cross-process semaphore, built on the kernel file locks in `storage/lock.py` and held under the
-  run's data directory. Both lane units acquire teams from it, so `review_teams = 1` means exactly
-  one team in that run regardless of how many Dagster units are active. Concurrent runs have
+  run's data directory. The number counts per lane: while both lanes run, each has its own
+  `min(review_teams, 4)` slots; once one has finished, the other can use `min(2 × review_teams, 8)`,
+  which is also the limit for the whole run. So 7 allows 4 teams per lane and 8 in total, 3 allows
+  3 and 6, and `review_teams = 1` allows one team per lane. Concurrent runs have
   separate semaphores; this is not a host-wide call limit. The Dagster `inference_teams` pool
   remains two lane units. In the checked-in recipe, model-call concurrency is phase-dependent
-  (up to one call per team for discovery, two for review, four for judges); see the
+  (up to one call per team for discovery, two for review, four for judges), and in a one-round review
+  a team holds its slot only for discovery and reanalysis; see the
   [operational limits](../operations/inference-security-review.md#effective-production-assignments-and-bounds).
-- **Scheduling.** The scheduler is fair-share and work-conserving. The next free team goes to the
-  lane that has consumed the smaller fraction of its budget share. A lane with no queued packages
-  releases its unused share to the other lane. Packages within a lane are taken in canonical
+- **Scheduling.** The scheduler is fair-share and work-conserving. It divides the budget of team
+  packages (`budget_team_packages`), not the team slots: the next package of the budget goes to the
+  lane that has consumed the smaller fraction of its share, and a lane with no queued packages
+  releases its unused share to the other lane. With `"all"` every queued package is admitted. Packages within a lane are taken in canonical
   order: a bounded exploratory prefix alternates medium/low in rank/ID order within severity,
   then ordinary packages by rank and `package_id`. Admission uses the same medium/low
   alternation with lead-identity ordering, reassigning unused severity slots. Production
@@ -2118,7 +2122,8 @@ or timeout setting is embedded in a prompt.
 - The lane A admission audit covers every lead family, including unknown severity. Lane B ranking,
   cutoff gaps, triage ordering and caps, and the unit × strategy × persona coverage matrix are
   exact.
-- With a number, the review-team semaphore admits at most `review_teams` concurrent teams across processes. The
+- With a number, the review-team semaphore admits at most `min(review_teams, 4)` concurrent teams per lane while both
+  lanes run, and at most `min(2 × review_teams, 8)` in total, across processes. The
   scheduler is fair-share and work-conserving. Changing `review_teams` changes no cell
   fingerprint.
 - A lane that fails as a whole is retried once and then fails the job and the run. `review_incomplete` is set above

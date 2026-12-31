@@ -658,13 +658,25 @@ Coverage is derived from hunt cells and their receipts, never from the plan.
 ## Capacity and local runs
 
 `[...settings.teams].review_teams` is **3 in dev, `"auto"` in copilot-dev and 7 in the production profiles**.
-A number limits concurrent package-review teams within one run, not individual model calls or all runs
-on a host. With `"auto"` the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once)
+A number counts teams **per lane**, not for the whole run, and limits neither individual model calls nor all runs
+on a host. `CrossLaneTeamSemaphore` turns it into places for teams:
+
+| `review_teams` | Each lane while both run | Both lanes together, or one lane once the other has finished |
+| --- | --- | --- |
+| Rule | the number, at most 4 | twice the number, at most 8 |
+| 1 | 1 | 2 |
+| 3 (dev) | 3 | 6 |
+| 7 (production) | 4 | 8 |
+
+A lane keeps its own places until it has finished, even when it has no package left to start, and any number from 4 up
+gives the same places. With `APPSEC_REVIEW_REDUCED_CONCURRENCY=1` each lane has 1 place and the run 2.
+
+With `"auto"` the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once)
 starts another team whenever a model call can be made and enough memory is free for the next package; one package per
 lane is always open. The shipped team settings are `red_per_team = 1`, `blue_per_team = 1` and
 `verifier_per_team = 1`; widths are not logical task counts (see
-[effective assignments](#effective-production-assignments-and-bounds)). To run a single team locally without
-editing the checked-in file, supply a capacity overlay:
+[effective assignments](#effective-production-assignments-and-bounds)). To run one team per lane locally, two in
+total, without editing the checked-in file, supply a capacity overlay:
 
 ```toml
 # local-capacity.toml
@@ -687,12 +699,12 @@ completion under different contention and exhausted budgets.
 [`test/acceptance/prod-capacity-overlay.toml`](../../test/acceptance/prod-capacity-overlay.toml)
 raises `io_slots` to 4 and the Dagster `scanner` pool to 4 for production hosts; the checked-in
 default stays at one slot. [`test/acceptance/WSOLLERS1-capacity-overlay.toml`](../../test/acceptance/WSOLLERS1-capacity-overlay.toml)
-sizes `review_teams` (`6`), `io_slots` (`4`) and Dagster pools (`scanner = 4`, `cpp_build = 2`,
+sizes `review_teams` (`6`, so 4 per lane and 8 in total), `io_slots` (`4`) and Dagster pools (`scanner = 4`, `cpp_build = 2`,
 `cpp_analysis = 4`, `inference_teams = 2`) for the `WSOLLERS1` systemd cgroup-v2 envelope
 documented in [`deploy/dagster/README.md`](../../deploy/dagster/README.md#native-wsl-review-host-limits).
 See [performance assurance](performance-assurance.md) for its limits.
-`prod-capacity-overlay.toml` leaves the selected profile's team count unchanged, so prod and copilot-prod keep their
-7 review teams.
+`prod-capacity-overlay.toml` leaves the selected profile's team count unchanged, so prod and copilot-prod keep
+`review_teams = 7`: 4 teams per lane and 8 in total.
 
 `max_output_tokens` is a per-call cap checked after the reply has been received and parsed, so the reply
 exists when it trips. Where the provider applies the limit itself, a longer reply is cut off before that
@@ -970,7 +982,7 @@ concurrency pools or discovered from worker installations.
 
 | Job units | Dagster pool | Effective checked-in capacity |
 | --- | --- | --- |
-| `lead_review.teams`, `hunt_review.teams` | `inference_teams` | 2 lane units; shared run semaphore permits 7 prod / 3 dev teams |
+| `lead_review.teams`, `hunt_review.teams` | `inference_teams` | 2 lane units; the run's team semaphore permits 8 prod / 6 dev teams, 4 / 3 per lane while both run |
 | `scope.*`, `triage.*`, `packages.*`, `merge.*`, `adjudicate.*`, `completeness.*` | `application` | No explicit pool limit in the checked-in base; job workers and Dagster `max_concurrent` are both 8 |
 | `scoring.score_claims` | `inference_score` | 4; deterministic scoring, not another model worker |
 | `publication.*` | `lifecycle` | 1 |
@@ -991,16 +1003,19 @@ three logical tasks per admitted claim. The judge phase permits up to four worke
 Capacity overlays can change team/pool capacity but do not enable exploration. These descriptions
 preserve the existing typed configuration; they do not redefine worker settings as task counts.
 
-With a number, the two lane executors each have `review_teams` worker threads, but compete for the same
-run-owned kernel-lock semaphore: they cannot each launch seven teams independently. One
-lane can use all seven slots when the other has no work. The Dagster pool stays at two
-lane units, not seven; the existing eight-unit job/executor bounds do not cap their internal
+With a number, both lanes take their team places from the same run-owned kernel-lock semaphore, each from its
+own part of it. With `review_teams = 7` each lane has four of the eight places; a lane gets all eight only
+after the other lane has finished ([the rule](#capacity-and-local-runs)). The Dagster pool stays at two
+lane units, not eight; the existing eight-unit job/executor bounds do not cap their internal
 model calls. The shared dispatcher can hold calls back when memory, load, rate limits or response times
 call for it. It holds back new packages for lack of memory only with `"auto"`.
-At full utilization, discovery permits up to 7 production / 3 development concurrent model calls;
-blue/verifier phases permit up to 14 / 6. Judge-heavy phases can reach 28 / 12 because each team can have four
-judges in flight. These are upper bounds, not always six simultaneous calls per team: phases
-run sequentially, and per-package claim caps or available work may reduce concurrency.
+At full utilization, discovery permits up to 8 production / 6 development concurrent model calls.
+In a review with more than one round a team keeps its place for the whole package, so the blue/verifier phases
+permit up to 16 / 12, and judge-heavy phases up to 32 / 24 because each team can have four judges in flight.
+In the shipped one-round review a team holds its place only for discovery and reanalysis. Checking and judging
+claims run outside the team places; `resolve_streaming_max_inflight` and the lane's worker counts limit them, so
+the calls of these phases are not bounded by `review_teams` alone. All these numbers are upper bounds:
+per-package claim caps or available work may reduce concurrency.
 Provider rate limits, CPU/memory, explicit capacity overlays, or the semaphore's one-hour wait
 bound can still reduce achieved throughput. Multiple simultaneous runs have separate team
 semaphores and therefore add to host/provider demand. More teams can consume the unchanged
@@ -1020,7 +1035,8 @@ except the two fast-triage profiles limits the total time; the stage ends when n
 
 | Setting | dev | `prod` | Copilot production profiles, `copilot-dev` and its variants |
 | --- | --- | --- | --- |
-| Concurrent teams per run | 3 | 7 (`"auto"` in `copilot-dev`) | 7 |
+| `review_teams` | 3 | 7 | 7 (`"auto"` in `copilot-dev`) |
+| Concurrent teams per run (per lane while both run) | 6 (3) | 8 (4) | 8 (4); `copilot-dev` as capacity allows |
 | Medium/low exploration | Off (reserve 1 inactive) | On, reserve 20, alternating medium/low | On, reserve 20, alternating medium/low |
 | Claims a lane holds open at a time | 10,000 | 1,000 | 1,000 |
 | Team-package budget | 200 | `"all"` | `"all"` |

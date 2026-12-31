@@ -449,8 +449,8 @@ When both are plentiful this selects 10 medium and 10 low; launch-time cutoffs p
 alternation (medium first for a single-slot tie). This is not exhaustive coverage of both severities.
 Informational leads and unknown-severity handling do not change. The shipped base now limits
 reviews to one round (`max_rounds = 1`, `stable_rounds_required = 1`), inherited by every profile;
-the optional later-round machinery does not imply that a second round runs. The coverage settings use 7 production / 3 development concurrent
-teams; `max_active_claims` only sets how many claims a lane holds open at a time. All other model, usage, and round limits are retained.
+the optional later-round machinery does not imply that a second round runs. The coverage settings use `review_teams = 7` in production and 3 in
+development, which is [8 / 6 concurrent teams](inference-security-review.md#capacity-and-local-runs); `max_active_claims` only sets how many claims a lane holds open at a time. All other model, usage, and round limits are retained.
 See the [resolved comparison and cutoff policy](inference-security-review.md#resolved-coverage-limits-and-cutoffs)
 and [effective assignments](inference-security-review.md#effective-production-assignments-and-bounds)
 for providers, models, personas, skills, pools, and residual gaps. Existing runs retain frozen
