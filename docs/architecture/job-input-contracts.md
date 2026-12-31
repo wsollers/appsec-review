@@ -134,6 +134,13 @@ every helper first verifies `artifact in job.consumes`:
   `current/gaps.jsonl` (`appsec-review/producer-gap/1`) records when a job inspects upstream
   partial/unavailable coverage.
 
+The runner doesn't refuse a job because an input is missing: each job checks its own inputs, and
+either refuses with the missing one named or records a gap. `job_test_coverage` and
+`job_profile_data` refuse without the target catalog. Without an accepted output of
+`job_language_build` or `job_artifact_indexing` they go on and record
+`language_build_unavailable` or `artifact_indexing_unavailable`, also when that producer is enabled
+and failed or never ran; the text after the colon says whether it was disabled.
+
 Each attempt's `claim.json` (`appsec-review/attempt-claim/2`) pins `resolved_config_sha256`,
 `job_config_sha256`, `source_fingerprint`, `input_identity`, and `upstream_attempts`
 (`{producer_job_id: {instance: attempt_<NNNN>}}` resolved from `current` symlinks at dispatch) so

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from appsec_review.config import AppConfig
+
+if TYPE_CHECKING:
+    from appsec_review.runtime.job import JobContext
 
 
 def job_is_enabled(config: AppConfig, job_id: str) -> bool:
@@ -28,6 +31,21 @@ def active_job_ids(config: AppConfig, job_ids: Iterable[str]) -> tuple[str, ...]
     """Preserve order while removing optional jobs disabled by configuration."""
 
     return tuple(job_id for job_id in job_ids if job_is_enabled(config, job_id))
+
+
+def missing_producer_reason(context: JobContext, producer: str) -> str:
+    """Why ``context`` has nothing from ``producer``, for a gap: ``disabled`` only if this attempt's configuration says so.
+
+    A producer that is switched on but failed or never ran, and one the configuration doesn't name,
+    has no accepted output.
+    """
+    from appsec_review.graph.settings import run_configuration
+
+    document = run_configuration(context.run_root, context.resolved_config_sha256) or {}
+    job = (document.get("jobs") or {}).get(producer)
+    if isinstance(job, Mapping) and not resolved_job_is_enabled(producer, job):
+        return f"{producer} producer disabled"
+    return f"{producer} has no accepted output"
 
 
 def resolved_job_is_enabled(job_id: str, job: Mapping[str, Any]) -> bool:

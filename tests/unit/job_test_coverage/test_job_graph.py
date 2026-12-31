@@ -222,6 +222,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
 
     # Snapshot mismatch from catalog is rejected.
     wrong_ctx = SimpleNamespace(
+        resolved_config_sha256=None,
         run_root=tmp_path,
         run_id=tmp_path.name,
         attempt_id="attempt_0001",
@@ -447,6 +448,7 @@ def _index_report_fixture(tmp_path: Path, *, duplicate: bool = False,
         {"src/a.c": "1" * 64, "src/b.c": "2" * 64})
     config = load_config("appsec-review.toml").job("job_test_coverage")
     ctx = SimpleNamespace(
+        resolved_config_sha256=None,
         run_root=run_root, run_id=run_root.name, source_fingerprint="snapshot",
         target_root=run_root, repository_root=run_root, config=config,
         attempt_id="attempt_0001",
@@ -586,6 +588,7 @@ def _runtime_coverage_fixture(tmp_path: Path, report_name: str, payload: bytes):
         target_root=target,
         repository_root=target,
         config=config,
+        resolved_config_sha256=None,
         input_manifest_path=None,
         input_manifest_sha256=None,
     )
@@ -756,6 +759,7 @@ def test_blocked_and_empty_coverage_units_publish_completed_with_gaps(
         },
     )
     ctx = SimpleNamespace(
+        resolved_config_sha256=None,
         run_root=tmp_path,
         run_id=tmp_path.name,
         attempt_id="attempt_0001",

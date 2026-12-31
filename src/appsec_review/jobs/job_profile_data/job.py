@@ -65,6 +65,7 @@ from appsec_review.runtime.artifacts import (
     resolve_artifact_inputs,
     resolve_current_attempt,
 )
+from appsec_review.runtime.selection import missing_producer_reason
 from appsec_review.storage import atomic as _storage_atomic
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage import validation as _storage_validation
@@ -1253,14 +1254,14 @@ def build_job() -> Job:
                 ]
             else:
                 load_gaps.append(
-                    "language_build_unavailable: job_language_build producer disabled"
+                    f"language_build_unavailable: {missing_producer_reason(unit.job, 'job_language_build')}"
                 )
             if artifacts is not None:
                 upstream_handoffs["job_artifact_indexing"] = artifacts["handoff_sha256"]
                 upstream_manifest = artifacts["index_manifest"]
             else:
                 load_gaps.append(
-                    "artifact_indexing_unavailable: job_artifact_indexing producer disabled"
+                    f"artifact_indexing_unavailable: {missing_producer_reason(unit.job, 'job_artifact_indexing')}"
                 )
                 upstream_manifest = _fallback_upstream_manifest(unit, catalog_manifest)
             applicable_receipts = [

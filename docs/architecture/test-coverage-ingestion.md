@@ -19,9 +19,9 @@ that uncovered code is vulnerable.
 ## Accepted inputs and trust boundary
 
 The job requires `job_target_catalog` and verifies `job_language_build` and `job_artifact_indexing`
-when those producers are enabled. Disabled producers retain named unavailable-input gaps;
-without artifact indexing the pinned attempt or catalog manifest supplies verified manifest
-lineage. Candidate coverage files come only from artifact identities enumerated in
+when those producers have an accepted output. A producer that is disabled, failed or never ran
+leaves a named unavailable-input gap; without artifact indexing the pinned attempt or catalog
+manifest supplies verified manifest lineage. Candidate coverage files come only from artifact identities enumerated in
 accepted language-build receipts. Before parsing, each candidate must remain a regular,
 non-symlink, run-owned file with the accepted SHA-256. The accepted artifact-index manifest is
 verified when supplied and becomes the upstream manifest of the coverage shards.

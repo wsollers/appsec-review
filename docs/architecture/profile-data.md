@@ -14,10 +14,10 @@ deserialize an executable or language-native object format.
 
 ## Inputs and trust boundary
 
-The job requires an accepted `job_target_catalog` handoff, plus `job_language_build` and
-`job_artifact_indexing` handoffs when those producers are enabled. Disabled producers leave named
-gaps; without artifact indexing the job verifies the pinned attempt or catalog manifest instead.
-All present handoffs must identify the same target snapshot. A candidate must be a
+The job requires an accepted `job_target_catalog` handoff, plus the `job_language_build` and
+`job_artifact_indexing` handoffs when those producers have an accepted output. A producer that is
+disabled, failed or never ran leaves a named gap; without artifact indexing the job verifies the
+pinned attempt or catalog manifest instead. All present handoffs must identify the same target snapshot. A candidate must be a
 regular, non-symlink, run-owned file in an accepted language-build receipt, have kind
 `execution-profile`, and still match its receipt SHA-256. The accepted artifact-index manifest is
 verified and becomes the upstream manifest for the profile-data index.

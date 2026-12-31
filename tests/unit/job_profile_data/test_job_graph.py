@@ -185,6 +185,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     by_id = {u.unit_id: u.handler for u in job.units}
 
     wrong_ctx = SimpleNamespace(
+        resolved_config_sha256=None,
         run_root=tmp_path,
         run_id=tmp_path.name,
         attempt_id="attempt_0001",

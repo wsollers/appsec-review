@@ -192,8 +192,9 @@ Source: [handler and path binding](../../src/appsec_review/jobs/job_test_coverag
    paths, and SHA-256 values. Resolve `LANGUAGE_BUILD_RECEIPTS`, `BUILD_ACTIONS`, optional
    `BUILD_WORKSPACES` (`kind="dir"`) clumps, and `ARTIFACT_CATALOG` / `ARTIFACT_INDEX_SUMMARY` from
    `jobs/<upstream>/*/current/out/` when present, requiring every snapshot to match this job.
-2. Retain the catalog path/hash map, supplied build receipts, and upstream hashes. Absent
-   producers leave `language_build_unavailable` or `artifact_indexing_unavailable` gaps; load gaps
+2. Retain the catalog path/hash map, supplied build receipts, and upstream hashes. A
+   producer without an accepted output leaves a `language_build_unavailable` or
+   `artifact_indexing_unavailable` gap that says whether the producer was disabled; load gaps
    survive indexing and publication even with zero coverage rows. Input resolution follows
    [job input contracts](../architecture/job-input-contracts.md).
 

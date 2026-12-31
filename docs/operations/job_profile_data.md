@@ -195,8 +195,9 @@ binding omissions in the generated inventory remain [T-147](../TODO.md).
    `ctx.sqlite_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`;
    see [job input contracts](../architecture/job-input-contracts.md). Verify bound artifacts,
    schema and snapshot agreement; an integrity error fails the attempt.
-2. Retain upstream `Artifact` digests and catalog fingerprint. Disabled or absent build/artifact
-   producers leave `language_build_unavailable` or `artifact_indexing_unavailable` gaps. Without
+2. Retain upstream `Artifact` digests and catalog fingerprint. A build/artifact producer
+   without an accepted output leaves a `language_build_unavailable` or
+   `artifact_indexing_unavailable` gap that says whether the producer was disabled. Without
    artifact indexing, verify against the language-build receipt or catalog manifest instead. Without
    builds, retain empty profile input and the load gap, not a clean no-profile result. Do not
    discover extra profiles by walking an unindexed target or workspace.

@@ -47,8 +47,6 @@ def _wave3_runner(tmp_path: Path, job_ids: tuple[str, ...], *, disabled_jobs: tu
         **{key: "fixture/1" for key in components},
     )
     for disabled_id in disabled_jobs:
-        if disabled_id == "job_artifact_indexing":
-            continue
         header = f"[jobs.{disabled_id}.settings]\n"
         text = text.replace(header, f"{header}enabled = false\n", 1)
     config_path = root / "appsec-review.toml"
@@ -153,18 +151,30 @@ def test_wave3_jobs_refuse_a_missing_target_catalog(tmp_path: Path) -> None:
             runner.run(builder(), run_id=run_id, target_root=target, source_fingerprint=snapshot)
 
 
-def test_wave3_coverage_names_artifact_indexing_without_an_output_as_a_gap(tmp_path: Path) -> None:
-    runner, run_id, run_root, target, snapshot, _cat_out, _cat_job = _recorded_catalog_run(
-        tmp_path / "artifact_missing_gap", ("job_test_coverage", "job_profile_data"),
-        disabled_jobs=("job_language_build",),
+@pytest.mark.parametrize("disabled", ((), ("job_language_build",)), ids=("enabled", "disabled"))
+@pytest.mark.parametrize("consumer", ("coverage", "profile"))
+def test_coverage_and_profile_name_why_a_producer_has_no_output(
+    tmp_path: Path, consumer: str, disabled: tuple[str, ...],
+) -> None:
+    """The gap is the only place where a producer that failed or never ran shows, so it must not call it disabled."""
+    job = build_test_coverage() if consumer == "coverage" else build_profile_data()
+    loader = load_accepted_test_coverage if consumer == "coverage" else load_accepted_profile_data
+    runner, run_id, run_root, target, snapshot, _, _ = _recorded_catalog_run(
+        tmp_path, (job.job_id,), disabled_jobs=disabled,
     )
-    cov_job = _with_optional_upstreams(build_test_coverage(), ("job_language_build",))
-    out = runner.run(cov_job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
+    catalog_accepted = accepted_handoff(run_root, "job_target_catalog")
+    assert catalog_accepted is not None
+    out = runner.run(job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
     assert out["result"]["outputs"]["acceptance.publish_handoff"]["terminal_status"] == "COMPLETED_WITH_GAPS"
     with validation_scope(run_root):
-        doc = load_accepted_test_coverage(run_root)
-    assert [gap.split(":")[0] for gap in doc["gaps"]] == ["language_build_unavailable", "artifact_indexing_unavailable"]
-    assert set(doc["upstream_handoff_sha256"]) == {"job_target_catalog"} and doc["build_units"] == []
+        doc = loader(run_root)
+    assert doc["gaps"] == [
+        "language_build_unavailable: job_language_build "
+        + ("producer disabled" if disabled else "has no accepted output"),
+        "artifact_indexing_unavailable: job_artifact_indexing has no accepted output",
+    ]
+    assert doc["upstream_handoff_sha256"] == {"job_target_catalog": catalog_accepted.sha256}
+    assert doc["build_units"] == []
 
 
 def test_change_context_analysis_publishes_unavailable_handoff_when_source_history_disabled(tmp_path: Path) -> None:
@@ -215,36 +225,12 @@ def test_change_context_analysis_publishes_unavailable_handoff_when_source_histo
 
 
 @pytest.mark.parametrize("consumer", ("coverage", "profile"))
-def test_coverage_and_profile_publish_unavailable_gaps_when_build_and_artifact_indexing_disabled(
-    tmp_path: Path, consumer: str,
-) -> None:
-    job = build_test_coverage() if consumer == "coverage" else build_profile_data()
-    loader = load_accepted_test_coverage if consumer == "coverage" else load_accepted_profile_data
-    runner, run_id, run_root, target, snapshot, _, _ = _recorded_catalog_run(
-        tmp_path, (job.job_id,), disabled_jobs=("job_language_build", "job_artifact_indexing"),
-    )
-    catalog_accepted = accepted_handoff(run_root, "job_target_catalog")
-    assert catalog_accepted is not None
-    opt_job = _with_optional_upstreams(job, ("job_language_build", "job_artifact_indexing"))
-    out = runner.run(opt_job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
-    assert out["result"]["outputs"]["acceptance.publish_handoff"]["terminal_status"] == "COMPLETED_WITH_GAPS"
-    with validation_scope(run_root):
-        doc = loader(run_root)
-    assert doc["gaps"] == [
-        "language_build_unavailable: job_language_build producer disabled",
-        "artifact_indexing_unavailable: job_artifact_indexing producer disabled",
-    ]
-    assert doc["upstream_handoff_sha256"] == {"job_target_catalog": catalog_accepted.sha256}
-    assert doc["build_units"] == []
-
-
-@pytest.mark.parametrize("consumer", ("coverage", "profile"))
-def test_coverage_and_profile_ingest_language_receipts_when_only_artifact_indexing_disabled(
+def test_coverage_and_profile_ingest_language_receipts_without_an_artifact_index(
     tmp_path: Path, consumer: str,
 ) -> None:
     job = build_test_coverage() if consumer == "coverage" else build_profile_data()
     runner, run_id, run_root, target, snapshot, _, _ = _recorded_catalog_run(
-        tmp_path, ("job_language_build", job.job_id), disabled_jobs=("job_artifact_indexing",),
+        tmp_path, ("job_language_build", job.job_id),
     )
     lcov_path = run_root / "data" / "build" / "u1" / "coverage" / "lcov.info"
     lcov_path.parent.mkdir(parents=True, exist_ok=True)
@@ -277,18 +263,17 @@ def test_coverage_and_profile_ingest_language_receipts_when_only_artifact_indexi
         produces=(LANGUAGE_BUILD_RECEIPTS,), consumes=(), target_access=TargetAccess.CHECKOUT,
     )
     runner.run(lang_job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
-    opt_job = _with_optional_upstreams(job, ("job_language_build", "job_artifact_indexing"))
-    runner.run(opt_job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
+    runner.run(job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
     with validation_scope(run_root):
         if consumer == "coverage":
             cov_doc = load_accepted_test_coverage(run_root)
             assert cov_doc["totals"]["lines_total"] == 2 and cov_doc["totals"]["lines_covered"] == 1
-            assert "artifact_indexing_unavailable: job_artifact_indexing producer disabled" in cov_doc["gaps"]
+            assert "artifact_indexing_unavailable: job_artifact_indexing has no accepted output" in cov_doc["gaps"]
             assert not any("language_build_unavailable" in gap for gap in cov_doc["gaps"])
         else:
             prof_doc = load_accepted_profile_data(run_root)
             assert len(prof_doc["build_units"]) == 1 and len(prof_doc["build_units"][0]["rows"]) == 3
-            assert "artifact_indexing_unavailable: job_artifact_indexing producer disabled" in prof_doc["gaps"]
+            assert "artifact_indexing_unavailable: job_artifact_indexing has no accepted output" in prof_doc["gaps"]
             assert not any("language_build_unavailable" in gap for gap in prof_doc["gaps"])
 
 
