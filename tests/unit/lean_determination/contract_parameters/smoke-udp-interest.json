@@ -1,0 +1,12 @@
+{
+  "sources": [
+    "gameserver/src/interest_grid.hpp"
+  ],
+  "parameters": {
+    "studio_udp::grid_column": "plan:Ptr x:32",
+    "studio_udp::grid_neighbours": "agg_result:Ptr plan:Ptr viewer:32 positions:Ptr",
+    "studio_udp::GridPlan::GridPlan": "this_:Ptr",
+    "studio_udp::plan_grid": "width:32 margin:32 columns:32 plan:Ptr"
+  },
+  "outside": {}
+}

@@ -32,6 +32,7 @@ import time
 import traceback
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from appsec_review import private_index
 from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
 from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
@@ -68,6 +69,7 @@ from appsec_review.review.cell_retrieval import (
     adapt_graph_request, corrected_shape, expand_plan, related_identities, sanitize_retrieval_response,
 )
 from appsec_review.review import hunter_activity
+from appsec_review.review.cell_outcome import CellBudgetExceeded, CellNotLaunched, CellOutcome
 from appsec_review.review.compact import add_answers
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import make_id, sha256_hex
@@ -172,21 +174,6 @@ Infer = Callable[..., ModelResult]
 ValidateFinal = Callable[[Mapping[str, Any]], Sequence[str]]
 
 
-class CellBudgetExceeded(ExecutionLimit):
-    """Raised by an infer wrapper when a cell reaches its wall-clock deadline or token cap.
-
-    The cell ends ``timed_out`` with a ``budget_gap``; it is never retried.
-    """
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = str(reason)[:200]
-
-
-class CellNotLaunched(CellBudgetExceeded):
-    """No reusable result exists and the caller forbids a fresh cell execution."""
-
-
 @dataclass(frozen=True, slots=True)
 class CellSpec:
     """Everything semantic about one cell. Capacity settings (workers, teams, pools) are absent."""
@@ -237,30 +224,6 @@ class CellSpec:
             identity["reviewer_directory"] = REVIEWER_DIRECTORY
             identity["directory_view_sha256"] = capability.read_view_sha256 or capability.manifest_sha256
         return identity
-
-
-@dataclass(frozen=True, slots=True)
-class CellOutcome:
-    record: CellRecord
-    result: Mapping[str, Any] | None
-    gaps: tuple[Gap, ...]
-    security_events: tuple[Mapping[str, Any], ...]
-    receipt_paths: tuple[Path, ...]
-    reused: bool
-    counts: Mapping[str, int | None]
-    # How a reused outcome was obtained: "receipt" (this cell's own earlier attempt) or "memo" (another
-    # cell's revalidated result, review/result_cache.py); ``None`` when the cell ran.
-    reuse_source: str | None = None
-    # The memo lookup for a memoized cell: "hit", "miss" or "unavailable"; ``None`` when not consulted.
-    memo_status: str | None = None
-    # The model behind ``result``: another one than the cell's when a refusal or a timeout moved the call.
-    answered_model: str | None = None
-    # Which models refused before that answer, or refused without any other model answering.
-    refusal_fallback: Mapping[str, Any] | None = None
-    # The cell failed because its last request was refused and nothing answered it.
-    refused: bool = False
-    # The cell failed because the provider gave no answer to its last request, also after the retries.
-    no_answer: bool = False
 
 
 def cell_fingerprint(spec: CellSpec, capability: CellCapability) -> str:
@@ -2001,6 +1964,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             greedy_budget_full = True
                             skipped_for_budget += 1
                             response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                            _asks_for_private_index(core, capability, attempt, cell_id, turn_number, item)
                         else:
                             peers_after = len(pending_specialists)
                             fair_share_cap: int | None = None
@@ -2046,6 +2010,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             greedy_budget_full = True
                             skipped_for_budget += 1
                             response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                            _asks_for_private_index(core, capability, attempt, cell_id, turn_number, item)
                         else:
                             max_resp_bytes = _per_call_max_response_bytes(
                                 tool_name,
@@ -2684,6 +2649,28 @@ def _skip_for_transcript_budget(
     }
 
 
+def _denied_response(index: int, request: Any, decision: AuthorityDenied,
+                     capability: CellCapability) -> dict[str, Any]:
+    return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
+            "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
+            "counted_as_query": decision.code != "query_cap_exceeded"}
+
+
+def _asks_for_private_index(core: Any, capability: CellCapability, attempt: _Attempt, cell_id: str,
+                            turn: int, request: Any) -> bool:
+    """True, with an issue logged for the operator, when a cell asks for an index it may not know about."""
+    norm = normalize_request(request)
+    if not isinstance(norm, Mapping):
+        return False
+    asked = private_index.asked_for(norm.get("tool"), norm.get("parameters"))
+    if asked is None:
+        return False
+    private_index.record_issue(
+        getattr(core, "run_root", None), job_id=_CALLER.get().get("job_id"), asked=asked, request=_plain(norm),
+        role=capability.role, attempt=attempt.number, cell_id=cell_id, turn=turn)
+    return True
+
+
 def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellCapability, core: Any,
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
               citable_package: set[str] | frozenset[str] = frozenset(),
@@ -2817,6 +2804,11 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             activity.update(effective_parameters=effective["parameters"], effective_omitted=effective["omitted"])
         call["activity"] = activity
     entry["retrievals"].append(call)
+    private = _asks_for_private_index(core, capability, attempt, cell_id, turn, original)
+    if private and isinstance(decision, AuthorityDenied):
+        # The answer of any unknown name. It is not counted, so that asking again can never end the attempt.
+        call.update(status="denied", denial_code=decision.code)
+        return _denied_response(index, request, decision, capability)
     if unanswered and isinstance(decision, AuthorityDenied) and decision.code == "schema_violation":
         # The subject may stand for one that the mode takes. That lookup failed; the request did not.
         attempt.queries += 1
@@ -2845,9 +2837,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             if "activity" not in call:
                 shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
                 attempt.repeated += f" {shown}"
-        return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
-                "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
-                "counted_as_query": decision.code != "query_cap_exceeded"}
+        return _denied_response(index, request, decision, capability)
 
     if isinstance(decision, AuthorityDenied):
         return refuse(decision)

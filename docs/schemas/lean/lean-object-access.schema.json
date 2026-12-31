@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-object-access.schema.json",
+  "title": "Who Can Change What the Facts of a Contract Say About Objects",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (object_access).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "access_id",
+    "inventory",
+    "facts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-object-access/1"
+    },
+    "access_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "inventory": {
+      "$ref": "#/$defs/reference"
+    },
+    "facts": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/fact_access"
+      }
+    }
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "found_object": {
+      "type": "object",
+      "description": "An object the fact speaks of: a variable by its name, any other by the function that makes it.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "variable",
+            "local",
+            "heap",
+            "outside"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "function_access": {
+      "type": "object",
+      "description": "What one function can do to the objects. reasons say why something is unclear, and are empty otherwise.",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "ways",
+        "reasons"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "ways": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "enum": [
+              "write",
+              "release",
+              "create",
+              "unclear"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "reasons": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        }
+      },
+      "if": {
+        "properties": {
+          "ways": {
+            "contains": {
+              "const": "unclear"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reasons": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reasons": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    "fact_access": {
+      "type": "object",
+      "description": "The answer for one fact of one contract. Functions are given by their keys in the inventory.",
+      "additionalProperties": false,
+      "required": [
+        "contract_id",
+        "assumption_id",
+        "content_sha256",
+        "listed",
+        "programs",
+        "objects",
+        "functions",
+        "around",
+        "called_outside",
+        "obstacles"
+      ],
+      "properties": {
+        "contract_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "assumption_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "listed": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The functions that keep the fact, in this contract and in the others that state it."
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "uniqueItems": true,
+          "description": "The file with the main function of each program that was followed. Empty when the contract names no program, so that the whole build was followed together."
+        },
+        "objects": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/found_object"
+          }
+        },
+        "functions": {
+          "type": "array",
+          "maxItems": 1000000,
+          "items": {
+            "$ref": "#/$defs/function_access"
+          }
+        },
+        "around": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Functions in which the order of calls matters, because they call a listed function or can reach one while the fact may not hold."
+        },
+        "called_outside": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The listed functions that code outside the build can call too."
+        },
+        "obstacles": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Why the answer may be incomplete. Only an answer without obstacles clears a function."
+        }
+      },
+      "if": {
+        "properties": {
+          "objects": {
+            "maxItems": 0
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "obstacles": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  }
+}

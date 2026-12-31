@@ -10,6 +10,11 @@ and a receipt) from that JSON plus the gate-bound dossier documents, and ``accep
 re-proves every file and publishes the hash-pinned handoff. The job calls no model, and the report
 holds nothing the gate does not bind, except the rate-card cost of the model calls the run had logged when
 this job loaded the gate; ``load.accepted_gate`` reads it once, so every later unit shows the same figures.
+
+If the run has Lean decisions, they mark findings in the Markdown, HTML and PDF reports and have a page of their
+own, ``lean-decisions``. They change nothing in ``final-report.json``, the SARIF export, the executive candidates
+or the issue trackers. What the Lean coverage index says about the whole target goes into a separate
+``lean-coverage.json``.
 """
 from __future__ import annotations
 
@@ -26,9 +31,12 @@ from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
+    FINAL_REPORT_LEAN_COVERAGE,
     FINAL_REPORT_PUBLICATIONS,
     FINAL_REPORT_SARIF,
     FINAL_REPORT_SARIF_ACCOUNTING,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
@@ -40,12 +48,22 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs import library_reachability_view, verifier_results_view
+from appsec_review.jobs.lean_decisions import (
+    INPUTS,
+    check_page,
+    decisions_shown_identity,
+    read_decisions,
+    with_decisions,
+    write_page,
+)
 from appsec_review.jobs.review_scope_view import certified_places, certified_scope
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
+from appsec_review.lean.coverage.report import write_run_summary
 from appsec_review.observability.funnel import (
     is_non_scanner_tool_id, run_model_costs, scanner_owner_job, severity_policy_skips,
 )
+from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -101,10 +119,14 @@ PRODUCES: tuple[Artifact, ...] = (
     FINAL_REPORT_PUBLICATIONS,
     FINAL_REPORT_SARIF,
     FINAL_REPORT_SARIF_ACCOUNTING,
+    FINAL_REPORT_LEAN_COVERAGE,
 )
 
 CONSUMES: tuple[Artifact, ...] = (
     PUBLICATION_GATE_DECISIONS,
+    *INPUTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
 )
 
 
@@ -674,6 +696,7 @@ def _deterministic_tracker_observed_at(run_root: Path) -> str:
             "job_detailed_finding_report",
             "job_threat_model_report",
             "job_openvex_export",
+            *PRIVATE_JOBS,
         }
         for job_dir in sorted(jobs_dir.iterdir()):
             if not job_dir.is_dir() or job_dir.name in _parallel_leaf_jobs:
@@ -713,6 +736,22 @@ def _deterministic_tracker_observed_at(run_root: Path) -> str:
 
 def _settings(unit: UnitContext) -> FinalReportSettings:
     return FinalReportSettings.from_mapping(unit.job.config.settings)
+
+
+def _lean_decisions(unit: UnitContext) -> dict[str, Any]:
+    """Write the page about the Lean run. Returns what this report shows of it, or nothing if the Lean jobs were off."""
+    root = unit.job.run_root
+    found = read_decisions(unit.job, move_refuted=_settings(unit).move_refuted_findings)
+    if found is None:
+        return {}
+    markdown, html = write_page(unit.job, found, unit.job.output_dir(FINAL_REPORT_PUBLICATIONS))
+    unit.job.events.write(found.event, **found.measures)
+    return {"lean": {**found.shown,
+                     "page": {"markdown": artifact_ref(root, markdown), "html": artifact_ref(root, html)}}}
+
+
+def _shown(report: Mapping[str, Any], assembled: Mapping[str, Any]) -> Mapping[str, Any]:
+    return with_decisions(report, assembled, "claim_id", "state", ("findings", "verification_backlog"), ("withheld",))
 
 
 def _validate(context: Any, _result: Any) -> None:
@@ -838,6 +877,7 @@ def build_job(*, repository_root: Path | None = None,
         return {"artifact": artifact_ref(unit.job.run_root, path),
                 "sarif": artifact_ref(unit.job.run_root, sarif_path),
                 "sarif_result": artifact_ref(unit.job.run_root, sarif_result_path), **record_refs,
+                **_lean_decisions(unit),
                 "gaps": list(sarif.gaps), "terminal_status": sarif.result["terminal_status"]}
 
     def render(unit: UnitContext) -> Mapping[str, Any]:
@@ -856,8 +896,9 @@ def build_job(*, repository_root: Path | None = None,
         libraries = _library_context(unit, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         scope = pruned(exceptions, certified_scope(root, gate))
-        scoped = with_attached_records(report, review_scope=scope,
-                                       verifier_results=_verifier_results(root, gate, exceptions))
+        scoped = _shown(with_attached_records(report, review_scope=scope,
+                                              verifier_results=_verifier_results(root, gate, exceptions)),
+                        unit.output("report.assemble"))
         text = render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx, source_only=source_only, libraries=libraries)
         if text != render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids,
@@ -982,8 +1023,9 @@ def build_job(*, repository_root: Path | None = None,
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
         club_doc_pdf = pruned(exceptions, club_doc_pdf)
         scope = pruned(exceptions, certified_scope(run_root, gate))
-        scoped = with_attached_records(report, review_scope=scope,
-                                       verifier_results=_verifier_results(run_root, gate, exceptions))
+        scoped = _shown(with_attached_records(report, review_scope=scope,
+                                              verifier_results=_verifier_results(run_root, gate, exceptions)),
+                        assembled)
         report_for_tex: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc_pdf}, scoped)
             if club_doc_pdf is not None and "independent_club_verification" not in report
@@ -1129,9 +1171,11 @@ def build_job(*, repository_root: Path | None = None,
         source_only = pruned(exceptions, _source_only_context(unit, gate))
         libraries = _library_context(unit, gate)
         lean_ctx = pruned_lean(exceptions, _gate_bound_lean_context(run_root, gate))
+        check_page(run_root, assembled)
         scope = pruned(exceptions, certified_scope(run_root, gate))
-        scoped = with_attached_records(report, review_scope=scope,
-                                       verifier_results=_verifier_results(run_root, gate, exceptions))
+        scoped = _shown(with_attached_records(report, review_scope=scope,
+                                              verifier_results=_verifier_results(run_root, gate, exceptions)),
+                        assembled)
         report_for_tex_pub: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc}, scoped)
             if club_doc is not None and "independent_club_verification" not in report
@@ -1259,6 +1303,7 @@ def build_job(*, repository_root: Path | None = None,
             release_readiness=posture.get("release_readiness", "UNKNOWN"),
             pdf=receipt["status"],
         )
+        write_run_summary(unit.job, FINAL_REPORT_LEAN_COVERAGE)
         return {
             "schema": FINAL_REPORT_HANDOFF_SCHEMA,
             "report_schema": FINAL_REPORT_SCHEMA,
@@ -1305,4 +1350,5 @@ def build_job(*, repository_root: Path | None = None,
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         propagate_handoff=True,
         stop_on_fault=True,
+        external_input_identity=decisions_shown_identity,
     )

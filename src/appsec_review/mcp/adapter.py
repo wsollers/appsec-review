@@ -6,9 +6,11 @@ import json
 import time
 from typing import Any, Iterable, Mapping
 
+from appsec_review import private_index
 from appsec_review.mcp.schema import TOOLS
 from appsec_review.mcp.owasp import query_owasp_workbench
 from appsec_review.retrieval import RetrievalCore
+from appsec_review.retrieval.core import active_caller
 from appsec_review.retrieval.neighborhood import LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.storage.validation import validation_scope
 
@@ -18,6 +20,7 @@ SCOPED_GRAPH_TOOLS = frozenset({LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD
 class RetrievalMcpAdapter:
     def __init__(self, core: RetrievalCore, *, operator: bool = False):
         self.core = core
+        self._operator = operator
         tools = TOOLS
         if operator:
             from appsec_review.mcp.operator_schema import ACCEPTED_OPERATOR_TOOLS
@@ -28,6 +31,8 @@ class RetrievalMcpAdapter:
              graph_scopes: Iterable[str] | None = None) -> dict[str, Any]:
         """``graph_scopes`` is not a tool argument: only the capability layer sets it, to restrict the
         CodeQL database cards the two neighborhood tools can see to the scopes a review grants."""
+        if not self._operator:
+            private_index.log_request(self.core.run_root, name, arguments, job_id=active_caller().get("job_id"))
         if name not in self._tools:
             raise ValueError("unknown MCP retrieval tool")
         if not isinstance(arguments, Mapping):

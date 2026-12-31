@@ -28,6 +28,8 @@ param(
     [switch]$NoBuild,
     [switch]$Cbmc,
     [switch]$NoCbmc,
+    [switch]$Esbmc,
+    [switch]$NoEsbmc,
     [switch]$StopOnFirstError,
     [switch]$NoProbe,
     [switch]$DryRun,

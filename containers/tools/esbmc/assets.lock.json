@@ -1,0 +1,71 @@
+{
+  "schema": "appsec-review/assets-lock/1",
+  "image_id": "tool-esbmc",
+  "tool_version": "8.9",
+  "project": "https://github.com/esbmc/esbmc",
+  "license": "Apache-2.0 AND BSD-4-Clause AND BSD-3-Clause AND MIT AND BSL-1.0 AND LGPL-3.0-or-later",
+  "architecture": "linux/amd64",
+  "generated_from": "ESBMC v8.9 Linux amd64 release and Ubuntu snapshot 20261015T070000Z",
+  "artifacts": [
+    {
+      "name": "esbmc-linux.zip",
+      "url": "https://github.com/esbmc/esbmc/releases/download/v8.9/esbmc-linux.zip",
+      "path": "downloads/esbmc-linux.zip",
+      "sha256": "883c96da91183c53225a1b8d063e9351f8e7049c6add30d2eb6dbfe13add90c3",
+      "bytes": 323729251,
+      "version": "8.9",
+      "license": "Apache-2.0 AND BSD-4-Clause AND BSD-3-Clause AND MIT AND BSL-1.0 AND LGPL-3.0-or-later",
+      "license_source": "https://github.com/esbmc/esbmc/blob/v8.9/COPYING",
+      "provenance": "Official esbmc/esbmc release asset for tag v8.9 (commit 90b1b58d16839b5de7a3698b1e9a14a6840c7a8c). Bundled solvers: Z3, Boolector, cvc5 and Bitwuzla; neither MathSAT nor Yices, which the Dockerfile checks.",
+      "signature_verification": {
+        "status": "not-published",
+        "reason": "No detached signature is listed for this release asset; HTTPS, exact byte size and SHA-256 are verified."
+      }
+    },
+    {
+      "name": "COPYING-bitwuzla",
+      "url": "https://raw.githubusercontent.com/bitwuzla/bitwuzla/0.9.0/COPYING",
+      "path": "downloads/COPYING-bitwuzla",
+      "sha256": "961adb2362332ed941ea82c141d023f394435faec7705b2760e48f0ddc1587c7",
+      "bytes": 1286,
+      "version": "0.9.0",
+      "license": "MIT",
+      "license_source": "https://github.com/bitwuzla/bitwuzla/blob/0.9.0/COPYING",
+      "provenance": "License of the bundled default solver; the ESBMC archive does not include it.",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "Retrieved over HTTPS; exact byte size and SHA-256 are enforced."
+      }
+    },
+    {
+      "name": "COPYING-cvc5",
+      "url": "https://raw.githubusercontent.com/cvc5/cvc5/cvc5-1.3.2/COPYING",
+      "path": "downloads/COPYING-cvc5",
+      "sha256": "641ffc806f140eaec19b8d3c55dad2010100ce7a3e5e3de3d9cc26d086fcb30c",
+      "bytes": 6211,
+      "version": "1.3.2",
+      "license": "BSD-3-Clause",
+      "license_source": "https://github.com/cvc5/cvc5/blob/cvc5-1.3.2/COPYING",
+      "provenance": "License of a bundled solver; the ESBMC archive neither includes it nor states the cvc5 version. The version here is that of the license text.",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "Retrieved over HTTPS; exact byte size and SHA-256 are enforced."
+      }
+    },
+    {
+      "name": "esbmc-debs.tar",
+      "url": "https://snapshot.ubuntu.com/ubuntu/",
+      "path": "downloads/esbmc-debs.tar",
+      "sha256": "9fcb8112d9663bdc7191931e023165db90c632a617060ea8c06eb98f256e1346",
+      "bytes": 31242240,
+      "version": "ubuntu-24.04-20261015T070000Z",
+      "license": "mixed Ubuntu packages; package copyright files retained in the image",
+      "license_source": "https://packages.ubuntu.com/noble/",
+      "provenance": "Deterministic 41-package tar from acquire_assets.sh in the digest-pinned Ubuntu base: binutils and unzip for the build stage, libstdc++-13-dev, libc6-dev and python3 for the image. Exact versions and SHA-256 values are recorded in packages.manifest.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT verified signed Release metadata and package hashes during acquisition; the builder enforces the resulting tar size and SHA-256."
+      }
+    }
+  ]
+}

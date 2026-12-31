@@ -31,6 +31,37 @@ writable `/scratch`.
   `0444` files) pre-compiled `.olean`/`.ilean` cache directories so review jobs never compile
   Lean standard library or Mathlib4 from source during a review run.
 
+## Where Lean runs
+
+The jobs that model the target's code and decide findings run Lean only on a fleet of servers, also for the
+proof checker and the comparisons of models with native code. They never start a Lean container on the review
+host. [`job_lean_formalization`](../../../docs/operations/job_lean_formalization.md) and
+[`job_lean_finding_verification`](../../../docs/operations/job_lean_finding_verification.md) use the fleet when
+one is configured and a local container otherwise.
+
+The fleet client is a folder outside this repository that holds `fleet.py`; set
+`APPSEC_REVIEW_LEAN_FLEET` to its absolute path. For Dagster, put the setting in
+`deploy/dagster/.env`: `lifecycle.py` then adds
+[`compose.lean-fleet.yaml`](../../../deploy/dagster/compose.lean-fleet.yaml), which mounts the client
+read-only and its `spool` folder writable in the code location. Existing containers need
+`lifecycle.py reload` to pick it up.
+
+- The servers must hold the same image ID as this host's pin (or its local tag when there is no pin).
+  The ID is sent with every run, so a server without that image fails the run instead of using another.
+- After each run the server reports the limits Docker applied to the container. A run whose image, user,
+  network, mounts, capabilities, memory, CPU, process, `/tmp` or file size limits differ from the request is
+  an error. The container runs as `1000:1000` on the servers instead of `10001:10001`.
+- When the setting is missing, the fleet is down, or a run gives no usable result, the outcome is
+  `execution_error`. The jobs report that as a check that could not run, never as a failed proof.
+- A run that prints more than the server accepts is stopped there. Its outcome is `oom`, a limit that was
+  reached, and the receipt's fleet status is `output_limit`.
+- The proof checker runs code that a proof brought along. Its containers stop every process that is left and
+  delete links, pipes and unreadable files before their folder is sent back, and no file may exceed 256 MiB.
+- `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers one machine has on the fleet at once.
+- Stopping or killing the review cancels its run on the server.
+- `execution.json` receipts gain a `fleet` block with the server, its status, the attempt count, the applied limits
+  and the hash of the client.
+
 ## Runtime resource caps vs. central catalog policy
 
 Catalog validation in `containers/build.py` and `appsec_review.container_runtime.catalog` requires
@@ -84,6 +115,9 @@ Run startup and security boundary checks on a provisioned host:
 python3 containers/build.py smoke tool-lean
 python3 containers/build.py security tool-lean
 ```
+
+`python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" run -- /opt/lean/bin/lake --version` checks that the image starts
+on the fleet.
 
 The deterministic functional smoke helper ([`smoke.py`](../../fixtures/lean/smoke.py)) validates:
 

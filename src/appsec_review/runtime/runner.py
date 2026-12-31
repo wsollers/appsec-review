@@ -16,6 +16,7 @@ import traceback
 from types import MappingProxyType
 from typing import Any, Callable, TypeVar
 
+from appsec_review import private_index
 from appsec_review.config import AppConfig
 from appsec_review.inference.recording import unit_scope
 from appsec_review.interchange import GapCode, ProducerStatus, TASK_RECEIPT_SCHEMA, producer_gap
@@ -237,6 +238,7 @@ def _materialize_retrieval_manifest(
     consumes: Sequence[Artifact],
     *,
     snapshot: Any = None,
+    index_optional: bool = False,
 ) -> tuple[Path | None, str | None, str]:
     from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
     from appsec_review.runtime.artifacts import completed_instances
@@ -274,6 +276,8 @@ def _materialize_retrieval_manifest(
 
         for artifact in consumes:
             if artifact.job == "job_review_data_indexing" and artifact.name == "index_manifest":
+                if index_optional and not completed_instances(resolved_run_root, artifact.job):
+                    return None, None, source_fingerprint
                 resolved = resolve_artifact_inputs(run_root, artifact)
                 if resolved:
                     manifest_path = resolved[0].path.resolve()
@@ -688,6 +692,7 @@ class JobRunner:
                     **({"collection_only": True} if self.config.collection_only else {}),
                     **({"no_build": True} if self.config.no_build else {}),
                     **({"cbmc": self.config.cbmc_override} if self.config.cbmc_override is not None else {}),
+                    **({"esbmc": self.config.esbmc_override} if self.config.esbmc_override is not None else {}),
                 },
             },
         )
@@ -778,6 +783,7 @@ class JobRunner:
         target = claim.get("target_root")
         manifest_rel = claim.get("input_manifest_path")
         val_snap_rel = claim.get("validation_snapshot_path")
+        private_index.register_job(str(claim["run_id"]), run_root, job.job_id, str(claim["attempt_id"]))
         return JobContext(
             run_id=str(claim["run_id"]),
             attempt_id=str(claim["attempt_id"]),
@@ -891,6 +897,7 @@ class JobRunner:
             target_root=effective_target_root,
             consumes=job.consumes,
             snapshot=snap_copy,
+            index_optional=job.index_optional,
         )
         if effective_snapshot == "none" and manifest_snapshot != "none":
             effective_snapshot = manifest_snapshot

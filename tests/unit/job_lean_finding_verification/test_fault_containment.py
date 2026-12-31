@@ -175,8 +175,20 @@ class _StaticOutcomeLeanRunner:
                 error_detail="tool-lean execution timed out",
             ),
         ),
+        (
+            "no_server",
+            LeanCommandOutcome(
+                ok=False,
+                status="execution_error",
+                exit_code=None,
+                stdout="",
+                stderr="",
+                receipt_path=None,
+                error_detail="LeanFleetError: no server",
+            ),
+        ),
     ],
-    ids=["missing-image", "oom-137", "timeout"],
+    ids=["missing-image", "oom-137", "timeout", "no-server"],
 )
 def test_container_faults_degrade_cleanly_without_raising(
     tmp_path: Path,

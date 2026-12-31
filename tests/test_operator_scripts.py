@@ -1421,7 +1421,10 @@ def test_review_recover_refuses_runs_it_cannot_recover(box: Sandbox) -> None:
 # -- review restart: one command over stop, reload, reconcile and targeted re-execution -------------
 RESTART_JOB = "job_security_tagging"
 KEPT_JOB = "job_source_history_analysis"
-OUTSIDE_PLAN = ("job_cbmc_analysis", "job_cpg_analysis", "job_library_reachability", "job_results_repository_push",
+OUTSIDE_PLAN = ("job_cbmc_analysis", "job_cpg_analysis", "job_esbmc_analysis", "job_lean_claim_intake",
+                "job_lean_correspondence", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof",
+                "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record",
+                "job_lean_statement_check", "job_library_reachability", "job_results_repository_push",
                 "job_svf_alias_analysis")
 ADDED_JOB = "job_program_reachability"
 
@@ -1441,7 +1444,7 @@ def seal(run_root: Path, job: str, *, terminal: str = "SUCCEEDED", artifacts: tu
     (attempt.parent / "current").symlink_to(attempt.name)
 
 
-def frozen_configuration(box: Sandbox, *added: str):
+def frozen_configuration(box: Sandbox, *added: str, checkers: dict[str, bool] | None = None):
     """This checkout's configuration, frozen in the run as a version without the ``added`` jobs would have done."""
     from appsec_review.config import load_config
     from appsec_review.config.host_pins import HostPins
@@ -1454,7 +1457,7 @@ def frozen_configuration(box: Sandbox, *added: str):
                 for item in fixture_preinstalled()]
     pins = write_host_pins(box.deploy / "host-pins.toml", runtimes=runtimes)
     config = load_config(box.repo / "appsec-review.toml", profile="dev", compiler_target="clang",
-                         host_pins=HostPins(pins, pins.read_bytes()))
+                         host_pins=HostPins(pins, pins.read_bytes()), **(checkers or {}))
     images = {profile["tag"]: profile["image_id"]
               for profile in config.jobs["job_project_build"].settings["profiles"].values()}
     images |= {item["runtime_image_id"]: item["runtime_image_id"] for item in runtimes}
@@ -1497,12 +1500,13 @@ def chain_run(uuid: str, finished: list[str], parent: str | None = None) -> dict
 
 def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_700_000_100.0,
                 boundary: str = RESTART_JOB, added: tuple[str, ...] = (), changed: str | None = None,
-                described: bool = False) -> dict:
+                described: bool = False, checkers: dict[str, bool] | None = None) -> dict:
     """A run whose ``boundary`` job never finished; every job that does not depend on it is sealed.
 
     ``added`` are jobs that the run's version did not have, and ``changed`` is a step it had differently. With
     ``described`` the checkout's graph and configuration are worked out here, once, not by each check of the command;
-    ``graph-reads`` in the sandbox gets a line for each time the command asks for them.
+    ``graph-reads`` in the sandbox gets a line for each time the command asks for them. ``checkers`` are the model
+    checkers that the parent launch switched on or off.
     """
     from appsec_review.orchestration.restart_graph import describe, plan_steps
     from appsec_review.orchestration.topology import project_dependencies
@@ -1510,7 +1514,7 @@ def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_
     from appsec_review.runtime.repair import transitive_descendants
 
     run_root = box.repo / "runs" / APP_ID
-    config = frozen_configuration(box, *added)
+    config = frozen_configuration(box, *added, checkers=checkers)
     facts = describe(config, run_root)
     graph = project_dependencies(facts["edges"], set(facts["enabled"]) - set(added))
     unfinished = {boundary, *transitive_descendants(boundary, graph)}
@@ -1538,7 +1542,8 @@ def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_
     parent = run(UUID_ONE, status, app=APP_ID, end=end)
     parent["tags"] += [{"key": key, "value": value} for key, value in (
         ("appsec/submission_identity", review_run.submission_identity_sha256(identity)),
-        (ops.PROFILE_TAG, "dev"), (ops.OVERLAY_TAG, ops.NO_OVERLAY), (ops.COMPILER_TARGET_TAG, "clang"))]
+        (ops.PROFILE_TAG, "dev"), (ops.OVERLAY_TAG, ops.NO_OVERLAY), (ops.COMPILER_TARGET_TAG, "clang"),
+        *((ops.CHECKERS[name][1], "true" if choice else "false") for name, choice in (checkers or {}).items()))]
     box.dagster.runs(parent)
     box.dagster.script("OpsRun", run_data(parent))
     box.dagster.script("ReviewRun", run_data(parent))
@@ -1736,6 +1741,13 @@ def test_review_restart_repeats_a_finished_build_only_when_allowed(box: Sandbox)
     result = box.run("review-restart", "--run-id", APP_ID, "--rerun-job", "job_project_build", "--allow-rebuild",
                      "--dry-run")
     assert result.returncode == 0 and "job_project_build  named by --rerun-job" in result.stdout, result.stderr
+
+
+def test_review_restart_repeats_the_parents_choice_for_each_model_checker(box: Sandbox) -> None:
+    restartable(box, checkers=dict.fromkeys(ops.CHECKERS, False))
+    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "--compiler-target clang --no-cbmc --no-esbmc --run-id" in result.stdout
 
 
 def test_review_restart_names_the_failed_step_and_can_continue(box: Sandbox) -> None:

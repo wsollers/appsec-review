@@ -3,12 +3,12 @@ title: "Job-local operational tuning"
 kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_lean_claim_intake", "job_lean_correspondence", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # All-job operational tuning
 
-All 56 registered jobs are listed below. Fifty-three have at least one setting of their own that may
+All 68 registered jobs are listed below. Sixty-five have at least one setting of their own that may
 change between two attempts of a run; `job_build_iteration`, `job_image_pin_verification` and
 `job_target_acquisition` have none. The count covers only settings that carry the job's own id. Shared
 settings (for example `[timeouts]`, `[capacity]`, `[turn_limits]`, `[orchestration]`, `[target_acquisition]`
@@ -43,7 +43,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_ci_configuration_analysis` | 3 | [ci-configuration-analysis](ci-configuration-analysis.md#tuning-and-whole-job-recovery-job_ci_configuration_analysis) |
 | `job_clang_static_analysis` | 5 | [clang-static-analysis](clang-static-analysis.md#tuning-and-whole-job-recovery-job_clang_static_analysis) |
 | `job_code_graph_index` | 4 | [code-graph-index](code-graph-index.md#tuning-and-whole-job-recovery-job_code_graph_index) |
-| `job_codeql_analysis` | 16 | [codeql-analysis](codeql-analysis.md#tuning-and-whole-job-recovery-job_codeql_analysis) |
+| `job_codeql_analysis` | 18 | [codeql-analysis](codeql-analysis.md#tuning-and-whole-job-recovery-job_codeql_analysis) |
 | `job_cpg_analysis` | 4 | [cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpg_analysis) |
 | `job_cpp_compiled_analysis` | 4 | [cpp-compiled-analysis](cpp-compiled-analysis.md#tuning-and-whole-job-recovery-job_cpp_compiled_analysis) |
 | `job_cpp_symbol_index` | 5 | [cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpp_symbol_index) |
@@ -52,26 +52,37 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_detailed_finding_report` | 4 | [job_detailed_finding_report](job_detailed_finding_report.md#resume-and-invalidation) |
 | `job_document_issue_analysis` | 7 | [document-issue-analysis](document-issue-analysis.md#tuning-and-whole-job-recovery-job_document_issue_analysis) |
 | `job_dossier_publication` | 9 | [dossier-publication](dossier-publication.md#tuning-and-whole-job-recovery-job_dossier_publication) |
+| `job_esbmc_analysis` | 19 | [job_esbmc_analysis](job_esbmc_analysis.md#tuning-and-whole-job-recovery-job_esbmc_analysis) |
 | `job_evidence_collection` | 7 | [static-analysis](static-analysis.md#tuning-and-whole-job-recovery-job_evidence_collection) |
 | `job_final_publication_gate` | 1 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_publication_gate) |
 | `job_final_report_publication` | 4 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication) |
 | `job_image_pin_verification` | 0 | [image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification) |
 | `job_independent_review_club` | 9 | [job_independent_review_club](job_independent_review_club.md#resume-and-invalidation) |
-| `job_inference_security_review` | 119 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
+| `job_inference_security_review` | 141 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
 | `job_language_build` | 10 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
+| `job_lean_claim_intake` | 3 | [job_lean_claim_intake](job_lean_claim_intake.md#turn-it-on) |
+| `job_lean_correspondence` | 6 | [job_lean_correspondence](job_lean_correspondence.md#settings) |
+| `job_lean_coverage_indexing` | 1 | [job_lean_coverage_indexing](job_lean_coverage_indexing.md#settings) |
+| `job_lean_determination` | 22 | [job_lean_determination](job_lean_determination.md#settings) |
+| `job_lean_fact_proof` | 3 | [job_lean_fact_proof](job_lean_fact_proof.md#settings) |
 | `job_lean_finding_verification` | 21 | [job_lean_finding_verification](job_lean_finding_verification.md#resume-and-invalidation) |
 | `job_lean_formalization` | 9 | [job_lean_formalization](job_lean_formalization.md#resume-and-invalidation) |
+| `job_lean_history` | 1 | [job_lean_history](job_lean_history.md#first-submission) |
+| `job_lean_model_generation` | 11 | [job_lean_model_generation](job_lean_model_generation.md#settings) |
+| `job_lean_proposition_freeze` | 22 | [job_lean_proposition_freeze](job_lean_proposition_freeze.md#settings) |
+| `job_lean_round_record` | 1 | [job_lean_round_record](job_lean_round_record.md#settings) |
+| `job_lean_statement_check` | 15 | [job_lean_statement_check](job_lean_statement_check.md#settings) |
 | `job_library_reachability` | 3 | [job_library_reachability](job_library_reachability.md#settings) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |
-| `job_owasp_control_assessment` | 29 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |
-| `job_poc_generation` | 38 | [poc-generation](poc-generation.md#tuning-and-whole-job-recovery-job_poc_generation) |
+| `job_owasp_control_assessment` | 67 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |
+| `job_poc_generation` | 37 | [poc-generation](poc-generation.md#tuning-and-whole-job-recovery-job_poc_generation) |
 | `job_post_build_security_assessment` | 17 | [post-build-security-assessment](post-build-security-assessment.md#tuning-and-whole-job-recovery-job_post_build_security_assessment) |
 | `job_profile_data` | 5 | [profile-data](profile-data.md#tuning-and-whole-job-recovery-job_profile_data) |
-| `job_program_reachability` | 12 | [job_program_reachability](job_program_reachability.md#settings) |
+| `job_program_reachability` | 13 | [job_program_reachability](job_program_reachability.md#settings) |
 | `job_project_build` | 14 | [project-build](project-build.md#tuning-and-whole-job-recovery-job_project_build) |
 | `job_remediation_planning` | 19 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_planning) |
-| `job_remediation_validation` | 23 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation) |
+| `job_remediation_validation` | 22 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation) |
 | `job_results_repository_push` | 3 | [job_results_repository_push](job_results_repository_push.md#configuration) |
 | `job_review_data_indexing` | 8 | [review-data-indexing](review-data-indexing.md#tuning-and-whole-job-recovery-job_review_data_indexing) |
 | `job_review_intake` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_review_intake) |
@@ -486,7 +497,7 @@ limits how many findings are worked on; the rest are recorded as omitted.
   ordinary resource ceilings. Capture mode/backend/env collection/retention likewise
   remain material or authority settings.
 * Archive expansion/ratio/member/depth admission remains a decompression safety boundary.
-  CBMC unwind limits, SVF field abstraction, graph path/guard traversal, CodeQL seed/query
+  CBMC and ESBMC input and unwind limits, SVF field abstraction, graph path/guard traversal, CodeQL seed/query
   selection, required PoC forms and sandbox grants, scoring thresholds, freshness rules,
   participant composition and stable package partition identities retain their specific
   material meanings, as detailed on the job pages.

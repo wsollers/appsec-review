@@ -20,7 +20,8 @@ enough and reachable are challenged; the others are published with the
 
 `settings.sast_blind = true` is a hard architectural invariant (any other value is refused): the job
 refuses inputs from `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
-`job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`), rejects
+`job_clang_static_analysis`, `job_cbmc_analysis`, `job_esbmc_analysis`,
+`job_artifact_security_analysis`), rejects
 `observations` shards, strips SAST-derived priority scores, tags, and precomputed query sets, and
 rejects evaluator-root corpora (`appsec-multi-vuln-guide`, `appsec-review-smoke-guide`). Its
 exported `open_club_retrieval_core` helper applies `is_club_retrieval_shard_admissible` so both
@@ -668,7 +669,8 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    declared in `Job.consumes` (`ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/`, refusing any
    `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
-   `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`),
+   `job_clang_static_analysis`, `job_cbmc_analysis`, `job_esbmc_analysis`,
+   `job_artifact_security_analysis`),
    `observations` SQLite shards, SAST-derived priority scores, or scanner query projections.
 2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`, which loads only the shards
    that `is_club_retrieval_shard_admissible` allows and runs its lookups in worker processes, over

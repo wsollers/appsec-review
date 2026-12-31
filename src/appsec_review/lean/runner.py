@@ -1,8 +1,9 @@
-"""Offline, resource-capped ``tool-lean`` container execution wrapper."""
+"""Offline, resource-capped ``tool-lean`` execution, on the server fleet unless a job allows a local container."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +25,19 @@ from .contracts import (
     DEFAULT_MEMORY_SWAP_LIMIT,
     LEAN_TOOL_ID,
 )
+from .fleet import LEAN_FLEET_ENV, FleetExecutor
 
+# Statuses of a command that Lean never got to run. They say nothing about the Lean code.
+NOT_RUN_STATUSES = frozenset({"image_unavailable", "execution_error"})
 ExecutorFactory = Callable[[ContainerCatalog, Path], ContainerExecutor]
+
+
+def fleet_or_local(catalog: ContainerCatalog, run_root: Path) -> ContainerExecutor:
+    """The server fleet if one is configured, otherwise a container on this machine.
+
+    For the jobs whose few small Lean runs any review host can do. Every other job runs only on the fleet.
+    """
+    return (FleetExecutor if os.environ.get(LEAN_FLEET_ENV) else ContainerExecutor)(catalog, run_root)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +102,13 @@ class LeanContainerRunner:
                         self._catalog.policy,
                         MappingProxyType({**dict(self._catalog.tools), self.tool_id: bound_tool}),
                     )
-        factory = self._executor_factory or (lambda cat, rr: ContainerExecutor(cat, rr))
+        factory = self._executor_factory or FleetExecutor
         return factory(self._catalog, self.run_root)
+
+    def image_id(self) -> str:
+        """The ID of the image that a command would run in now. Raises if it is missing or not the pinned one."""
+        executor = self._load_executor()
+        return executor.resolve_image(executor.catalog.tool(self.tool_id))
 
     def base_environment(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         env = {
@@ -198,7 +215,9 @@ class LeanContainerRunner:
                 stdout=stdout_text,
                 stderr=stderr_text,
                 receipt_path=receipt_file if receipt_file.is_file() else None,
-                error_detail=f"tool-lean exceeded memory cap ({self.memory})",
+                error_detail=f"tool-lean exceeded memory cap ({self.memory})"
+                if result.oom_killed or not isinstance(executor, FleetExecutor) else
+                "tool-lean was killed before it finished; the receipt says more",
             )
         if result.exit_code != 0:
             return LeanCommandOutcome(

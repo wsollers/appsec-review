@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!downloads/
+!downloads/esbmc-linux.zip
+!downloads/esbmc-debs.tar
+!downloads/COPYING-bitwuzla
+!downloads/COPYING-cvc5

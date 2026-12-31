@@ -1,0 +1,25 @@
+{
+  "sources": [
+    "src/meter.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::LevelWindow::LevelWindow": "this_:Ptr",
+    "(anonymous namespace)::LevelWindow::clear": "this_:Ptr",
+    "(anonymous namespace)::LevelWindow::count": "this_:Ptr",
+    "(anonymous namespace)::LevelWindow::mean": "this_:Ptr",
+    "(anonymous namespace)::LevelWindow::drop_oldest": "this_:Ptr",
+    "(anonymous namespace)::LevelWindow::push": "this_:Ptr sample:32",
+    "(anonymous namespace)::LevelWindow::resize": "this_:Ptr size:64",
+    "(anonymous namespace)::push_sample": "window:Ptr sample:64",
+    "(anonymous namespace)::curve_position": "level:32 headroom:32",
+    "(anonymous namespace)::curve_value": "step:32 frac:32",
+    "read_level": "spec:Ptr out:Ptr",
+    "run_window_script": "script:Ptr out:Ptr"
+  },
+  "outside": {
+    "strcspn": "i64 (ptr, ptr)",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "memchr": "ptr (ptr, i32, i64)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)"
+  }
+}

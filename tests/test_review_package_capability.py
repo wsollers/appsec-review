@@ -11,6 +11,7 @@ SECRET = b"s" * 32
 
 
 class Core:
+    run_root = None
     run_id = "2026-10-10-0001"
     manifest_sha256 = "a" * 64
 

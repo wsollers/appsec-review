@@ -450,16 +450,19 @@ class Restart:
         manifest = json.loads((self.run_root / "data/configuration/manifest.json").read_text(encoding="utf-8"))
         recorded = manifest.get("selection") or {}
         overlay = option("--overlay")
-        cbmc = True if "--cbmc" in options else False if "--no-cbmc" in options else recorded.get("cbmc")
-        if cbmc is None:
-            cbmc = ops.parse_cbmc_setting(code.settings.get(ops.CBMC_VARIABLE))
+        checkers = {}
+        for name, (variable, _) in ops.CHECKERS.items():
+            choice = True if f"--{name}" in options else False if f"--no-{name}" in options else recorded.get(name)
+            checkers[name] = ops.parse_switch_setting(variable, code.settings.get(variable)) if choice is None else choice
+        if checkers["esbmc"] is None:
+            del checkers["esbmc"]  # a version from before this checker doesn't know the name
         exclusions = ops.running_value(code, ops.EXCLUSIONS_VARIABLE)
         request = {"root": str(tree), "run_root": str(self.run_root), "selection": {
             "profile": option("--profile"), "compiler_target": option("--compiler-target"),
             "overlay": "" if overlay in (None, ops.NO_OVERLAY) else self.host_file(
                 f"{ops.CONTAINER_ACCEPTANCE}/{overlay}", tree),
             "exclusions": self.host_file(exclusions, tree) if exclusions else "",
-            "no_build": "--no-build" in options or recorded.get("no_build") is True, "cbmc": cbmc}}
+            "no_build": "--no-build" in options or recorded.get("no_build") is True, **checkers}}
         environment = {**os.environ, ops.PRODUCT_VARIABLE: ops.running_value(code, ops.PRODUCT_VARIABLE),
                        "PYTHONDONTWRITEBYTECODE": "1"}
         if (tree / "src").is_dir():
@@ -627,7 +630,8 @@ class Restart:
         options += ["--target", target] if target and actual else []
         options += ["--compiler-target", compiler] if compiler else []
         options += ["--no-build"] if tags.get(ops.NO_BUILD_TAG) in {"true", "1"} else []
-        options += {"true": ["--cbmc"], "false": ["--no-cbmc"]}.get(tags.get(ops.CBMC_TAG, ""), [])
+        for name, (_, tag) in ops.CHECKERS.items():
+            options += {"true": [f"--{name}"], "false": [f"--no-{name}"]}.get(tags.get(tag, ""), [])
         return options + (["--no-probe"] if args.no_probe else [])
 
     def check_submission(self, dispatches: list[dict]) -> dict | None:

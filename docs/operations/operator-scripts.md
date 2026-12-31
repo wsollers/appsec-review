@@ -171,9 +171,10 @@ uses the answers already paid for in the same run), `renew` (it asks everything 
 `copilot-carbon-prod`, `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-prod-opus-5.6`, `copilot-prod-hybrid`,
 `copilot-prod-neon`, `copilot-prod-neon-hydrogen` or `copilot-prod-neon-no-build`. `--cbmc` and `--no-cbmc` (`-Cbmc` / `-NoCbmc`) set `APPSEC_REVIEW_CBMC=true|false` so the
 code-location includes or omits `job_cbmc_analysis` when compiling `wave1_review` (disabled by
-default). Together they set `APPSEC_REVIEW_TARGET`,
-`APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE` and
-`APPSEC_REVIEW_CBMC` for the recreate (see
+default). `--esbmc` and `--no-esbmc` (`-Esbmc` / `-NoEsbmc`) do the same for `job_esbmc_analysis` through
+`APPSEC_REVIEW_ESBMC` (also disabled by default). Together they set `APPSEC_REVIEW_TARGET`,
+`APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE`,
+`APPSEC_REVIEW_CBMC` and `APPSEC_REVIEW_ESBMC` for the recreate (see
 [`../processes/local-dagster-parity.md`](../processes/local-dagster-parity.md)). `replay` additionally
 needs `APPSEC_REVIEW_MODEL_REPLAY_DIR`, which the compose file does not pass; the parity walk replays
 locally instead.
@@ -338,6 +339,10 @@ that configuration has 33 jobs through publication, versus 49 in the default rev
 is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 50-job
 review includes `job_cbmc_analysis` and `--collection-only` refuses `job_cbmc_analysis`.
 `--collection-only` never silently disables CBMC; choose the intended CBMC setting explicitly.
+
+ESBMC is also off by default. If the profile or the stack turns it on, a collection run leaves
+`job_esbmc_analysis` out, and the dry run's job list shows that. Asking for both
+(`--collection-only --esbmc`) is refused.
 
 The last job is `job_review_data_indexing`. Its accepted, read-only inventory records
 producer identities, input shard hashes, counts and references to named gap streams. The terminal

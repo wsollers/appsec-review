@@ -94,6 +94,30 @@ def test_teardown_that_crosses_the_budget_fails_the_teardown() -> None:
     assert teardown.failed and "setup, call and teardown took 11.0s" in str(teardown.longrepr)
 
 
+def test_waiting_for_other_sessions_is_measured_and_not_charged() -> None:
+    clock = time_budgets.PhaseClock(time_budgets.TimeBudget(10, "d"))
+    long_wait = _report("setup", 300)
+    clock.observe(long_wait, 295)
+    within = _report("call", 4)
+    clock.observe(within)
+    assert long_wait.passed and within.passed
+    over = _report("teardown", 9)
+    clock.observe(over, 2)
+    assert over.failed and "teardown without 297.0s of waiting for other sessions took 16.0s" in str(over.longrepr)
+
+
+def test_only_the_time_inside_the_wait_is_taken_and_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter([0.0, 3.0, 10.0, 14.0])
+    monkeypatch.setattr(time_budgets, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    monkeypatch.setattr(time_budgets, "_waits", [])
+    with time_budgets.not_charged():
+        pass
+    with pytest.raises(OSError), time_budgets.not_charged():
+        raise OSError
+    assert time_budgets.take_waited() == 7.0
+    assert time_budgets.take_waited() == 0.0
+
+
 def test_within_budget_skipped_and_already_failed_tests_are_unchanged() -> None:
     within = time_budgets.PhaseClock(time_budgets.TimeBudget(10, "d"))
     call = _report("call", 9.5)
@@ -110,7 +134,7 @@ def test_within_budget_skipped_and_already_failed_tests_are_unchanged() -> None:
     assert teardown.passed
 
 
-def test_the_report_hook_applies_the_item_budget() -> None:
+def test_the_report_hook_applies_the_item_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     item = SimpleNamespace(stash=pytest.Stash())
     item.stash[conftest._PHASE_CLOCK] = time_budgets.PhaseClock(time_budgets.TimeBudget(1, "integration default"))
     hook = conftest.pytest_runtest_makereport(item, None)
@@ -118,6 +142,13 @@ def test_the_report_hook_applies_the_item_budget() -> None:
     with pytest.raises(StopIteration) as stopped:
         hook.send(_report("call", 2))
     assert stopped.value.value.failed
+    item.stash[conftest._PHASE_CLOCK] = time_budgets.PhaseClock(time_budgets.TimeBudget(1, "integration default"))
+    monkeypatch.setattr(time_budgets, "_waits", [1.5])
+    waited = conftest.pytest_runtest_makereport(item, None)
+    next(waited)
+    with pytest.raises(StopIteration) as excused:
+        waited.send(_report("call", 2))
+    assert excused.value.value.passed
     unbudgeted = conftest.pytest_runtest_makereport(SimpleNamespace(stash=pytest.Stash()), None)
     next(unbudgeted)
     with pytest.raises(StopIteration) as untouched:

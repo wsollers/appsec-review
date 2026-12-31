@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: []
-last reconciled: "7ba17b10a54020273d2c4236117edfdf6eca0680"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Macro expansion facts
 

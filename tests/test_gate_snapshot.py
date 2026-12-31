@@ -149,5 +149,7 @@ def test_report_load_delegates_to_shared_snapshot_authority_and_remains_gate_onl
     assert calls == [(snapshot.root, snapshot.handoff.sha256)]
     assert result["gate_handoff"] == {"path": snapshot.handoff.path, "sha256": snapshot.handoff.sha256}
     assert result["gate_document"] == snapshot.published["artifact"]
-    assert report.upstream_jobs == ("job_final_publication_gate",)
+    assert report.upstream_jobs == (
+        "job_final_publication_gate", "job_lean_round_record", "job_lean_claim_intake", "job_lean_coverage_indexing",
+    )
     assert "openvex" not in result
