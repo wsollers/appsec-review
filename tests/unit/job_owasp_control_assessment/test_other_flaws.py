@@ -20,20 +20,39 @@ NULL = "Separately, the pointer is dereferenced without a null check."
 @pytest.mark.parametrize("control, text, blocks", [
     ("V1.4.1", INDEX, True),
     ("V1.4.1", "The array index is used without a bounds check.", True),
-    ("V1.4.1", "This is a null dereference rather than a buffer overflow.", False),
-    ("V1.4.1", "The copy cannot overflow the buffer.", False),
-    ("V1.4.1", "An overflow of the buffer is theoretical.", False),
-    ("V1.4.1", "The copy has an out-of-bounds read of the source.", False),
-    ("V1.4.1", "The addition is not overflow-checked.", False),
-    ("V1.4.1", "The callee Store::Save can write past the end of its buffer.", False),
+    ("V1.4.1", "pName is not null-checked before line 4 reads it.", False),
+    ("V1.4.1", "The copy uses the size of the buffer.", False),
+    # What the sentence says against the flaw is not read.
+    ("V1.4.1", "pName is not null-checked (null dereference rather than a buffer overflow).", True),
+    ("V1.4.1", "The copy cannot overflow the buffer.", True),
+    ("V1.4.1", "An overflow of the buffer is theoretical.", True),
+    ("V1.4.1", "The copy has an out-of-bounds read of the source.", True),
+    ("V1.4.1", "The callee Store::Save can write past the end of its buffer.", True),
+    ("V1.4.1", "Nothing prevents an overflow of the buffer when the index is 8.", True),
+    ("V1.4.1", "The copy can overflow the buffer when Config::maxLen exceeds 64.", True),
+    ("V1.4.1", "The code writes one byte too many.", True),
     ("V1.4.2", "The addition is not overflow-checked.", True),
     ("V1.4.3", "The second pointer is left dangling.", True),
     ("V8.2.2", "Another branch changes the item without an ownership check.", True),
     ("V8.2.2", INDEX, False),
     ("V1.2.4", INDEX, False),
 ])
-def test_only_a_flaw_of_the_asked_kind_in_the_asked_function_blocks(control, text, blocks):
-    assert (other_flaws.gap(control, ["Unrelated note.", text], "Loader::Load") is not None) is blocks
+def test_a_flaw_of_the_asked_kind_blocks_whatever_is_said_of_it(control, text, blocks):
+    gap = other_flaws.gap(control, ["Unrelated note.", text])
+    assert (gap is not None and gap.startswith(other_flaws.GAP)) is blocks
+
+
+@pytest.mark.parametrize("control, text, held", [
+    ("V1.4.1", "There is a use-after-free of m_buf if Close() runs first.", True),
+    ("V1.4.1", "Separately, there is a use-after-free of m_buf if Close() runs first.", False),  # becomes a finding
+    ("V1.4.1", "The addition is not overflow-checked.", True),
+    ("V1.4.1", "m_buf is used while Close() runs.", False),
+])
+def test_a_flaw_of_another_kind_is_a_finding_or_keeps_the_answer_open(control, text, held):
+    gap = other_flaws.gap(control, [text])
+    assert (gap is not None and gap.startswith(other_flaws.UNREAD_GAP)) is held
+    if "use-after-free" in text and not held:
+        assert other_flaws.finding(answered(text, control))["rationale"] == text
 
 
 def answered(text, control="V1.4.1", second=()):

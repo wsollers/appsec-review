@@ -24,7 +24,8 @@ from .whole_source import FUNCTION, MAX_PARSED, VALUE, Code, Place, WholeSource,
 
 MAX_CONSTANTS = 10  # looked for, per answer
 MAX_GIVEN = 4  # places, per answer
-_MOST_PER_CONSTANT = 3
+_MOST_PER_CONSTANT, _MOST_OVERRIDES = 3, 2
+_MAX_LEFT = 12  # named of what is not given
 _BLOCK_LINES, _HEAD_LINES, _FUNCTION_LINES = 45, 4, 60
 
 side_context.register(QUEUED_WORK, (
@@ -69,6 +70,7 @@ def entries(whole: WholeSource, codes: Iterable[tuple[str, str]], *, asked: Plac
     What the answer ``said`` comes first.
     """
     found: list[dict[str, Any]] = []
+    left: list[str] = []
     seen: set[str] = set()
     constants: dict[str, dict[str, Any]] = {}
     calls: set[str] = set()
@@ -82,21 +84,28 @@ def entries(whole: WholeSource, codes: Iterable[tuple[str, str]], *, asked: Plac
         for name in map(_plain, _HANDED_ON.findall(text)):
             if name not in seen:
                 seen.add(name)
-                found += _handed_on(whole, name, hide, through)
+                found += _handed_on(whole, name, hide, through, left)
         for name in (_plain(one or other) for one, other in _MADE.findall(text)):
             if name not in seen:
                 seen.add(name)
-                found += _overrides(whole, name, hide, through)
+                found += _overrides(whole, name, hide, through, left)
         for use in _CONSTANT.finditer(text):
             if not (name := _plain(use[2])).startswith("std::") and (
                     function == asked.name or use[1] != "=" or _OF_AN_OBJECT.search(text, 0, use.start())):
                 constants.setdefault(name, through)
     handlers: list[dict[str, Any]] = []
-    for name in sorted(constants, key=lambda name: not re.search(rf"(?<!\w){re.escape(simple_name(name))}(?!\w)", said))[:MAX_CONSTANTS]:
-        handlers += _handlers(whole, name, asked, hide, constants[name])
-        if len(handlers) >= MAX_GIVEN:
+    wanted = sorted(constants, key=lambda name: not re.search(rf"(?<!\w){re.escape(simple_name(name))}(?!\w)", said))
+    for number, name in enumerate(wanted):
+        if number >= MAX_CONSTANTS or len(handlers) >= MAX_GIVEN:
+            left += [f"code for {other} (not looked for)" for other in wanted[number:]]
             break
-    return [*handlers, *found][:MAX_GIVEN]
+        handlers += _handlers(whole, name, asked, hide, constants[name], left)
+    every = [*handlers, *found]
+    given = every[:MAX_GIVEN]
+    left = [*(f"{entry['name']} at {entry['path']}:{entry['lines'][0]}" for entry in every[MAX_GIVEN:]), *left]
+    if given and left:
+        given[-1]["not_shown"] = [*left[:_MAX_LEFT], *([f"and {len(left) - _MAX_LEFT} more"] if len(left) > _MAX_LEFT else [])]
+    return given
 
 
 def _plain(name: str) -> str:
@@ -110,14 +119,15 @@ def _can_be(full: str, written: str) -> bool:
 
 
 def _handlers(whole: WholeSource, name: str, asked: Place, hide: Callable[[str], str],
-              about: Mapping[str, Any]) -> list[dict[str, Any]]:
+              about: Mapping[str, Any], left: list[str]) -> list[dict[str, Any]]:
     """The places with a `case` for this constant that call something, those that do most first."""
     short = simple_name(name)
     cases: list[_Case] = []
     written = [identity for _, identity, own, language, text in whole.holding(short) if text and own and language == C_CPP
                and re.search(rf"\bcase\b[^;{{}}]*\b{re.escape(short)}\s*:", text)]
     if len(written) > MAX_PARSED:
-        return []  # too common to say what it is for
+        left.append(f"code for {name} (in {len(written)} files, too common to say what it is for)")
+        return []
     for identity in written:
         try:
             cases += _cases(whole.code(identity), short, asked)
@@ -169,6 +179,8 @@ def _cases(code: Code, short: str, asked: Place) -> list[_Case]:
                     found.append(_Case(function.name, code.source.path, function.first, lines, len(calls), code.source))
             index = last + 1
     return found
+
+
 def _function(code: Code, line: int) -> Any:
     around = [item for item in code.source.subjects if item.kind == FUNCTION and item.first <= line <= item.last]
     return min(around, key=lambda item: item.last - item.first, default=None)
@@ -178,24 +190,31 @@ def _is(code: Code, function: Any, asked: Place) -> bool:
     return code.source.path == asked.path and function.first <= asked.lines[1] and asked.lines[0] <= function.last
 
 
-def _handed_on(whole: WholeSource, name: str, hide: Callable[[str], str], about: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _handed_on(whole: WholeSource, name: str, hide: Callable[[str], str], about: Mapping[str, Any],
+               left: list[str]) -> list[dict[str, Any]]:
     """The function whose address is handed on, if the source has one of this name."""
     places = [place for place in whole.members(*name.rsplit("::", 1)) if place.kind == FUNCTION]
-    return [_whole_function(whole, place, hide, {"linked_by": "address", **about}) for place in places] if len(places) == 1 else []
+    if len(places) > 1:
+        left.append(f"{name} ({len(places)} definitions)")
+        return []
+    return [_whole_function(whole, place, hide, {"linked_by": "address", **about}) for place in places]
 
 
-def _overrides(whole: WholeSource, name: str, hide: Callable[[str], str], about: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _overrides(whole: WholeSource, name: str, hide: Callable[[str], str], about: Mapping[str, Any],
+               left: list[str]) -> list[dict[str, Any]]:
     """What the class of an object that is made says it overrides."""
-    found = []
+    found: list[Place] = []
     for place in [place for place in whole.look(name).places if place.kind == "type" and fits(place.name, name)][:1]:
         if not whole.is_one_class(name):
             continue
         code = whole.code(place.identity)
         body = "\n".join(code.text.split("\n")[place.lines[0] - 1:place.lines[1]])
         for member in dict.fromkeys(one for one in _OVERRIDES.findall(body) if not one.startswith("~")):
-            for own in [own for own in whole.members(name, member) if own.kind == FUNCTION][:1]:
-                found.append(_whole_function(whole, own, hide, {"linked_by": "override", **about}))
-    return found if len(found) <= 2 else []  # A class with many is no small piece of work that is put away.
+            owns = [own for own in whole.members(name, member) if own.kind == FUNCTION]
+            found += owns[:1]
+            left += [f"{own.name} at {own.path}:{own.lines[0]}" for own in owns[1:]]
+    left += [f"{own.name} at {own.path}:{own.lines[0]}" for own in found[_MOST_OVERRIDES:]]
+    return [_whole_function(whole, own, hide, {"linked_by": "override", **about}) for own in found[:_MOST_OVERRIDES]]
 
 
 def _whole_function(whole: WholeSource, place: Place, hide: Callable[[str], str], about: Mapping[str, Any]) -> dict[str, Any]:
@@ -203,15 +222,52 @@ def _whole_function(whole: WholeSource, place: Place, hide: Callable[[str], str]
             "text": side_context.excerpt(whole.source(place.identity).lines, *place.lines, hide=hide, most=_FUNCTION_LINES)}
 
 
-def rests_on(given: Sequence[Mapping[str, Any]], rationale: str) -> list[str]:
-    """The files of possible handlers that a rationale names, or what it says a handler checks without naming one."""
+def rests_on(given: Iterable[Mapping[str, Any]], said: Sequence[str], *, cited: Iterable[Mapping[str, Any]],
+             asked: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What an answer can have from the possible handlers that it was ``given``: their names, or a check they may make.
+
+    It speaks of one if it cites it, names it, its class or file, or names something that only its code has. A sentence
+    about a check in other words has to say that the asked function makes it. ``cited`` are locators, ``asked`` records.
+    """
     unsure = [entry for entry in given if entry["kind"] == QUEUED_WORK and side_context.is_possible(entry)]
-    named = {entry["path"] for entry in unsure if re.search(rf"(?<!\w){re.escape(entry['path'].rpartition('/')[2])}(?!\w)", rationale)}
-    if unsure and not named and _CHECKED_LATER.search(rationale):
+    if not unsure:
+        return []
+    names = [str((record.get("source_subject") or {}).get("name") or "") for record in asked]
+    own = "\n".join([*names, *(blank(str(record.get("excerpt") or "")) for record in asked)])
+    known, text = set(re.findall(r"\w+", own)), "\n".join(said)
+    named = set()
+    for entry in unsure:
+        theirs = {*entry["name"].split("::"), *_CALL.findall(blank(str(entry.get("text") or "")))} - known
+        if (any(_names(text, name) for name in theirs if name and not _CALLS_NOTHING.match(name))
+                or _names(text, entry["path"].rpartition("/")[2]) or any(
+                    place.get("path") == entry["path"] and (lines := place.get("lines"))
+                    and lines[0] <= entry["lines"][1] and entry["lines"][0] <= lines[1] for place in cited)):
+            named.add(entry["path"])
+    if not named and any(_may_be_checked_later(sentence, names, set(_CALL.findall(own)))
+                         for one in said for sentence in _SENTENCE.split(one)):
         named = {"what works on the request later"}
     return sorted(named)
 
 
-_LATER = r"(?:queued? (?:handler|worker|processor|consumer|task|work)|handler|consumer|dispatcher|later|when (?:it|the \w+) (?:is|are) (?:processed|handled|run))"
-_CHECKS = r"(?:check|validat|verif|authori[sz]|enforc|reject|den(?:y|ies))"
-_CHECKED_LATER = re.compile(rf"(?i)\b{_LATER}\b[^.;]{{0,80}}\b(?:re-?)?{_CHECKS}|\b(?:re-?)?{_CHECKS}\w*[^.;]{{0,80}}\b{_LATER}\b")
+def _names(text: str, name: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text))
+
+
+_SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n")
+_CHECKS = re.compile(r"(?i)\b(?:re-?|un)?(?:check|validat|verif|authori[sz]|enforc|reject|refus|den(?:y|ies)|guard|compar|ensur|restrict|confirm|"
+                     r"permission|owner|allow|bound|clamp|limit)")
+_BY_OTHERS = re.compile(r"(?i)\b(?:queued|later|afterwards?|eventually|then|next|after|once|consum\w*|dispatch\w*|workers?|loops?|threads?|tasks?|"
+                        r"jobs?|callbacks?|tick|frame|receiv\w*|execut\w*|when (?:it|they|the \w+) (?:is|are|gets?|runs?)|process(?:ed|es|ing|or))\b")
+_BY_ITSELF = re.compile(r"(?i)\bth(?:e|is) (?:asked )?(?:function|method|routine)\b|\bbefore (?:it |the \w+ |they )?(?:is |are )?"
+                        r"(?:be(?:ing|come) )?(?:(?:en)?queu|stor|post|put|push|schedul|sav)")
+
+
+def _may_be_checked_later(sentence: str, names: Iterable[str], calls: Iterable[str]) -> bool:
+    if not _CHECKS.search(sentence):
+        return False
+    own = [simple_name(name) for name in names]
+    handles = any(re.search(r"(?i)handl", name) for name in own)
+    if _BY_OTHERS.search(sentence) or not handles and re.search(r"(?i)\bhandlers?\b", sentence):
+        return True
+    return not (_BY_ITSELF.search(sentence) or handles and re.search(r"(?i)\bth(?:e|is) handler\b", sentence)
+                or any(_names(sentence, name) for name in (*own, *calls)))

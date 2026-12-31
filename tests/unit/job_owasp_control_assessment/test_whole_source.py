@@ -96,7 +96,6 @@ def test_what_only_has_the_name_is_no_definition(name):
     ("Missing", True), ("Queue::Lost", True), ("Queue::Stop", True), ("Gone::Check", True), ("Nowhere::Never", True),
     ("Queue::Size", False), ("Queue::Ready", False), ("Check", False),
     ("engine", False), ("m_size", False), ("Queue::m_count", False), ("size", False),  # declared, though not defined
-    ("engine", False), ("m_size", False), ("Queue::m_count", False), ("size", False),  # declared, though not defined
     ("MadeBy", False),  # a macro can define it
     ("Spoken", False),  # in a file that isn't parsed
     ("ROWS", False),
@@ -115,6 +114,42 @@ def test_a_definition_outside_the_reviewed_code_leaves_the_search_open():
     source = whole(**{"game/first.cpp": {"disposition": "third_party"}})
     assert [place.path for place in choose(source, "Check").places] == ["game/second.cpp"]
     assert choose(source, "Check").match == "one_of_several"
+
+
+def on_disk(root, files):
+    """The same source with files that are read as bytes."""
+    for path, data in files.items():
+        (root / path).write_bytes(data)
+    source = whole({path: "" for path in files})
+    return WholeSource([SimpleNamespace(path=path, identity=path, language=None) for path in files],
+                       open_source=source.source, root=root)
+
+
+@pytest.mark.parametrize("ends", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_macro_that_defines_a_name_is_seen_with_any_line_ends(tmp_path, ends):
+    text = "REGISTER_HANDLER(OnFoo)\n{\n}\nvoid Use() {\n    OnFoo();\n    OnBar();\n}\n"
+    source = on_disk(tmp_path, {"a.cpp": text.replace("\n", ends).encode()})
+    assert not source.nowhere("OnFoo") and source.nowhere("OnBar")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-8-sig"])
+def test_a_file_in_utf_16_is_searched_like_any_other(tmp_path, encoding):
+    source = on_disk(tmp_path, {"a.cpp": "bool OnFoo(int a) {\n    return OnBar(a);\n}\n".encode(encoding)})
+    assert not source.nowhere("OnFoo") and source.nowhere("OnBar")
+    assert [path for path, *_ in source.holding("OnFoo")] == ["a.cpp"]
+
+
+@pytest.mark.parametrize("text", [
+    "#define MAKE(x) void On##x(int a) { }\nMAKE(Foo)\n",
+    "int OnFoo(a, b)\nint a;\nint b;\n{\n    return a + b;\n}\n",
+    "auto OnFoo(int a) -> decltype(g(a)) {\n    return g(a);\n}\n",
+    "int (OnFoo)(int a) {\n    return a;\n}\n",
+    "using lib::OnFoo;\n",
+], ids=["pasted", "old-style", "decltype", "in-brackets", "using"])
+def test_a_name_in_a_form_that_is_not_understood_is_not_called_undefined(text):
+    source = whole({"made.cpp": text, "use.cpp": "void Use() {\n    OnFoo(1);\n    OnBar(1);\n}\n"})
+    assert not source.nowhere("OnFoo") and choose(source, "OnFoo") is None
+    assert source.only_unclear("OnFoo") and source.nowhere("OnBar") and not source.only_unclear("OnBar")
 
 
 def test_a_name_that_too_many_files_define_is_not_chosen():
@@ -197,6 +232,7 @@ def test_a_pass_that_names_what_was_only_possible_is_noticed():
     assert named_code.rests_on_possible(names, "Check bounds it", "Own::Run") == ["Check"]
     assert named_code.rests_on_possible(names, "Checked and rechecks", "Own::Run") == []
     assert named_code.rests_on_possible(names, "Check bounds it", "Own::Check") == []
+
 
 def test_only_files_with_every_whole_word_are_looked_at():
     source = whole({"a.cpp": "int Rows;\nTable t;", "b.cpp": "int RowsLeft; Table t;", "c.cpp": "int Rows;", "d.cpp": ""}, "d.cpp")

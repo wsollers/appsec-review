@@ -78,6 +78,18 @@ def test_uses_that_are_not_shown_are_said_to_be_missing(files, broken):
     assert entry["all_uses"] is False
 
 
+def test_constructors_and_members_that_are_left_out_are_named():
+    many = "".join(f"    Table({'int, ' * number}int);\n" for number in range(13))
+    entry, = found(header=HEADER.replace("    ~Table();\n", f"    ~Table();\n{many}"))
+    assert entry["all_uses"] is False and "[4 more of them are not shown]" in entry["text"].split("\n")
+    entry, = found()
+    assert "not shown]" not in entry["text"]
+    names = [f"pMore{number}" for number in range(4)]
+    given = found(header=HEADER.replace("    Row* pRows;\n", "".join(f"    Row* {name};\n" for name in names)),
+                  release="Table::~Table() {\n" + "".join(f"    delete {name};\n" for name in names) + "}\n", lines=(1, 6))
+    assert len(given) == 3 and given[-1]["also_released_but_not_looked_for"] == ["pMore3"]
+
+
 def test_only_members_that_the_function_releases_are_looked_for():
     assert found(release="Table::~Table() {\n    delete pRows->next;\n    free(local);\n}\n", lines=(1, 4)) == []
     entry, = found(header=HEADER.replace("~Table();", "void Drop() { free(pRows); }"), name="Drop", path="table.h", lines=(4, 4))
@@ -87,13 +99,17 @@ def test_only_members_that_the_function_releases_are_looked_for():
 @pytest.mark.parametrize("complete, rationale, unsure", [
     (False, "The pointer has no other owner.", ["Table::pRows"]),
     (False, "pRows is only assigned in the constructor.", ["Table::pRows"]),
+    (False, "Nobody else frees pRows.", ["Table::pRows"]),
+    (False, "The object cannot be copied.", ["Table::pRows"]),
     (False, "pRows is set to null right after the release.", []),
     (True, "The pointer has no other owner.", []),
+    (True, "The object cannot be copied.", []),
 ])
 def test_a_rationale_can_not_say_no_other_owner_after_an_incomplete_search(complete, rationale, unsure):
     entry = {"kind": named_code.MEMBER_USES, "name": "Table::pRows", "all_uses": complete, "text": "x"}
-    assert member_uses.rests_on([entry], rationale) == unsure
-    assert member_uses.rests_on([{**entry, "text": side_context.NO_ROOM}], rationale) == []
+    assert member_uses.rests_on([entry], ["Read from the text.", rationale]) == unsure
+    assert member_uses.rests_on([{**entry, "text": side_context.NO_ROOM}], [rationale]) == []
+
 
 def asked(files, path, name, lines, question, rationale):
     """What `missing_definitions` gives for an undecided answer about this function."""
@@ -143,6 +159,7 @@ def test_a_pass_that_rests_on_an_uncertain_link_or_search_stays_undecided(accept
                                   looked_up=[found])
     assert answer["outcome"] == outcome
     assert any(gap.startswith(named_code.POSSIBLE_GAP) for gap in answer["gaps"]) == (outcome != "satisfied")
+
 
 def test_a_member_with_two_declarations_is_not_given():
     other = HEADER.replace("table.h", "other.h")

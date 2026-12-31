@@ -5,7 +5,8 @@ searches every accepted file, whatever component it belongs to. The bytes are on
 given comes from the file as it was accepted, read with its checksum.
 
 A name is said to be nowhere only after every file was searched and nothing was left that could define it unseen: a file
-that can't be read, code of another origin, a language that isn't parsed, a macro that gets the name.
+that can't be read, code of another origin, a language that isn't parsed, a macro that gets the name or can put it
+together, a place that isn't understood.
 """
 from __future__ import annotations
 
@@ -70,6 +71,15 @@ class Found(NamedTuple):
     @property
     def nowhere(self) -> bool:
         return self.complete and not self.places and not self.declared
+
+
+def _decoded(data: bytes) -> str:
+    """The text of a file with the same line ends on every system. One in UTF-16 has a mark at its start or zero bytes."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", "replace")
+    else:
+        text = data.replace(b"\0", b"").decode("utf-8-sig", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def blank(text: str) -> str:
@@ -257,7 +267,9 @@ class WholeSource:
         self._open, self._root = open_source, root
         self._found: dict[tuple[str, str], Found] = {}
         self._codes: dict[str, Code] = {}
-        self._index: tuple[dict[bytes, array[int]], set[int]] | None = None
+        self._index: tuple[dict[bytes, array[int]], set[int], list[int]] | None = None
+        self._pasting: list[tuple[str, str, frozenset[int]]] | None = None
+        self._unclear: dict[tuple[str, str], bool] = {}
         self._lock = threading.RLock()
 
     def source(self, identity: str) -> SourceText:
@@ -276,28 +288,38 @@ class WholeSource:
 
         Those that can't be read are among them, without a text.
         """
-        with self._lock:
-            if self._index is None:
-                self._index = self._words()
-        having, unread = self._index
+        having, unread, _ = self._indexed()
         hits = [set(having.get(part, ())) for word in words for part in _WORD.findall(word.encode())]
         for number in sorted((set.intersection(*hits) if hits else set(range(len(self._files)))) | unread):
             path, identity, own, language = self._files[number]
             yield path, identity, own, language, None if number in unread else self._text(path, identity)
 
-    def _words(self) -> tuple[dict[bytes, array[int]], set[int]]:
-        """The files that hold each word, by number, and those that can't be read: a name is not worth reading them all."""
+    def _indexed(self) -> tuple[dict[bytes, array[int]], set[int], list[int]]:
+        with self._lock:
+            if self._index is None:
+                self._index = self._words()
+            return self._index
+
+    def _words(self) -> tuple[dict[bytes, array[int]], set[int], list[int]]:
+        """The files that hold each word, by number, those that can't be read, and those with a `##`.
+
+        A name is not worth reading them all.
+        """
         having: dict[bytes, array[int]] = {}
-        unread = set()
+        unread, pasting = set(), []
         for number, (path, identity, *_) in enumerate(self._files):
             if (data := self._bytes(path)) is None:
                 if (text := self._text(path, identity)) is None:
                     unread.add(number)
                     continue
                 data = text.encode()
+            elif b"\0" in data:
+                data = _decoded(data).encode()
+            if b"##" in data:
+                pasting.append(number)
             for word in set(_WORD.findall(data)):
                 having.setdefault(word, array("I")).append(number)
-        return having, unread
+        return having, unread, pasting
 
     def _bytes(self, path: str) -> bytes | None:
         if self._root is None:
@@ -310,7 +332,7 @@ class WholeSource:
 
     def _text(self, path: str, identity: str) -> str | None:
         if (data := self._bytes(path)) is not None:
-            return data.decode("utf-8", "replace")
+            return _decoded(data)
         try:
             return "\n".join(self._open(identity).lines)
         except ValueError as exc:
@@ -463,8 +485,50 @@ class WholeSource:
                 return found[0] if len(found) == 1 else None
         return None
 
+    def is_unclear(self, name: str) -> bool:
+        """If the source has this name in a form of which it isn't known whether it defines it, or can make it with `##`."""
+        key = simple_name(name), simple_name(name.rpartition("::")[0])
+        with self._lock:
+            if key not in self._unclear:
+                self._unclear[key] = self._is_pasted(key[0]) or any(
+                    text is not None and language == C_CPP and _not_understood(text, key[0])
+                    for *_, language, text in self.holding(*filter(None, key)))
+            return self._unclear[key]
+
+    def _is_pasted(self, name: str) -> bool:
+        """If a macro of the source can put this name together from words that are in the files that use it."""
+        having, _, pasting = self._indexed()
+        if self._pasting is None:
+            defines = [(found[1], found[2] or "", found[3]) for number in pasting
+                       if self._files[number][3] == C_CPP and (text := self._text(*self._files[number][:2])) is not None
+                       for found in _DEFINE.finditer(text) if "##" in found[3]]
+            self._pasting = []
+            for macro, parameters, body in defines:
+                given = set(re.findall(r"\w+", parameters)) | ({"__VA_ARGS__"} if "..." in parameters else set())
+                files = frozenset(having.get(macro.encode(), ()))
+                for found in re.finditer(r"(\w*)\s*##\s*(?=(\w*))", body):
+                    self._pasting.append((*("" if part in given else part for part in found.groups()), files))
+
+        def used(word: str, files: frozenset[int]) -> bool:
+            return not files.isdisjoint(having.get(word.encode(), ()))
+        for before, after, files in self._pasting:
+            middle = name[len(before):len(name) - len(after)]
+            if not (name.startswith(before) and name.endswith(after) and len(name) > len(before) + len(after)):
+                continue
+            if used(middle, files) if before or after else any(
+                    used(name[:at], files) and used(name[at:], files) for at in range(2, len(name) - 1)):
+                return True
+        return False
+
     def nowhere(self, name: str) -> bool:
         """If no file defines this name, of which every place where it could be is known."""
+        return self._not_seen(name) and not self.is_unclear(name)
+
+    def only_unclear(self, name: str) -> bool:
+        """If the only thing against ``nowhere`` is a use of the name that isn't understood."""
+        return self._not_seen(name) and self.is_unclear(name)
+
+    def _not_seen(self, name: str) -> bool:
         short, holder = simple_name(name), name.rpartition("::")[0]
         if not holder:
             return self.look(short).nowhere
@@ -476,6 +540,36 @@ class WholeSource:
                     place.kind == VALUE for place in outer.places):
                 return False  # Another class or another name for one can have it.
         return True
+
+
+_DEFINE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)(\([^()\n]*\))?((?:\\\n|[^\n])*)")
+_PROTOTYPE_END = re.compile(r"\s*(?:->[^;{}()]*)?(?:=\s*(?:0|delete)\s*)?[;,]")
+
+
+def _not_understood(text: str, name: str) -> bool:
+    """If this C or C++ text has the name where it can be defined in a way that `_definitions` doesn't read.
+
+    In a function a name is used. Outside of one, a name with brackets is a declaration, part of a value, or not understood.
+    """
+    word = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+    if any((found := word.search(define[3])) and "{" in define[3][found.end():] for define in _DEFINE.finditer(text)):
+        return True
+    code = Code(SourceText("", "", text.split("\n"), (), None))
+    for found in word.finditer(code.text):
+        if code.holder(found.start()) is None:
+            continue
+        start = max(code.text.rfind(char, 0, found.start()) for char in ";{}") + 1
+        before = code.text[start:found.start()]
+        opened = re.compile(r"\s*(?:<[^;{}()]*>\s*)?\(").match(code.text, found.end())
+        if re.search(r"\busing\b[^=]*::\s*\Z", before) or before.rstrip().endswith("(") and re.compile(
+                r"\s*\)\s*\(").match(code.text, found.end()):
+            return True
+        if opened is None or "=" in before or before.count("(") > before.count(")"):
+            continue
+        end = _closed(code.text, opened.end() - 1)
+        if end is None or not _PROTOTYPE_END.match(code.text, _TAIL.match(code.text, end).end()):
+            return True
+    return False
 
 
 def fits(name: str, wanted: str) -> bool:

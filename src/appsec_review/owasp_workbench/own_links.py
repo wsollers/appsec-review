@@ -14,7 +14,7 @@ from typing import Any
 
 from . import c_subjects
 from .read_focus import simple_name
-from .whole_source import FUNCTION, MAX_BASES, MAX_LEVELS, WholeSource, fits
+from .whole_source import FUNCTION, MAX_BASES, MAX_LEVELS, _ARMS, WholeSource, _closed, blank, fits
 
 _BASIS = "the text of the whole reviewed source; the prerequisite remains analyst_assessed"
 _MAX_STEPS = 8
@@ -64,7 +64,10 @@ def _is_own_class(whole: WholeSource, primary: Mapping[str, Any], resolved: Mapp
         return False
     declared = whole.declared(owner, simple_name(_name(primary)), inherited=False)
     path, (first, last) = resolved["reference"]["locator"]["path"], resolved["reference"]["locator"]["lines"]
-    return bool(declared) and all(place.path == path and first <= place.lines[0] and place.lines[1] <= last for place in declared)
+    full = f"::{owner}::{simple_name(_name(primary))}"
+    return bool(declared) and all(
+        f"::{place.name}".endswith(full) and place.path == path and first <= place.lines[0] and place.lines[1] <= last
+        for place in declared)
 
 
 def _calls(whole: WholeSource, caller: Mapping[str, Any], callee: Mapping[str, Any]) -> bool:
@@ -73,14 +76,16 @@ def _calls(whole: WholeSource, caller: Mapping[str, Any], callee: Mapping[str, A
     body = text.find("{") + 1
     if not body or not re.fullmatch(r"[A-Za-z_]\w*", short) or short == simple_name(_name(caller)):
         return False
+    if (sure := _surely_run(caller["excerpt"], text, body)) is None:
+        return False
     word = re.escape(short)
-    for found in re.finditer(rf"(?<![\w:])(?P<of>(?:\w+\s*::\s*)+){word}\s*\(", text[body:]):
-        if _is_only(whole, re.sub(r"\s", "", found["of"])[:-2], short, callee):
+    for found in re.finditer(rf"(?<![\w:])(?P<of>(?:\w+\s*::\s*)+){word}\s*\(", sure[body:]):
+        if _is_only(whole, re.sub(r"\s", "", found["of"])[:-2], short, callee, _name(caller)):
             return True
     owner = _name(caller).rpartition("::")[0]
     if not owner:
         return False
-    for found in re.finditer(rf"(?:(?<![\w.>:~])|(?<![\w.>:])this\s*->\s*){word}\s*\(", text[body:]):
+    for found in re.finditer(rf"(?:(?<![\w.>:~])|(?<![\w.>:])this\s*->\s*){word}\s*\(", sure[body:]):
         before = text[body:body + found.start()]
         if re.search(rf"(?<![\w.>:]){word}(?!\w|\s*\()", text[:body] + before):
             return False  # A variable or parameter has the name.
@@ -89,16 +94,75 @@ def _calls(whole: WholeSource, caller: Mapping[str, Any], callee: Mapping[str, A
         if words and words[-1] not in {"return", "else", "do", "co_return", "co_await"} and all(
                 re.fullmatch(r"[A-Za-z_]\w*", one) for one in words):
             return False  # It is declared here.
-        return _is_only(whole, owner, short, callee) and _is_final(whole, owner, short)
+        return _is_only(whole, owner, short, callee, _name(caller)) and _is_final(whole, owner, short)
     return False
 
 
-def _is_only(whole: WholeSource, holder: str, name: str, callee: Mapping[str, Any]) -> bool:
-    """If the whole source has one definition of this name in this class or namespace, and it is the cited one."""
+def _surely_run(excerpt: str, text: str, body: int) -> str | None:
+    """The code of a function without what may not be compiled, only names a type, or belongs to a function inside it.
+
+    ``None`` if that can't be told. A macro can drop what it is given, as `assert` does.
+    """
+    if _NEVER.search(text, body):
+        return None
+    written, depth = text, 0
+    for arm in _ARMS.finditer(excerpt):
+        if arm[1].startswith("if"):
+            start = start if depth else arm.start()
+            depth += 1
+        elif not depth:
+            return None  # The function begins inside an arm that ends here.
+        elif arm[1] == "endif":
+            depth -= 1
+            if not depth:
+                written = _without(written, start, arm.end())
+    if depth or len(text) != len(excerpt):
+        return None
+    for found in _UNSURE.finditer(text, body):
+        end = _closed(text, found.end() - 1)
+        if end is not None and found["lambda"]:
+            inner = _LAMBDA_BODY.match(text, end if found[0].endswith("(") else found.end() - 1)
+            if inner is None:
+                continue  # `table[index](value)`
+            end = _closed(text, inner.end() - 1)
+        if end is None:
+            return None
+        written = _without(written, found.start(), end)
+    return written
+
+
+_NEVER = re.compile(r"\bif\s*(?:constexpr\b|consteval\b|\(\s*(?:0|false|!\s*true)\b)|\bwhile\s*\(\s*(?:0|false)\s*\)\s*[^;\s]")
+_UNSURE = re.compile(r"\b(?:\w*(?:assert|Assert)\w*|[A-Z][A-Z0-9_]+|decltype|sizeof|alignof|noexcept|typeid|requires)\s*\("
+                     r"|\b(?:class|struct|union)\b[^;{}()=]*\{|(?P<lambda>\[[^\[\]]*\]\s*[({])")
+_LAMBDA_BODY = re.compile(r"[^;{}()]*\{")
+
+
+def _without(text: str, start: int, end: int) -> str:
+    return text[:start] + re.sub(r"[^\n]", " ", text[start:end]) + text[end:]
+
+
+def _is_only(whole: WholeSource, holder: str, name: str, callee: Mapping[str, Any], caller: str) -> bool:
+    """If the whole source has one definition of this name in this class or namespace, and it is the cited one.
+
+    The class as it is written has to be that of the definition. Namespaces that are left out have to be around the caller.
+    """
     places = whole.members(holder, name)
     path, (first, last) = callee["reference"]["locator"]["path"], callee["reference"]["locator"]["lines"]
-    return (whole.look(name, holder).complete and len(places) == 1 and places[0].kind == FUNCTION
-            and places[0].path == path and first <= places[0].lines[0] and places[0].lines[1] <= last)
+    if not (whole.look(name, holder).complete and len(places) == 1 and places[0].kind == FUNCTION
+            and places[0].path == path and first <= places[0].lines[0] and places[0].lines[1] <= last):
+        return False
+    left_out = f"::{places[0].name}".removesuffix(f"::{holder}::{name}")
+    return (left_out != f"::{places[0].name}" and f"::{caller}::".startswith(f"{left_out}::")
+            and not any(_has_other_meaning(whole, part) for part in holder.split("::")))
+
+
+def _has_other_meaning(whole: WholeSource, name: str) -> bool:
+    """If any file makes this name stand for something of another name."""
+    word = re.escape(name)
+    other = re.compile(rf"\busing\s+(?:typename\s+)?(?:::\s*)?(?:\w+\s*::\s*)+{word}\s*;|\b(?:using|namespace)\s+{word}\s*=|"
+                       rf"\btypedef\b[^;{{}}]*(?<!\w){word}\s*;")
+    macro = re.compile(rf"(?m)^[ \t]*#[ \t]*define[ \t]+{word}\b")
+    return any(text is None or macro.search(text) or other.search(blank(text)) for *_, text in whole.holding(name))
 
 
 def _is_final(whole: WholeSource, owner: str, name: str) -> bool:

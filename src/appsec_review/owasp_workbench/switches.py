@@ -38,6 +38,13 @@ _AS_SHIPPED = re.compile(r"\bas (?:\w+ )?shipped\b", re.I)
 _SPEAKS_OF_SWITCH = re.compile(
     r"(?i)\btoggl|\bswitch(?:es|ed)?\b(?! (?:statement|case))|\bsettings?\b|\bconfig|\b(?:en|dis)abl|\bfeature flag|\bbuild (?:option|flag|type)"
     r"|\b(?:release|shipping|debug|retail) build|\bcompiled? (?:in|out)\b|\bcompile-time (?:option|flag)|\bdefault value")
+_UNDER_A_CONDITION = re.compile(
+    r"(?i)\b(?:if|when|while|unless|until|provided|providing|assum\w*|(?:as|so) long as|depend\w*|requir\w*|relies|needs?|must|"
+    r"(?:holds?|safe|correct|valid|true|satisf\w*|bounded|enforced|check\w*|met|secure|protected|works?)\b[^.;]{0,30}\b(?:only|solely)|"
+    r"(?:only|solely)\b[^.;]{0,30}\b(?:holds?|safe|correct|valid|true|satisf\w*|bounded|enforced|check\w*|met|secure|protected|works?))\b")
+_HAS_VALUE = re.compile(
+    r"\b(?:[A-Z][A-Z0-9]*_[A-Z0-9_]+|k[A-Z]\w*|[bgs]_?[A-Z]\w*)\b\W{0,3}(?:(?:is(?! (?:only )?(?:an?|the) )|are|be|being|stays?|remains?|keeps?|has|was|were)\b"
+    r"|==?|equals?\b|set\b|defined\b|(?:un)?changed\b)")
 _NAMED_AS_SWITCH = re.compile(r"(?:En|Dis)abled?(?![a-z])|Toggle|(?<![A-Z])(?:EN|DIS)ABLED?(?![A-Z])")
 _SENTENCE = re.compile(r"(?<=[.;])\s+|\n")
 _DECIDES = re.compile(r"\b(?:if|while|return|assert)\b|\?|&&|\|\||!")
@@ -140,8 +147,11 @@ def said(limitations: Iterable[Any], rationale: str) -> tuple[list[str], list[st
 
 
 def unnamed(limitations: Iterable[str]) -> bool:
-    """If an answer limits itself to the program as shipped without the sentence that names the switch."""
-    return any(_AS_SHIPPED.search(text) for text in limitations)
+    """If an answer limits itself to the program as shipped, or to a value or build, without the sentence that names the switch."""
+    return any(_AS_SHIPPED.search(clause) or _UNDER_A_CONDITION.search(clause) and (
+        _SPEAKS_OF_SWITCH.search(clause) or _HAS_VALUE.search(clause)) for text in limitations for clause in _SENTENCE.split(text))
+
+
 def not_given(names: Iterable[str], context: Iterable[Mapping[str, Any]], primaries: Sequence[str]) -> list[str]:
     """Those of the names of which the question did not get the definition as that of a switch."""
     held = [entry["name"] for entry in context if entry.get("kind") == SWITCH and _has_code(entry)

@@ -218,6 +218,18 @@ def test_only_a_search_of_the_whole_source_says_that_something_is_nowhere():
     assert told(proposal, packages, None) == told(proposal, packages, partly) == []
 
 
+def test_a_name_in_a_form_that_is_not_understood_is_said_to_be_open():
+    proposal, packages, source = undecided("The body of Gone::check() is missing.")
+
+    class Using(source):
+        def __init__(self, path):
+            super().__init__(path)
+            self.lines = [*self.lines, "using Gone::check;"]
+
+    assert told(proposal, packages, Using) == [missing_source.NOT_UNDERSTOOD + "Gone::check"]
+    assert told(proposal, packages, source) == [missing_source.NOT_FOUND + "Gone::check"]
+
+
 def test_a_failing_disk_is_not_a_function_that_is_nowhere():
     proposal, packages, _ = undecided("The body of Gone::check() is missing.")
 

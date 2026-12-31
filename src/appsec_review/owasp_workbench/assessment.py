@@ -2936,13 +2936,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 value["gaps"].append(switches.UNNAMED)
             elif unseen := switches.not_given(as_shipped, shown, obligation["evidence_ids"]):
                 value["gaps"].append(switches.NOT_SHOWN + ", ".join(unseen))
-            cited = [resolved for _, resolved, check in resolved_citations if check.get("reason") is None]
-            if unmet := unmet_condition.gap(limitations, [
-                    lines for resolved in cited if (lines := resolved["reference"]["locator"].get("lines"))], [
-                    str((resolved.get("source_subject") or {}).get("name") or "") for resolved in cited]):
+            if unmet := unmet_condition.gap(limitations, str(item["rationale"])):
                 value["gaps"].append(unmet)
-            if flaw := other_flaws.gap(package["control"]["id"], limitations,
-                                       str((obligation.get("subject") or {}).get("name") or "").rpartition(" in ")[2]):
+            if flaw := other_flaws.gap(package["control"]["id"], limitations):
                 value["gaps"].append(flaw)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
@@ -2982,9 +2978,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 named_code.only_possible(shown, obligation["evidence_ids"]), str(item["rationale"]),
                 str((obligation.get("subject") or {}).get("name") or ""))):
             value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
-        elif shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := [name for read in (queued, member_uses)
-                for name in read.rests_on([entry for entry in shown if set(entry.get("primary_evidence_ids", ()))
-                                           & set(obligation["evidence_ids"])], str(item["rationale"]))]):
+        elif shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := _rests_on_what_is_open(
+                package, obligation, shown, item, [resolved for _, resolved, _ in resolved_citations])):
             value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
@@ -2998,6 +2993,18 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["evidence_requests"] = ["Obtain decisive subject-bound evidence for the invariant and alternate paths."]
         accepted.append(value)
     return accepted
+
+
+def _rests_on_what_is_open(package: Mapping[str, Any], obligation: Mapping[str, Any], shown: Iterable[Mapping[str, Any]],
+                           item: Mapping[str, Any], cited: Iterable[Mapping[str, Any]]) -> list[str]:
+    """What a pass rests on that was only found as possible, or of which the list that it was given is not complete."""
+    asked = set(obligation["evidence_ids"])
+    given = [entry for entry in shown if asked & set(entry.get("primary_evidence_ids", ()))]
+    said = [str(text) for text in (item["rationale"], *item["limitations"], *item["assumptions"])]
+    own = [record for record in package.get("evidence_references", ()) if record.get("evidence_id") in asked]
+    return [*queued.rests_on(given, said, cited=[record["reference"]["locator"] for record in cited],
+                             asked=own or [{"source_subject": obligation.get("subject")}]),
+            *member_uses.rests_on(given, said)]
 
 
 def _review_plan(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any],

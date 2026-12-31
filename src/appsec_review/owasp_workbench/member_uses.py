@@ -22,6 +22,7 @@ from .whole_source import Code, Place, WholeSource, blank
 MAX_MEMBERS = 3  # per answer
 MAX_FILES = 24  # read for one member
 MAX_LINES = 40
+MAX_MADE = 12  # constructors and assignments
 _WIDTH = 200
 
 side_context.register(MEMBER_USES, (
@@ -39,11 +40,11 @@ _ACCESS = re.compile(r"\b(public|private|protected)\s*:(?!:)")
 _ONLY_TESTED = re.compile(r"\s*\)*\s*(?:[=!]=|\?|&&|\|\||\)\s*(?:\{|return\b|$))")
 _TESTS = re.compile(r"(?:!|[=!]=|\b(?:if|while|assert\w*|\w*ASSERT\w*)\s*\()\s*(?:this\s*->\s*)?\Z")
 _ASSERTS = re.compile(r"\s*\w*(?:assert|ASSERT)\w*\s*\(")
-_SAYS_NO_OTHER_OWNER = re.compile(
-    r"(?i)\b(?:no|not|never|nothing|none|nowhere|without|only|sole|single|unique|exclusive\w*)\b[^.;]{0,80}"
-    r"\b(?:alias\w*|co-?own\w*|own(?:s|er|ers|ed|ership)|cop(?:y|ies|ied)|shar(?:e|ed|es|ing)|hand(?:ed|s)|return(?:s|ed)|expos\w+|"
-    r"escap\w+|assign\w*|set|stor(?:e|ed|es)|allocat\w*|reference\w*|pointers?|callers?)\b"
-    r"|\b(?:exclusive|sole|single|unique)\w*[- ]own")
+# Words for who holds the pointer or can get it. With a list that isn't complete any of them can be wrong.
+_SPEAKS_OF_OWNERS = re.compile(
+    r"(?i)\b(?:alias\w*|(?:co-?)?own(?:s|er|ers|ed|ership|ing)|(?:non-?)?cop(?:y|ies|ied|ying|yable)|shar(?:e|ed|es|ing)|hand(?:ed|s)?|"
+    r"expos\w+|escap\w+|assign\w*|transfer\w*|leak\w*|exclusive\w*|sole(?:ly)?|single|uniqu\w*|only|never|nobody|no[ -]one|nothing|none|"
+    r"nowhere|elsewhere|anywhere|other|another|else|second|twice|double|belongs?|private|getters?|accessors?|references?|callers?)\b")
 
 
 def releases(item: Mapping[str, Any]) -> bool:
@@ -62,10 +63,15 @@ def entries(whole: WholeSource, asked: Place, *, hide: Callable[[str], str]) -> 
     owner = asked.name.rpartition("::")[0] or _class_around(code, asked.lines[0])
     if not owner:
         return []
-    found = []
+    found, left = [], []
     for name in dict.fromkeys(one or other for one, other in _RELEASED.findall(text)):
-        if len(found) < MAX_MEMBERS and len(places := whole.declared(owner, name)) == 1:
-            found.append(_uses(whole, places[0], asked, hide))
+        if len(places := whole.declared(owner, name)) == 1:
+            if len(found) < MAX_MEMBERS:
+                found.append(_uses(whole, places[0], asked, hide))
+            else:
+                left.append(name)
+    if left:
+        found[-1]["also_released_but_not_looked_for"] = left
     return found
 
 
@@ -79,7 +85,7 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
     name, holder = simple_name(member.name), simple_name(member.name.rpartition("::")[0])
     word = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
     lines: list[str] = []
-    plain, complete, read = 0, True, 0
+    plain, complete, read, more = 0, True, 0, 0
     beside = {path for path, *_ in whole.holding(name)} - {path for path, *_ in whole.holding(name, holder)}
     files = sorted(whole.holding(name, holder), key=lambda one: (one[0] != asked.path, one[0] != member.path, one[0]))
     for path, _, own, language, text in files:
@@ -92,7 +98,7 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
         read += 1
         if read > MAX_FILES:
             complete = False
-            break
+            continue
         shown, clean = code.split("\n"), hide(text).split("\n")
         same = len(clean) == len(shown)
         for number, line in enumerate(shown, 1):
@@ -104,10 +110,16 @@ def _uses(whole: WholeSource, member: Place, asked: Place, hide: Callable[[str],
                 if len(lines) < MAX_LINES:
                     lines.append(f"{path}:{number}: {(clean if same else shown)[number - 1].strip()[:_WIDTH]}")
                 else:
-                    complete = False
+                    complete, more = False, more + 1
             elif kinds:
                 plain += 1
     declared, access, copies = _class(whole, member, holder, hide)
+    if len(copies) > MAX_MADE:
+        complete, copies = False, [*copies[:MAX_MADE], f"[{len(copies) - MAX_MADE} more of them are not shown]"]
+    if more:
+        lines.append(f"[{more} more such lines are not shown]")
+    if read > MAX_FILES:
+        lines.append(f"[{read - MAX_FILES} more files with the member were not searched]")
     text = "\n".join([*declared, *(["[constructors and assignments that the class writes out]", *copies] if copies else
                                    ["[the class writes out no constructor and no assignment]"]),
                       *(["[lines that set the member or give it away]", *lines] if lines else
@@ -149,12 +161,12 @@ def _class(whole: WholeSource, member: Place, holder: str, hide: Callable[[str],
     made = re.compile(rf"(?<![\w~:]){re.escape(holder)}\s*\(|\boperator\s*=\s*\(|\b[A-Z][A-Z0-9_]*COPY\w*\b|\b\w*(?:[Nn]on|[Nn]o)[Cc]opy\w*")
     numbers = dict.fromkeys(code.line(found.start()) for found in made.finditer(code.text, brace, end)
                             if code.around(found.start())[:1] == [brace])
-    return list(dict.fromkeys(head)), access, [f"{member.path}:{number}: {written[number - 1].strip()[:_WIDTH]}" for number in [*numbers][:12]]
+    return list(dict.fromkeys(head)), access, [f"{member.path}:{number}: {written[number - 1].strip()[:_WIDTH]}" for number in numbers]
 
 
-def rests_on(given: Iterable[Mapping[str, Any]], rationale: str) -> list[str]:
-    """The members of which not all uses were found, if the rationale says that there is no other owner."""
-    if not _SAYS_NO_OTHER_OWNER.search(rationale):
+def rests_on(given: Iterable[Mapping[str, Any]], said: Iterable[str]) -> list[str]:
+    """The members of which not all uses were found, if the answer speaks of who else can have the pointer."""
+    if not any(_SPEAKS_OF_OWNERS.search(text) for text in said):
         return []
     return sorted({entry["name"] for entry in given if entry["kind"] == MEMBER_USES and not entry["all_uses"]
                    and entry.get("text") != side_context.NO_ROOM})

@@ -129,9 +129,14 @@ def test_words_for_what_callers_get_hide_no_check_that_they_do(rationale, rests)
 
 
 @pytest.mark.parametrize("rationale, local, rests", [
-    ("The size is a constant, regardless of callers.", True, False),
-    ("The size is a constant, irrespective of what callers pass.", True, False),
-    ("The size is a constant, regardless of callers.", False, True),
+    ("The copy length equals the capacity regardless of callers.", True, False),
+    ("The size is a constant that matches the array, irrespective of the callers.", True, False),
+    ("The copy length equals the capacity regardless of callers.", False, True),
+    ("The size is a constant, regardless of callers.", True, True),  # what fits is not said
+    ("It is not shown that the bound holds regardless of the callers.", True, True),
+    ("It is not shown that the length equals the capacity regardless of the callers.", True, True),
+    ("The copy length equals the capacity regardless of callers if they pass a valid one.", True, True),
+    ("The copy length should be bounded regardless of the callers.", True, True),
     ("This does not hold; it is not independent of its callers.", True, True),
     ("Regardless of callers it is safe, and each caller checks the size.", True, True),
     ("Regardless of callers it is safe, as Server::forward checks the size.", True, True)])

@@ -685,13 +685,12 @@ place once, within the same bounds.
 - **A pass with an unmet condition.** Both models are told that an answer that holds only when something unseen is true is
   `cannot_verify`, with the condition in `assumptions`. In practice they write it as a limitation of a pass, so
   `owasp_workbench/unmet_condition.py` also reads the limitations of `satisfied` and `not_applicable`: a size, count or index said to
-  have no check, something unseen that is "relied on to" do its part, or a bound or check that the answer assumes, relies on,
-  or makes a condition ("only if", "provided that") of code that it doesn't hold makes the answer `cannot_verify` with that limitation
-  as the gap. Left alone are a limitation that calls itself separate or outside the question, one that says why no check is
-  needed or that a value is never out of range, one about a pointer or a terminated string, and one that says that the
-  condition is met in lines or a function that the answer cites. That must be a check of the very thing that the condition is
-  about: a check of a pointer, of another size, after the use or only in some builds doesn't meet it, and of several conditions
-  each needs its own. In doubt the answer is open. Only plain wordings are found.
+  have no check, a check said to be unseen or not part of the shown code, something that is "relied on to" do its part, or a
+  bound or check that the answer assumes, relies on, or makes a condition ("only if", "provided that") makes the answer
+  `cannot_verify` with that limitation as the gap. The `rationale` is read for the same conditions, but not for a missing check
+  alone: "no loop checks a count here" is how an answer explains that the question doesn't apply. That such a sentence plays the
+  condition down counts for nothing ("outside the question", "the callers check it", "not needed", "met in line 3"): whether that is
+  true can't be told from the words, so no wording turns such an answer back into a pass. Only plain wordings are found.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
@@ -713,8 +712,11 @@ place once, within the same bounds.
 - **Links that the text proves.** The code graph misses calls when a build is incomplete, and it has no link from a method to its
   class. A citation still counts as linked in three cases (`own_links.py`): the body of the function's own class; a method of
   the same class that is called without an object; and a function that is called with its class or namespace. Nothing else in
-  the whole source may be meant. A call through an object, or one that a derived class can take over, stays unlinked, and
-  a call that the graph has as only possible stays possible.
+  the whole source may be meant: the class or namespace as written has to end the full name of the definition, namespaces that are
+  left out have to be around the caller, and no `using`, alias or macro may give the name another meaning. A call through an
+  object, or one that a derived class can take over, stays unlinked. So does one that may not run or compile: under a
+  preprocessor condition, in a constant `if (0)`, in what a macro, `assert` or `decltype` is given, or in a lambda. A call that
+  the graph has as only possible stays possible.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -782,7 +784,9 @@ such as `check` names one of several callers only with its class, quoted or with
 caller with an established call.
 
 An answer to a question about one operation (a copy, a calculation, a release, a log line) can say that it holds whatever the
-callers pass, for example because all sizes are constants. Such an answer rests on no caller and needs none. A constructor or the
+callers pass, for example because all sizes are constants. Such an answer rests on no caller and needs none. This is recognised
+only in a sentence that says that a length matches, equals or is bounded, that ends in "regardless of the callers" (or
+"independent of", "irrespective of"), and that has no negation, doubt, condition or contrast. Any other sentence speaks of callers. A constructor or the
 body of the function's own class doesn't count as a caller that the answer cites.
 
 **The code of each caller must have been given.** A name isn't enough: each of these callers needs its code in what the answer
@@ -1038,7 +1042,10 @@ belongs to (`whole_source.py`, `named_code.py`). The entry (`named_code`) says h
 
 `limitations` says that a name was "looked for in the whole reviewed source and not defined there" only if that is so. It isn't
 said if a file couldn't be read, the word is in a file whose language isn't parsed, a macro gets or defines the name, another part of
-the source defines it, or more than 16 files seem to define it.
+the source defines it, or more than 16 files seem to define it. A name that is there only in a form that the search doesn't
+understand (pasted together by a macro, a parameter list in the old style, a name in brackets, `using lib::Name`) is "used in the
+reviewed source in a form not understood". Line ends don't change the result, and files in
+UTF-16 are searched too.
 If the open answer speaks of callers, a call site, a dispatcher or what is upstream, or the function has at most three known
 callers, the turn gives the code of the known callers that it had not (at most 8 and 16,000 characters, a long one around its call) and a `known_callers` list with `complete`, the
 reasons why there can be others, and which code is `not given`. If all of these were shown, the callers of the callers come next.
@@ -1056,12 +1063,14 @@ Three more things are given in such a turn, and only for C and C++:
 - **What handles queued work** (`queued.py`). A function that puts a request into a queue ends before the work is done, so
   no call leads to the code that does it. If the open answer speaks of later work, the source is searched for what links the two:
   a `case` for the constant that the function puts into the request, a function whose address it hands on, or the override of
-  an object that it makes. At most four places are given. None of these is a call, so each is marked `possible`: it can
-  support a failure, but no pass.
+  an object that it makes. At most four places are given, and `not_shown` names the others that were found. None of these is a
+  call, so each is marked `possible`: it can support a failure, but no pass. An answer relies on such code if its rationale,
+  limitations or assumptions name it, its class, its file or something that only its code calls, or if it cites it. A sentence
+  about a check that doesn't clearly say that the asked function makes it counts as well.
 - **Where a released member is used** (`member_uses.py`). If the function releases a member of its class, the turn gives the
   member's declaration, the copy constructor and assignments that the class writes out, and the lines that set the member,
   return it or hand it on: for at most three members, 24 files and 40 lines each. `all_uses` is true only if no other line
-  of the source can use the member. Callers of a function that returns the member are not followed.
+  of the source can use the member, and what is left out is named. Callers of a function that returns the member are not followed.
 - **Switches** (`switches.py`). See [answers that depend on a switch](#answers-that-depend-on-a-switch).
 
 A pass that relies on code marked `possible`, or that says there is no other owner after a search that was not complete, becomes
@@ -1079,7 +1088,8 @@ whole source defines it exactly once, the follow-up turn gives that definition (
 - It is **not a pass anywhere**. The row stays `cannot_verify` with a gap that says why, its coverage is partial, and
   `coverage.questions_that_depend_on_a_switch` counts it. The index does not project it as control evidence, the threat model does
   not take the control as met, and there is no lead.
-- An answer that names a switch whose definition it was not given, or that says "as shipped" without the sentence, stays
+- An answer that names a switch whose definition it was not given, or that ties its result to a value, a default or a kind of
+  build in any other words than the sentence ("as shipped", "only in shipping builds", "when `WITH_LIMITS` is 1"), stays
   `cannot_verify`. So does one about a plain global variable, which anything can change, or an option that only build files set.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
@@ -1104,9 +1114,11 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   bounds question. It is kept with the answer in `other_flaws` (`other_flaws.py`). Bounds, arithmetic, use after release, access and
   input flaws also give one finding of their own per question. Its text starts with "To be checked", it has no CWE and its
   row is `cannot_verify`: nobody checked it, so it is no verified control gap and doesn't change the answer.
-  `besides_the_question_observation_count` counts these findings. If the flaw is of just the kind that the control asks about, and
-  in the asked function, an answer `satisfied` or `not_applicable` isn't accepted. A flaw that the text places in another function
-  is only kept as a note.
+  `besides_the_question_observation_count` counts these findings. An answer `satisfied` or `not_applicable` isn't accepted if a
+  limitation speaks of the kind of flaw that the control asks about, whatever it says of it: "not a buffer overflow", "cannot
+  overflow" and "in another function" are the words of the model whose pass is judged. It isn't accepted either if a limitation
+  speaks of one of those other flaws without setting it apart from the question, because the flaw would otherwise be lost. A
+  flaw that the text places in another function is only kept as a note.
 - When the worker answered `cannot_verify` and the independent reviewer judged the obligation `not_satisfied`, the
   row also stays `cannot_verify` and gives a lead in the state `reviewer_only`, with `dispute.reason`
   `reviewer_only`. Its text says that only the reviewer found it and the assessor could not verify it. The

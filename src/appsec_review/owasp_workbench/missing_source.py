@@ -56,6 +56,7 @@ READ_FIRST = ("An answer named source as missing that this request may read, and
               "below. Answer every obligation in scope again, from all the source you have now.")
 
 NOT_FOUND = "looked for in the whole reviewed source and not defined there: "
+NOT_UNDERSTOOD = "used in the reviewed source in a form not understood, so that it is open if it is defined there: "
 MAX_NOT_FOUND = 4  # names, per answer
 _EXACT, _SAME_CLASS, _BY_NAME, _NAMESAKE = range(4)  # how well a definition fits a name in an answer, best first
 
@@ -350,13 +351,16 @@ def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
                 names = [name for name in dict.fromkeys((*_QUALIFIED.findall(said), *_CALLED.findall(said)))
                          if not name.startswith("std::") and ("::" in name or not named_code.is_a_word(name))]
                 names = [name for name in names if not any(other.endswith(f"::{name}") for other in names)]
-                absent = [name for name in names[:4 * MAX_NOT_FOUND] if not known(name, package) and whole.nowhere(name)]
-                if absent and len(item["limitations"]) < max_items:
-                    text = NOT_FOUND + ", ".join(absent[:MAX_NOT_FOUND])
-                    item = {**item, "limitations": [*item["limitations"], text[:max_chars]]}
+                names = [name for name in names[:4 * MAX_NOT_FOUND] if not known(name, package)]
+                for note, applies in ((NOT_FOUND, whole.nowhere), (NOT_UNDERSTOOD, whole.only_unclear)):
+                    if (noted := list(filter(applies, names))) and len(item["limitations"]) < max_items:
+                        text = note + ", ".join(noted[:MAX_NOT_FOUND])
+                        item = {**item, "limitations": [*item["limitations"], text[:max_chars]]}
             obligations.append(item)
         results.append({**row, "obligations": obligations})
     return {**proposal, "results": results}
+
+
 def _own_files_first(packages: Sequence[Mapping[str, Any]], identities: Iterable[str]) -> list[str]:
     """The files that a request may read, those of the asked functions before the others."""
     listed = dict.fromkeys(identities)

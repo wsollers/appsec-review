@@ -130,6 +130,20 @@ def test_a_row_with_such_an_answer_is_not_satisfied(case, tmp_path, questions): 
     assert f"1 {assessment.SOME_DEPEND_ON_SWITCH}" in row["gaps"] and assessment.CONTROL_UNRESOLVED not in row["gaps"]
 
 
+@pytest.mark.parametrize("limitation, open_", [
+    ("Safe only if kEnableLimits keeps its default value.", True),
+    ("Holds only in shipping builds.", True),
+    ("Only correct when WITH_LIMITS is 1.", True),
+    ("Holds while the setting is on.", True),
+    ("kEnableLimits has a default value.", False),
+    ("The shipping build was read.", False),
+    ("WITH_LIMITS is 1 in the shown file.", False),
+    ("The copy is correct when the count is 1.", False),
+])
+def test_a_pass_that_needs_a_value_or_build_without_the_sentence_is_open(limitation, open_):
+    assert switches.unnamed(["Read from the text. " + limitation]) is open_
+
+
 def test_both_answers_must_find_the_code_right():
     assert switches.of_both({"outcome": "cannot_verify", "depends_on_switch": ["b"]}, {"outcome": "cannot_verify"}) == []
     assert switches.of_both({"outcome": "cannot_verify", "depends_on_switch": ["b"]},

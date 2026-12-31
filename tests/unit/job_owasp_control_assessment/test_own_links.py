@@ -111,3 +111,61 @@ def test_an_incomplete_search_or_a_foreign_class_links_nothing():
     assert linked(files, "Store::Save", "Twin", path="src/twin.h") is None
     assert own_links.binding(None, record(files, "src/store.cpp", "Store::Save"),
                              record(files, "src/store.cpp", "Store::Room"), []) is None
+
+
+@pytest.mark.parametrize("owner, own", [("Store", True), ("vendor::Store", False)])
+def test_a_class_without_the_namespace_of_the_function_is_not_its_own(owner, own):
+    files = {"src/s.h": "class Store {\npublic:\n    void Save(int n);\n    char b[8];\n};\n",
+             "src/store.cpp": f"void {owner}::Save(int n) {{\n    b[n] = 1;\n}}\n"}
+    assert (linked(files, f"{owner}::Save", "Store", path="src/s.h") is not None) is own
+
+
+CRYPTO = {"src/store.cpp": """void Store::Load(int n) {
+    CALL
+}
+void Store::Other() {
+}
+""", "src/crypto.cpp": """class Crypto {
+public:
+    static bool verify(int n) {
+        return n > 0;
+    }
+};
+"""}
+
+
+def crypto(call, extra=None, before=""):
+    files = {**CRYPTO, "src/store.cpp": before + CRYPTO["src/store.cpp"].replace("CALL", call), **(extra or {})}
+    return linked(files, "Store::Load", "Crypto::verify", path="src/crypto.cpp")
+
+
+@pytest.mark.parametrize("call, before, certain", [
+    ("Crypto::verify(n);", "", True),
+    ("vendor::Crypto::verify(n);", "", False),
+    ("std::Crypto::verify(n);", "", False),
+    ("Crypto::verify(n);", "using vendor::Crypto;\n", False),
+    ("Crypto::verify(n);", "namespace Crypto = vendor::safe;\n", False),
+    ("Crypto::verify(n);", "using Crypto = vendor::Safe;\n", False),
+    ("Crypto::verify(n);", "#define Crypto Weak\n", False),
+    ("Crypto::verify(n);", "using vendor::Other;\n", True),
+], ids=["plain", "other-namespace", "std", "using", "namespace-alias", "type-alias", "macro", "another-using"])
+def test_a_class_of_another_namespace_is_not_the_one_of_the_source(call, before, certain):
+    assert (crypto(call, before=before) is not None) is certain
+
+
+@pytest.mark.parametrize("call, certain", [
+    ("#if WIDE\n#endif\n    if (Crypto::verify(n)) Go();", True),
+    ("#if 0\n    Crypto::verify(n);\n#endif", False),
+    ("#ifdef DEBUG\n    Crypto::verify(n);\n#endif", False),
+    ("#ifdef DEBUG\n    Stop();\n#else\n    Crypto::verify(n);\n#endif", False),
+    ("if (false) Crypto::verify(n);", False),
+    ("assert(Crypto::verify(n));", False),
+    ("Check(Crypto::verify(n));", True),
+    ("DEBUG_ONLY(Crypto::verify(n));", False),
+    ("decltype(Crypto::verify(n)) held;", False),
+    ("auto later = [n] { return Crypto::verify(n); };", False),
+    ("auto later = [&](int n) { return Crypto::verify(n); };", False),
+    ("table[n](Crypto::verify(n));", True),
+])
+def test_a_call_that_may_not_run_links_nothing(call, certain):
+    assert (crypto(call) is not None) is certain

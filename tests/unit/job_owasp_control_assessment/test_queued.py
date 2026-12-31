@@ -66,6 +66,8 @@ def test_the_code_that_works_on_the_constant_is_given_as_only_possible():
 def test_the_handler_that_does_most_comes_first_and_an_unreadable_file_hides_none():
     entries = found({"also.cpp": ALSO, "broken.cpp": "", "work.cpp": WORK}, broken="broken.cpp")
     assert [entry["name"] for entry in entries] == ["Worker::Run", "Log::Note"]
+
+
 PUSHES = "void Add(int id) {\n    Push(Request::Kind::SELL_ITEM, id);\n}"
 
 
@@ -104,12 +106,50 @@ def test_a_function_or_object_that_is_handed_on_is_possible():
         ("address", "Shop::Later", "possible"), ("override", "Job::Go", "possible")]
 
 
+def test_what_is_left_out_is_named():
+    methods = "".join(f"    void Go{number}() override {{\n        Work();\n    }}\n" for number in range(3))
+    tasks = {f"task{number}.cpp": f"void Shop::Later{number}(int id) {{\n    Trade(id);\n}}\n" for number in range(7)}
+    given = found({"job.h": f"class Base {{}};\nclass Job : public Base {{\n{methods}}};\n"}, "Post(new Job(id));\n")
+    assert [entry["name"] for entry in given] == ["Job::Go0", "Job::Go1"]
+    assert given[-1]["not_shown"] == ["Job::Go2 at job.h:9"]
+    given = found(tasks, "".join(f"Post(this, &Shop::Later{number});\n" for number in range(7)))
+    assert [entry["name"] for entry in given] == [f"Shop::Later{number}" for number in range(4)]
+    assert given[-1]["not_shown"] == [f"Shop::Later{number} at task{number}.cpp:1" for number in (4, 5, 6)]
+    assert all("not_shown" not in entry for entry in found({"work.cpp": WORK}))
+
+
+def rests_on(said, name="SellMessage::Sell", excerpt=PUTS, cited=()):
+    entry, = found({"work.cpp": WORK})
+    record = {"source_subject": {"name": name}, "excerpt": excerpt}
+    return queued.rests_on([entry], [said], cited=cited, asked=[record])
+
+
 @pytest.mark.parametrize("said, held", [
     ("The queued handler checks the owner before it trades.", False),
     ("work.cpp:6 refuses any other owner.", False),
+    ("IsOwner(request.id) is called before Trade.", False),
+    ("Worker::Run compares the ids.", False),
+    ("The game loop checks ownership when it executes the request.", False),
+    ("Ownership is verified afterwards.", False),
+    ("The owner is checked.", False),  # by whom?
+    ("Any other owner is refused on the next tick.", False),
     ("Ownership is checked before the request is stored.", True),
+    ("The function checks the owner itself.", True),
+    ("Sell refuses a wrong id.", True),
+    ("The id is a constant.", True),
 ])
 def test_what_a_possible_handler_checks_carries_no_pass(said, held):
+    assert (not rests_on(said)) == held
     entry, = found({"work.cpp": WORK})
-    assert (not queued.rests_on([entry], said)) == held
     assert named_code.shown([entry]) == [entry]
+
+
+@pytest.mark.parametrize("name, held", [("Shop::HandleSale", True), ("Shop::Sell", False)])
+def test_the_handler_that_is_the_asked_function_can_be_spoken_of(name, held):
+    assert (not rests_on("The handler checks the amount before it queues the work.", name, "")) == held
+    assert rests_on("The queued handler checks the amount.", name, "")
+
+
+@pytest.mark.parametrize("path, lines, held", [("work.cpp", [6, 6], False), ("work.cpp", [10, 11], True), ("put.cpp", [6, 6], True)])
+def test_a_citation_of_the_possible_handler_carries_no_pass(path, lines, held):
+    assert (not rests_on("The id is a constant.", cited=[{"path": path, "lines": lines}])) == held

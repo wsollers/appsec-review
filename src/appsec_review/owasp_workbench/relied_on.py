@@ -18,6 +18,7 @@ from appsec_review.line_numbers import line_number
 
 from . import call_context as calls, side_context
 from .known_callers import place_of
+from .unmet_condition import DOUBT
 
 _MAX_NAMED = 3
 NO_CODE = "whose code was not in the request"  # and nothing else is against the answer
@@ -36,10 +37,12 @@ _OF_CALLERS = re.compile(r"(?<!\w)(?<!::)(?:callers?|call(?:ing)?[\s_-]*(?:sites
 # These mostly speak of what the asked function gives back or gets, not of what a caller does: see ``_without_handed``.
 _HANDED = re.compile(r"\bto\s+(?:(?:the|its|their|any|every|each|all)\s+)?callers?\b|\bcallers?(?:['\u2019]s?\b|-(?=\w))", re.IGNORECASE)
 _CHECK = r"\w*(?:check|valid|guard|limit|authori[sz]|enforc|ensur|guarant|reject|verif|restrict|clamp|saniti[sz])"
-# That an answer holds whoever calls: it then rests on no caller, unless it also speaks of one in other words.
+# That a length fits whoever calls: this rests on no caller. The words have to end a sentence that says that a length matches
+# or is bounded; one with any doubt, condition or contrast keeps them, and they then speak of callers like others do.
+_FITS = re.compile(r"\b(?:match(?:es|ing)|equals?|bounded)\b", re.IGNORECASE)
 _WHOEVER_CALLS = re.compile(
-    r"(?<!\bnot )(?<!\bnever )\b(?:regardless|irrespective|independent(?:ly)?)\s+of\s+"
-    r"(?:(?:the|its|their|any|all|what|which|how|actual)\s+){0,2}callers?(?:['\u2019]s?)?(?!\w|::)", re.IGNORECASE)
+    r"\b(?:regardless|irrespective|independent(?:ly)?)\s+of\s+"
+    r"(?:(?:the|its|their|any|all|what|which|how|actual)\s+){0,2}callers?\s*[.;]?\s*\Z", re.IGNORECASE)
 _THEIR_CHECK = re.compile(rf"\s*(?:(?!(?:is|are|was|were|has|have)\b)[\w-]+\s+){{0,2}}{_CHECK}", re.IGNORECASE)
 _THEIR_LIMIT = re.compile(r"\w*['\u2019]s?\s+limit\s+(?:parameter|argument|value)\b", re.IGNORECASE)  # What they pass
 _THEY_DO = re.compile(r"\s*,?\s*(?:which|who|that|to)\b", re.IGNORECASE)
@@ -176,7 +179,10 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
 
 def _without_whoever(known: Callers, text: str) -> str:
     """The text without "regardless of callers", if the asked function's own code can decide the question."""
-    return _WHOEVER_CALLS.sub(" ", text) if known.local else text
+    def without(sentence: str) -> str:
+        left = _WHOEVER_CALLS.sub(" ", sentence)
+        return left if _FITS.search(left) and not DOUBT.search(left) and not _OF_CALLERS.search(left) else sentence
+    return "".join(map(without, _SENTENCES.split(text))) if known.local else text
 
 
 def _makes_what_ends(known: Callers, caller: Caller) -> bool:
