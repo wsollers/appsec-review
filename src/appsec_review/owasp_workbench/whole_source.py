@@ -68,6 +68,7 @@ class Found(NamedTuple):
     complete: bool  # every file was searched, and nothing else can define the name
     macros: tuple[str, ...] = ()  # the files that define a macro of this name
     declared: bool = False  # a namespace or variable has the name
+    unread: tuple[str, ...] = ()  # the files whose text can define it, but that can't be parsed
 
     @property
     def nowhere(self) -> bool:
@@ -295,6 +296,11 @@ class WholeSource:
             path, identity, own, language = self._files[number]
             yield path, identity, own, language, None if number in unread else self._text(path, identity)
 
+    def unreadable(self) -> list[str]:
+        """The files of the reviewed C++ code without any text: each of them can define anything."""
+        return [self._files[number][0] for number in sorted(self._indexed()[1])
+                if self._files[number][2] and self._files[number][3] == C_CPP]
+
     def _indexed(self) -> tuple[dict[bytes, array[int]], set[int], list[int]]:
         with self._lock:
             if self._index is None:
@@ -355,7 +361,7 @@ class WholeSource:
             rf"(?m)^[ \t]*[A-Z][A-Z0-9_]{{2,}}[ \t]*\([^()\n;]*(?<!\w){re.escape(name)}(?!\w)[^()\n;]*\)[ \t]*(?:$|[^\s;,)])"
             rf"|\b\w*(?:DEFINE|DECLARE|IMPLEMENT|INSTANTIATE|GENERATE|define|declare|implement)\w*[ \t]*\([^()\n;]*(?<!\w){re.escape(name)}(?!\w)")
         macro = re.compile(rf"(?m)^[ \t]*#[ \t]*define[ \t]+{re.escape(name)}\b")
-        likely, macros = [], []
+        likely, macros, unread = [], [], []
         for path, identity, own, language, text in self.holding(*filter(None, (name, holder))):
             if text is None:
                 complete = False
@@ -380,7 +386,7 @@ class WholeSource:
                     else:
                         complete = False
             if len(likely) > MAX_PARSED:
-                return Found((), False, tuple(macros[:MAX_PARSED]))
+                return Found((), False, tuple(macros[:MAX_PARSED]), unread=tuple(unread))
         places: list[Place] = []
         for path, identity, language in likely:
             try:
@@ -390,7 +396,8 @@ class WholeSource:
             except ValueError as exc:
                 raise_machine_fault(exc)
                 complete = False
-        return Found(tuple(dict.fromkeys(places)), complete, tuple(macros[:MAX_PARSED]), declared)
+                unread.append(path)
+        return Found(tuple(dict.fromkeys(places)), complete, tuple(macros[:MAX_PARSED]), declared, tuple(unread))
 
     def _places(self, name: str, identity: str, language: str) -> list[Place]:
         if language != C_CPP:

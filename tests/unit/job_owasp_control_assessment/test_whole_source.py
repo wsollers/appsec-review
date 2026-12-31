@@ -54,16 +54,16 @@ int Queue::Size() const
 }
 
 
-def whole(files=FILES, broken=None, **about):
+def whole(files=FILES, broken=None, root=None, **about):
     def read(identity):
         if identity == broken:
             raise ValueError("not readable")
-        lines, language = files[identity].splitlines(), subject_selection.subject_language(identity)
+        lines, language = files[identity].removesuffix("\n").split("\n"), subject_selection.subject_language(identity)
         return SourceText(identity, "s", lines, subject_selection.parse_subjects(files[identity], language=language)
                           if language else (), language, None)
 
     return WholeSource([SimpleNamespace(path=path, identity=path, language=None, **about.get(path, {})) for path in files],
-                       open_source=read)
+                       open_source=read, root=root)
 
 
 @pytest.mark.parametrize("name, own, match, places", [
@@ -199,6 +199,28 @@ def test_of_several_definitions_each_is_only_possible():
     assert side_context.is_possible(one) and one["other_places"] == [{"path": "game/first.cpp", "line": 1}]
     one, = given("kLimit", held=[("game/first.cpp", 1, 4)])
     assert side_context.is_possible(one) and one["one_of"] == 2
+
+
+@pytest.mark.parametrize("name, file", [("kLimit", "game/first.cpp"), ("First::Check", "game/first.cpp"), ("Use", "game/use.cpp")])
+def test_a_definition_that_can_not_be_read_is_named(name, file, tmp_path):
+    for path, text in FILES.items():
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(text)
+    found = given(name, source=whole(broken=file, root=tmp_path))
+    assert found[-1]["also_not_shown"] == [f"{name} at {file}"] and all(map(side_context.is_possible, found))
+    assert not any("also_not_shown" in entry for entry in given(name))
+
+
+def test_a_file_without_any_text_is_named_with_code_that_was_found():
+    source = whole(broken="game/first.cpp")
+    assert given("kLimit", source=source)[-1]["also_not_shown"] == ["kLimit at game/first.cpp"]
+    assert not given("Unknown", source=source)
+
+
+@pytest.mark.parametrize("mark", ["\f", "\u2028"])
+def test_only_a_line_feed_ends_a_line(mark):
+    found = choose(whole({"a.cpp": f"// one{mark}page\nint Use() {{\n    return 1;{mark}\n}}\n"}), "Use")
+    assert [place.lines for place in found.places] == [(2, 4)]
 
 
 def test_a_namesake_of_another_class_is_only_possible():

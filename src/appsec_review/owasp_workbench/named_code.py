@@ -90,6 +90,21 @@ def entries(whole: WholeSource, names: Iterable[str], *, own: str, path: str, li
 
 def _of_name(whole: WholeSource, name: str, own: str, path: str, listed: set[str], held: list[tuple[str, int, int]],
              hide: Callable[[str], str]) -> list[dict[str, Any]]:
+    """What is given for one name, and which files can define it but can't be read.
+
+    A file without any text can define every name. It is named with code that was found, not for each word of an answer.
+    """
+    found = _readable(whole, name, own, path, listed, held, hide)
+    if unread := [*whole.look(name, name.rpartition("::")[0]).unread, *(whole.unreadable() if found else ())]:
+        listing = [f"{name} at {file}" for file in unread[:MAX_PLACES]]
+        listing += [f"{len(unread) - MAX_PLACES} more files"] if len(unread) > MAX_PLACES else []
+        found.append({"kind": NAMED_CODE, "name": name, "match": "possible", "also_not_shown": listing,
+                      "text": "[files that can define this name can't be read: they are not shown]"})
+    return found
+
+
+def _readable(whole: WholeSource, name: str, own: str, path: str, listed: set[str], held: list[tuple[str, int, int]],
+              hide: Callable[[str], str]) -> list[dict[str, Any]]:
     def is_new(place: Place) -> bool:
         return place.identity not in listed and not _has(held, place)
 
