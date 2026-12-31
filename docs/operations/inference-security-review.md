@@ -374,11 +374,17 @@ a fault that cannot happen. `review/value_checks.py` therefore searches the sour
 (members, parameters, results of calls) and lists, with the code as far as the request has room:
 
 - checks that leave the function or limit the value where it comes in, also in the callers of the claimed function;
-- other comparisons of the same member. A member counts with its type; where the type is not certain, the entry says so;
+- other comparisons of the same member. A member counts with its type; where the type is not certain, the entry says so. A comparison
+  of another member of the same object doesn't count;
 - the code that sets the value or reads it from raw data.
 
-What has no room is listed with file, line and function. `not_known` says what the search can't tell, for example
-callers or writers that it did not see. The question asks where the value comes in, what checks it there and whether every
+The section and its code get at most a quarter of the request's room for source, because every turn of a conversation holds
+them again. The places where the value comes in come first, and among them the functions that check the most
+values, so that one value with many checks doesn't take the room of the others. All other places together get a twentieth of the room.
+28 KB (or two fifths of a smaller room) stay free for source that the verifiers ask for later. What has no room is listed
+with file, line and function. `not_known` says what the search can't tell, for example callers or writers that it did not see.
+
+The question asks where the value comes in, what checks it there and whether every
 path to the claimed code passes that check. Both answers need the lines: "a check elsewhere prevents this" and "there is no
 such check". Two rules hold for the outcome, in the review lanes and in the club, with one verifier or several:
 
@@ -386,11 +392,22 @@ such check". Two rules hold for the outcome, in the review lanes and in the club
   citation is recorded as `not_counted` and the claim stays open.
 - A claim isn't confirmed while the code of a check where the value comes in was neither shown nor read. It stays `supported`
   with the gap "not confirmed: code where the value comes in, with its checks, was neither shown nor read" and the places,
-  its guard counts as unresolved, and the trackers show it as undetermined.
+  its guard counts as unresolved, and the trackers show it as undetermined. The next round's request holds these places
+  before anything else; if they are still unread after it, they are only named. Without a further round
+  (`max_reanalysis_bounces = 0`) the claim stays open.
+
+Checks in the callers of the claimed function count for the second rule only when every known caller checks the value. If one
+way in is open already, checks on the other ways can't prevent the fault; they are listed, not required.
+
+Code that nobody can read, such as a missing header or a generated file, never keeps a claim from being confirmed and
+starts no round. It is named in the request and in the result (`checks_elsewhere.not_read`, with the gap "nobody could read
+this code"). The one exception is a function whose name says that it checks, that the shown code calls with the claimed value, and
+whose code is in no index: that is evidence for a check of this value, so the claim stays `supported` with that function
+named (`in_no_index`). No round is started for it either.
 
 Generated code is searched and shown when the syntax job recorded it (`generated_code: true`). When the type that holds the
-value is in a generated or other project header that is missing from the index, the request says so by name, and "guard
-missing" isn't shown by any answer. The search covers C and C++; for other languages the section is absent.
+value is in a generated or other project header that is missing from the index, the request says so by name, and a check
+elsewhere can't refute the claim. The search covers C and C++; for other languages the section is absent.
 The adjudication records both rules as `checks_elsewhere`.
 
 #### When the only verifier rejects a claim

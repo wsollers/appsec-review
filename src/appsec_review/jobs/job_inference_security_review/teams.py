@@ -1362,7 +1362,8 @@ def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageVie
     near = {str(at["path"]) for entity in claim.affected_entities if (at := ctx.location(entity)) and at.get("path")}
     return _VerifierSource(context.with_source(next_source(
         reader, [texts_of(cell.outcome) for cell in asked], seen, given=together(given, lines_shown(context.kept)),
-        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.kept_bytes))), seen)
+        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.kept_bytes),
+        due=context.checks.due(*seen))), seen)
 
 
 def _verifier_facts(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:

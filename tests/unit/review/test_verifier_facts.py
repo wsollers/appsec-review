@@ -11,6 +11,7 @@ from appsec_review.review.adjudication import DecidingRow, PredicateOutcome, adj
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import Admissibility, ClaimState, RelationKind
 from appsec_review.review.packages import SCA_TIER_VERSION_FIXED
+from appsec_review.review.streaming_pipeline import evaluate_reanalysis_eligibility
 from appsec_review.review.value_checks import CHECK, SET, Spot, ValueChecks
 from appsec_review.review.verifier_facts import VerifierFacts, checks_row, objection_words, sole_answer
 from appsec_review.review.verifier_models import DISAGREES
@@ -105,16 +106,44 @@ def test_a_claim_is_not_confirmed_while_a_check_where_the_value_comes_in_is_unre
     assert _facts("confirmed", checks=replace(checks, shown=frozenset({"src/load.c:12"}))) is None
 
 
-def test_code_that_no_index_has_can_not_be_read_so_the_guard_is_not_shown_to_be_missing():
-    absent = "the code that fills Message::m_Count: its type is not in the indexed source, and neither is generated/message.h"
-    checks = ValueChecks(("Image::width",), (SPOT,), (absent,), frozenset({"src/load.c:12"}), absent=(absent,))
-    decision = _decide(_supports("red"), _facts("confirmed", checks=checks, read={"src/load.c": {12}}))
-    assert decision.state is ClaimState.SUPPORTED and decision.checks_elsewhere == {"unread": [absent]}
+HEADER = "the type of Message::m_Count is not in the indexed source; headers that nobody can read: vendor/extra.h"
+ASKED = "IsValidWidth, which draw asks about Image::width at src/draw.c:4: its code is in no index"
+
+
+def test_a_header_that_nobody_can_read_is_named_and_changes_no_decision():
+    checks = ValueChecks(("Image::width",), (SPOT,), (HEADER,), frozenset({"src/load.c:12"}), absent=(HEADER,))
+    facts = _facts("confirmed", checks=checks)
+    decision = _decide(_supports("red"), facts)
+    assert (decision.state, decision.deciding_row) == (ClaimState.CONFIRMED, DecidingRow.CONFIRMED)
+    assert facts.unread == () and decision.checks_elsewhere == {"not_read": [HEADER]}
+    assert any(HEADER in text for text in _reasons(decision))
+
+
+def test_a_check_of_the_value_that_no_index_has_keeps_the_claim_open_without_another_round():
+    checks = ValueChecks(("Image::width",), (SPOT,), (ASKED,), frozenset({"src/load.c:12"}), hidden=(ASKED,))
+    relations = _supports("red")
+    decision = _decide(relations, _facts("confirmed", checks=checks))
+    assert decision.state is ClaimState.SUPPORTED
+    assert decision.checks_elsewhere == {"unread": [ASKED], "in_no_index": [ASKED]}
+    again = evaluate_reanalysis_eligibility(CLAIM, decision, relations, bounce_index=0, max_reanalysis_bounces=2,
+                                            open_requests=[{"question": "IsValidWidth"}])
+    assert (again.eligible, again.stop_reason) == (False, "only_unindexed_code_left")
     # A claim that was not confirmed anyway is no confirmed one held back, but it says the same.
-    open_claim = _decide([item for item in _supports("red") if item.predicate is GUARD],
-                         _facts("confirmed", checks=checks))
+    open_claim = _decide([item for item in relations if item.predicate is GUARD], _facts("confirmed", checks=checks))
     assert open_claim.state is ClaimState.INSUFFICIENT_EVIDENCE and open_claim.checks_elsewhere is None
-    assert any(absent in text for text in _reasons(open_claim))
+    assert any(ASKED in text for text in _reasons(open_claim))
+
+
+def test_a_place_that_a_later_round_got_and_did_not_read_is_a_named_gap():
+    checks = ValueChecks(("Image::width",), (SPOT,))
+    rows = [_row(_answer("v1", SLOT[0], "confirmed"), **checks_row(checks, {})),
+            _row(_answer("v2", SLOT[0], "confirmed", position=1), **checks_row(checks.after(()), {}))]
+    assert VerifierFacts.from_rows(SLOT, rows[:1]).unread == ("src/load.c:12 in load",)
+    facts = VerifierFacts.from_rows(SLOT, rows)
+    assert (facts.unread, facts.gaps) == ((), ("src/load.c:12 in load",))
+    assert _decide(_supports("red"), facts).state is ClaimState.CONFIRMED
+    read = [rows[0], _row(_answer("v2", SLOT[0], "confirmed", position=1), **checks_row(checks.after(()), {"src/load.c": {12}}))]
+    assert VerifierFacts.from_rows(SLOT, read) is None
 
 
 @pytest.mark.parametrize("checks,counts", [

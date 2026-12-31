@@ -7190,14 +7190,11 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** review
-- **Why:** The search for the checks of a claim's values covers only C and C++. A check that was named but not read keeps a claim
-  from being confirmed, and nothing hands that code to the verifier's next round by itself. A member that no code sets, or
+- **Why:** The search for the checks of a claim's values covers only C and C++. A member that no code sets, or
   that a library fills, is only noted. With one verifier, a rejection that cites source lines of a non-numeric fault, or any
   construct in the club, still counts as direct evidence and refutes the claim alone, while two verifiers must agree.
-- **Scope:** Give the search the other languages that the syntax index has. Hand the unread places over like the code a verifier
-  names as missing. Decide whether a single verifier may refute a claim with lines that need reading.
-- **Done when:** a claim in a second language gets the section, a second round has the unread places of the first in its
-  request, and the decision on single rejections is recorded in the operations document with a test.
+- **Scope:** Give the search the other languages that the syntax index has. Decide whether a single verifier may refute a claim with lines that need reading.
+- **Done when:** a claim in a second language gets the section, and the decision on single rejections is recorded in the operations document with a test.
 - **Refs:** [checks that are far from the claimed code](operations/inference-security-review.md#checks-that-are-far-from-the-claimed-code),
   `review/value_checks.py`, `review/verifier_facts.py`
 

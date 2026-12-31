@@ -59,6 +59,7 @@ _CALLED = re.compile(r"(?<![\w$])([A-Za-z_]\w*)\s*(?:<[^<>;(){}]*>)?\s*\(")
 _NONE_RECORDED = "none recorded; that does not mean that there are none"
 _ROUTE_LIMIT = ("The route shows how outside input can get to this function. It does not show that the value in the claim "
                 "comes from outside.")
+_RESERVED = 28 * 1024           # bytes that stay free for source that is asked for, when checks elsewhere are shown
 _NO_ROUTE = "The analysis has no route from untrusted input to this place. This does not rule one out."
 
 
@@ -95,7 +96,8 @@ class VerifierContext:
 
     def with_source(self, source: NextSource | None) -> VerifierContext:
         """For the next round: beside the claimed functions, the source that was asked for."""
-        return self if source is None else replace(self, asked=source.rows, notes=source.notes)
+        return self if source is None else replace(
+            self, asked=source.rows, notes=source.notes, checks=self.checks.after(source.rows))
 
     def task_input(self, labels: Mapping[str, str]) -> dict[str, Any]:
         """The parts of a request that have something to say. ``labels`` are what the verifier can cite, by entity."""
@@ -126,9 +128,9 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
     graph = _Graph(core)
     checks = _checks(reader, functions or _aimed(reader, places, aims), places if functions else (), notes,
                      lambda file, first, last, word: _callers(reader, graph, known_callers, file, first, last, word)[1])
-    room = max(0, room - checks.size)
-    reserved = room // 3 if checks.required else 0
-    left = room - reserved
+    # Without checks elsewhere the claimed functions have all of the room.
+    asked_for = min(_RESERVED, room * 2 // 5) if checks.spots else 0
+    left = room - asked_for - ((room // 6 if checks.required else room // 12) if checks.spots else checks.size)
     wanted = [(file, first, last, focus) for file, first, last, _name, focus in functions]
     wanted += [(file, max(1, first - _AROUND), min(len(file.lines), last + _AROUND), first) for file, first, last in bare]
     for file, first, last, focus in wanted:
@@ -141,7 +143,14 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
         row = reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM), focus=focus)
         rows.append(row)
         left -= _bytes(row)
-    checks, check_rows = with_source(reader, checks, together(held, lines_shown(rows)), indexes=indexes, room=max(0, left) + reserved)
+    check_rows: tuple[Mapping[str, Any], ...] = ()
+    if checks.spots:
+        # Each request of a conversation holds this again, and what a verifier reads must fit beside it. So only the deciding
+        # places have a real share; of the others mostly the line is shown, in the lists.
+        available = max(0, min(room // 4, room - asked_for - sum(map(_bytes, rows))))
+        checks = checks.fitted(available * 2 // 5)
+        checks, check_rows = with_source(reader, checks, together(held, lines_shown(rows)), indexes=indexes,
+                                         room=max(0, available - checks.size), others=room // 20)
     calls: list[Mapping[str, Any]] = []
     left = _CALLS_ROOM
     for file, first, last, name, _focus in functions:

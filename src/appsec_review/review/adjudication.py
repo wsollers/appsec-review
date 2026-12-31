@@ -403,12 +403,17 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         if verifier_facts.unread and row in {DecidingRow.CONFIRMED, DecidingRow.SUPPORTED}:
             if row is DecidingRow.CONFIRMED or panel is not None and panel.machine_check_gap:
                 found["unread"] = list(verifier_facts.unread)
+                if verifier_facts.in_no_index:
+                    found["in_no_index"] = list(verifier_facts.in_no_index)
             statuses = tuple(replace(status, outcome=PredicateOutcome.UNRESOLVED) if (
                 status.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and status.outcome is PredicateOutcome.SATISFIED)
                 else status for status in statuses)
             row, state = ((DecidingRow.SUPPORTED, ClaimState.SUPPORTED) if required_with(PredicateOutcome.SATISFIED) else
                           (DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE))
             gaps.append(gap(verifier_facts.unread_gap))
+        if verifier_facts.gaps:
+            found["not_read"] = list(verifier_facts.gaps)
+            gaps.append(gap(verifier_facts.not_read_gap))
         elsewhere = found or None
         if (objection := verifier_facts.objection_record(recorded)) is not None:
             if row in {DecidingRow.CONFIRMED, DecidingRow.SUPPORTED}:

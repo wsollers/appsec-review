@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import errno
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.review import verifier_context
-from appsec_review.review.asked_source import lines_shown
+from appsec_review.review.asked_source import lines_shown, next_source
+from appsec_review.review.models import Lane
 from appsec_review.review.source_reads import SourceReads
 from appsec_review.review.value_checks import CHECK, COMPARED, SECTION, SET, ValueChecks
 from appsec_review.review.verifier_context import claim_context
@@ -30,6 +33,12 @@ bool LoadImage(Image *pImage, Reader *pReader)
     pImage->m_Width = Width;
     return true;
 }
+"""
+LOAD_HEAD = """#include "image.h"
+bool LoadImage(Reader *pReader, Image *pImage)
+{
+    pImage->m_Width = pReader->ReadInt();
+    pImage->m_Height = pReader->ReadInt();
 """
 DRAW = """#include "image.h"
 void DrawRow(Image *pImage, unsigned char *pOut)
@@ -201,17 +210,118 @@ def test_the_generated_code_that_unpacks_the_value_is_shown_or_counts_as_unread(
     assert GENERATED + "message.cpp:4 in UnpackMove" in checks(files, symbols, room=0, **options).unread()
 
 
-@pytest.mark.parametrize("include,held_back", [
-    ("#include <generated/message.h>", True),
-    ('#include "message.h"', True),
-    ("#include <library/message.h>", False),            # a library's own type: said, but it holds nothing back
-])
-def test_a_type_that_no_index_has_is_named_and_a_missing_header_of_the_project_counts_as_unread(include, held_back):
-    found = checks({"src/handler.cpp": HANDLER.replace("#include <generated/message.h>", include)},
-                   [("OnMessage", "src/handler.cpp", 3)], at=("src/handler.cpp", 6, 6))
+@pytest.mark.parametrize("files,named", [
+    ({}, True),                                                             # the header that has the type is generated
+    ({"src/handler.cpp": HANDLER.replace("generated/message.h", "library/message.h")}, False),
+    ({"src/handler.cpp": HANDLER.replace("<generated/message.h>", '"common.h"'),
+      "src/common.h": '#include "vendor/unrelated.h"\n'}, True),            # a missing header that has nothing to do with it
+], ids=["generated", "a-library", "unrelated-and-one-include-away"])
+def test_a_header_that_nobody_can_read_is_named_and_holds_nothing_back(files, named):
+    found = checks({"src/handler.cpp": HANDLER, **files}, [("OnMessage", "src/handler.cpp", 3)], at=("src/handler.cpp", 6, 6))
     assert any("CMove::m_Slot" in text for text in found.task_input()[SECTION]["not_known"]) and found.doubts()
-    assert bool(found.unread({"src/handler.cpp": set(range(1, 9))})) is held_back
-    assert all("CMove::m_Slot" in text and "message.h" in text for text in found.unread())
+    assert found.unread() == () and found.due() == () and bool(found.gaps()) is named
+    assert all("CMove::m_Slot" in text and ".h" in text for text in found.gaps())
+
+
+GUARDED = """#include "image.h"
+void DrawRow(Image *pImage, unsigned char *pOut)
+{
+    if(!IsValidWidth(pImage->m_Width))
+        return;
+    copy_bytes(pOut, pImage->m_pPixels, pImage->m_Width);
+}
+"""
+
+
+@pytest.mark.parametrize("more,held_back", [
+    ({}, True),
+    ({"src/rules.cpp": "bool IsValidWidth(int Width)\n{\n    return Width < 64;\n}\n"}, False),
+    ({"src/rules.h": "#define IsValidWidth(Width) ((Width) < 64)\n"}, False),
+    ({"src/draw.cpp": GUARDED.replace("IsValidWidth(pImage->m_Width)", "IsReady(pImage->m_Width)")}, False),
+    ({"src/draw.cpp": GUARDED.replace("pImage->m_Width))", "pImage->m_Height))")}, False),
+], ids=["its-code-is-in-no-index", "a-function-in-the-source", "a-macro-in-the-source", "no-name-of-a-check", "another-value"])
+def test_a_check_of_the_value_whose_code_is_in_no_index_holds_the_claim_back(more, held_back):
+    found = checks({"src/draw.cpp": GUARDED, **more}, at=("src/draw.cpp", 6, 6))
+    assert [("IsValidWidth" in text, "src/draw.cpp:4" in text) for text in found.unread()] == [(True, True)] * held_back
+    assert found.hidden == found.unread() and set(found.hidden) <= set(found.open) and found.due() == ()
+
+
+PUT = "void Put(char *pOut, const char *pIn, int Size)\n{\n    copy_bytes(pOut, pIn, Size);\n}\n"
+CAREFUL = """void Careful{0}(Reader *pReader, char *pOut)
+{{
+    int Size = pReader->ReadInt();
+    if(Size > 64)
+        return;
+    Put(pOut, pReader->Data(), Size);
+}}
+"""
+OPEN = "void Open(Reader *pReader, char *pOut)\n{\n    int Size = pReader->ReadInt();\n    Put(pOut, pReader->Data(), Size);\n}\n"
+
+
+@pytest.mark.parametrize("open_way", [True, False])
+def test_what_other_callers_check_decides_nothing_once_a_value_gets_in_unchecked(open_way):
+    files = {"src/put.cpp": PUT, **{f"src/careful{at}.cpp": CAREFUL.format(at) for at in range(35)},
+             **({"src/open.cpp": OPEN} if open_way else {})}
+    symbols = [("Put", "src/put.cpp", 1), *((f"Careful{at}", f"src/careful{at}.cpp", 1) for at in range(35)),
+               *([("Open", "src/open.cpp", 1)] if open_way else [])]
+    found = checks(files, symbols, at=("src/put.cpp", 3, 3))
+    assert any(place.startswith("src/careful") for place in at(found))
+    assert bool(required(found)) is not open_way and (not open_way or found.unread() == ())
+
+
+def test_a_deciding_place_without_room_is_handed_over_in_the_next_round_and_holds_nothing_back_after_that():
+    first = context(room=0)
+    owed = first.checks.due({})
+    assert [path for path, _first, _last in owed] == ["src/load.cpp"] and first.checks.unread()
+    core = Core(FILES, SYMBOLS)
+
+    def second(room, asked=()):
+        source = next_source(SourceReads(core, job_id="job"), [asked], [{}], given={}, read=[{}], near=[], indexes=("source",),
+                             room=room, due=owed)
+        return source, first.with_source(source).checks
+
+    source, found = second(20_000)
+    assert source.owed and not source.new and {5, 7} <= lines_shown(source.rows)["src/load.cpp"]
+    assert found.unread() == found.gaps() == ()
+    source, found = second(500)
+    assert not source.owed and any("src/load.cpp" in note for note in source.notes)
+    assert found.unread() == () and found.gaps() == ("src/load.cpp:5 in LoadImage", "src/load.cpp:7 in LoadImage")
+
+
+def test_the_next_look_of_a_lane_gets_the_deciding_place_that_the_first_one_had_no_room_for(monkeypatch, tmp_path):
+    core = Core(FILES, SYMBOLS)
+    room = SimpleNamespace(max_input_tokens=0)
+    monkeypatch.setattr(teams, "source_reads", lambda *_args, **_options: SourceReads(core, job_id="job"))
+    monkeypatch.setattr(teams, "_verifier_profiles", lambda *_args, **_options: [room])
+    ctx = SimpleNamespace(core=core, index_names=("source",), issue_gate=None,
+                          location=lambda _entity: {"path": "src/draw.cpp", "start_line": 4, "end_line": 4})
+    claim = SimpleNamespace(affected_entities=("sink",), preconditions=(), statement="copy")
+    work, view = SimpleNamespace(lane=Lane.HUNT), SimpleNamespace(document={"source": []})
+    first = teams._verifier_source(ctx, work, claim, view)
+    assert first.context.checks.unread()
+    room.max_input_tokens = 20_000
+    receipt = tmp_path / "attempt-1.json"
+    receipt.write_text(json.dumps({"turns": [], "compact_result": {}}))
+    cell = SimpleNamespace(outcome=SimpleNamespace(receipt_paths=(receipt,), result={}))
+    second = teams._verifier_source(ctx, work, claim, view, before=first, asked=[cell])
+    assert {5, 7} <= lines_shown(second.context.rows)["src/load.cpp"] and second.context.checks.unread() == ()
+
+
+@pytest.mark.parametrize("room", [64 * 1024, 80_000])
+def test_the_source_of_checks_leaves_room_for_what_the_verifiers_ask_for(room):
+    long = "".join(f"    Step({number}, pReader->Name(), \"a line of a long function\");\n" for number in range(120))
+    files, symbols = {}, []
+    for number in range(30):
+        path = f"src/load{number}.cpp"
+        files[path] = LOAD.replace("LoadImage", f"Load{number}").replace("    return true;\n", long + "    return true;\n")
+        symbols.append((f"Load{number}", path, 2))
+    held = context(files, symbols, room=room)
+    assert room - held.kept_bytes >= 25_000 and held.kept_bytes - len(json.dumps(held.claimed)) <= room // 4 + 500
+    assert len(held.check_rows) >= 3
+    left_out = [spot.place for spot in held.checks.required if spot.place not in held.checks.shown]
+    assert left_out and set(left_out) == {text.partition(" ")[0] for text in held.checks.unread()}
+    named = json.dumps(held.checks.task_input())
+    assert all(place.partition(":")[0] in named for place in left_out)
 
 
 def test_a_class_is_found_under_the_name_that_a_typedef_gives_it():
@@ -250,3 +360,48 @@ def test_faults_of_the_machine_and_of_our_own_code_get_out(monkeypatch, fault):
     monkeypatch.setattr(verifier_context, "find_checks", broken)
     with pytest.raises(type(fault)):
         context()
+
+
+def test_a_comparison_of_another_field_of_the_same_object_is_not_a_check_of_the_value():
+    code = """#include "image.h"
+struct Point { float x; float y; int Count; };
+void Put(Image *pImage, const Point *pPoint)
+{
+    if(pPoint->x > 4.0f)
+        return;
+    if(pPoint->Count > 9)
+        return;
+    pImage->m_Width = pPoint->Count;
+}
+"""
+    found = checks({"src/put.cpp": code}, [("Put", "src/put.cpp", 3)])
+    assert "src/put.cpp:7" in required(found) and "src/put.cpp:5" not in required(found)
+
+
+def test_one_value_with_many_checks_does_not_take_the_room_from_the_checks_of_the_others():
+    files = {"src/draw.cpp": DRAW.replace("pImage->m_Width)", "pImage->m_Width * pImage->m_Height)")}
+    files |= {f"src/a{number}.cpp": LOAD.replace("LoadImage", f"Shrink{number}") for number in range(12)}
+    files["src/load.cpp"] = LOAD.replace("Width > 4096)", "Width > 4096 || pImage->m_Height > 4096)").replace(
+        "    return true;", "    pImage->m_Height = 1;\n    return true;")
+    found = checks(files, [(f"Shrink{number}", f"src/a{number}.cpp", 2) for number in range(12)], room=40_000)
+    assert required(found)[0] == "src/load.cpp:5" and "src/load.cpp:5" in found.shown
+    assert any(place.startswith("src/a") for place in found.unread())
+
+
+@pytest.mark.parametrize("before", ["", "    if (!pReader->Ok())\n    {\n        return false;\n    }\n", "    { Log(1); }\n"])
+def test_a_value_calculated_after_a_block_is_followed_to_its_check(before):
+    load = LOAD_HEAD + before + """    const size_t Count = (size_t)pImage->m_Width * pImage->m_Height;
+    Later([Count](void *pData, size_t Size) {
+        const size_t Saved = Size / 4;
+        if (Saved < Count)
+        {
+            return false;
+        }
+        return true;
+    });
+    return true;
+}
+"""
+    found = checks({"src/load.cpp": load})
+    line = load[:load.index("if (Saved")].count("\n") + 1
+    assert f"src/load.cpp:{line}" in at(found)

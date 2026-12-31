@@ -45,16 +45,20 @@ def sole_answer(answer: VerifierAnswer) -> dict[str, Any]:
 
 
 def checks_row(checks: ValueChecks, read: Lines) -> dict[str, Any]:
-    """What a verifier's row records about the checks outside the claimed code; empty when none limits the outcome."""
-    unread = checks.unread(read)
+    """What a verifier's row records about the checks outside the claimed code; empty when there is nothing to say.
+
+    ``unread`` keeps the claim from being confirmed; what of it no index has is in ``in_no_index``. ``gaps`` are only named.
+    """
+    unread, gaps = checks.unread(read), checks.gaps(read)
     doubts = checks.doubts()
     places = checks.places() if doubts else ()
-    if not unread and not places:
+    if not unread and not gaps and not places:
         return {}
     why = [text[:_MAX_WHY_CHARS] for text in doubts[:_MAX_WHY]]
     if len(doubts) > _MAX_WHY:
         why.append(f"{len(doubts) - _MAX_WHY} more reasons")
-    return {CHECKS_ELSEWHERE: {"unread": list(unread), "places": [list(place) for place in places],
+    return {CHECKS_ELSEWHERE: {"unread": list(unread), **({"in_no_index": list(checks.hidden)} if checks.hidden else {}),
+                               **({"gaps": list(gaps)} if gaps else {}), "places": [list(place) for place in places],
                                "not_covered": why if places else []}}
 
 
@@ -64,6 +68,8 @@ class VerifierFacts:
     unread: tuple[str, ...] = ()
     places: frozenset[tuple[str, int, int]] = frozenset()   # functions with a check that may not cover every path
     not_covered: tuple[str, ...] = ()                       # why it may not
+    in_no_index: tuple[str, ...] = ()                       # of ``unread``, what no further round can show
+    gaps: tuple[str, ...] = ()                              # not read either, and named only
 
     @classmethod
     def from_rows(cls, slots: Sequence[VerifierSlot], rows: Iterable[Mapping[str, Any]]) -> VerifierFacts | None:
@@ -77,15 +83,23 @@ class VerifierFacts:
         # A check that one of the answers had before it is known to the claim.
         unread = [item for item in (looked[0].get("unread") or () if looked else ())
                   if all(item in (other.get("unread") or ()) for other in looked[1:])]
+        absent = {item for row in looked for item in row.get("in_no_index") or ()}
+        # A place that a later round got and did not read is a gap there, and was unread before.
+        open_ = [{*(row.get("unread") or ()), *(row.get("gaps") or ())} for row in looked]
+        gaps = tuple(dict.fromkeys(item for row in looked for item in row.get("gaps") or () if all(item in row for row in open_)))
         places = frozenset((str(path), int(first), int(last)) for row in looked for path, first, last in row.get("places") or ())
         why = tuple(dict.fromkeys(str(item) for row in looked for item in row.get("not_covered") or ()))
-        if objection is None and not unread and not places:
+        if objection is None and not unread and not places and not gaps:
             return None
-        return cls(objection, tuple(unread), places, why)
+        return cls(objection, tuple(unread), places, why, tuple(item for item in unread if item in absent), gaps)
 
     @property
     def unread_gap(self) -> str:
         return f"not confirmed: code where the value comes in, with its checks, was neither shown nor read: {_named(self.unread)}"
+
+    @property
+    def not_read_gap(self) -> str:
+        return f"nobody could read this code, whether it checks the claimed value is not known: {_named(self.gaps)}"
 
     def not_covering(self, relations: Iterable[EvidenceRelation]) -> dict[str, str]:
         """The place of each contradiction that rests on a check elsewhere which may not cover every path, by relation."""
@@ -132,6 +146,12 @@ def unread_of(adjudication: Mapping[str, Any]) -> tuple[str, ...]:
     """The code not read that keeps a published claim from being confirmed; empty for every other claim."""
     value = adjudication.get("checks_elsewhere")
     return tuple(map(str, value.get("unread") or ())) if isinstance(value, Mapping) else ()
+
+
+def unread_places(checks_elsewhere: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Of the code that keeps a claim from being confirmed, what a further round can show."""
+    found = checks_elsewhere or {}
+    return tuple(item for item in found.get("unread") or () if item not in (found.get("in_no_index") or ()))
 
 
 def objection_count(adjudications: Iterable[Mapping[str, Any]]) -> int:

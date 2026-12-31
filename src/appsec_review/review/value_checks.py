@@ -48,6 +48,7 @@ _KEPT_FILES, _KEPT_FUNCTIONS = 1_000, 1_500     # parsed text that is kept for t
 _WHOLE = 60                     # a function up to this long is shown whole, of a longer one the lines around the place
 _AROUND = 9
 _LISTED = {CHECK: 16, COMPARED: 5, SET: 10, ENTERS: 6}
+_SHORTER = ((1, 2), (.5, 2), (.25, 1.5), (0, 1), (0, .5))      # shares of these for the other places and the deciding ones
 _NOTES = 20
 
 _ACCESS = (".", "->")
@@ -60,6 +61,7 @@ _HOLDERS = frozenset(("shared_ptr", "unique_ptr", "weak_ptr", "optional", "vecto
 _CLAUSE = frozenset(("&&", "||", "?", ":", ",", ";"))
 _ASSERTS = re.compile(r"(?i)assert|^(?:D?CHECK|ENSURE|VERIFY|REQUIRE|EXPECTS)(?:_\w+)?$")
 _RISKY_CALL = re.compile(r"(?i)alloc|cpy|copy|move|memset|zero|fill|read|write|resize|reserve|printf|seek|recv|send|swap|new|substr|erase")
+_CHECKING = re.compile(r"(?i)valid|check(?!sum)|verif|bound|(?<!ar)range|limit|within|inside|sane|sanit|allow|fits")
 _LIMITS = frozenset(("min", "max", "clamp", "saturate_cast", "minimum", "maximum"))
 _TYPE_HEAD = re.compile(r"\b(?:struct|class|union)\b(?:\s+(?:alignas\s*\([^)]*\)|\[\[[^\]]*\]\]|__\w+(?:\s*\([^)]*\))?))*\s+([A-Za-z_]\w*(?:\s*::\s*\w+)*)")
 _TYPE_WORDS = frozenset(("struct", "class", "union"))
@@ -105,18 +107,52 @@ class ValueChecks:
     open: tuple[str, ...] = ()              # why other ways to the claimed code may exist
     shown: frozenset[str] = frozenset()     # the places whose lines are in the request
     code: Mapping[str, str] = field(default_factory=dict)
-    absent: tuple[str, ...] = ()            # code that fills a claimed value and that no index has, also in ``open``
+    absent: tuple[str, ...] = ()            # values whose type, and what fills them, no index has; also in ``open``
+    hidden: tuple[str, ...] = ()            # functions that the code asks about a claimed value and no index has; also in ``open``
+    shorter: int = 0                        # how much of the lists is left out for want of room, see ``_SHORTER``
+    kept: frozenset[str] = frozenset()      # of ``shown``, what every round's request holds
+    handed: bool = False                    # a further round got the deciding places that were not read, as far as they fit
 
     @property
     def required(self) -> tuple[Spot, ...]:
         """The checks where the value comes in, and the code that unpacks it: nobody can confirm the claim who has not read them."""
         return tuple(spot for spot in self.spots if spot.entry)
 
+    def _waiting(self, read: Sequence[Lines]) -> list[Spot]:
+        return [spot for spot in self.required
+                if spot.place not in self.shown and not any(spot.line in lines.get(spot.path, ()) for lines in read)]
+
     def unread(self, *read: Lines) -> tuple[str, ...]:
-        """The deciding places whose lines were neither in a request nor read, and the code that nobody can read."""
-        return tuple(dict.fromkeys((*(
-            f"{spot.place} in {spot.function}" for spot in self.required
-            if spot.place not in self.shown and not any(spot.line in lines.get(spot.path, ()) for lines in read)), *self.absent)))
+        """What keeps the claim from being confirmed: deciding places that nobody read, and a check that nobody can read.
+
+        A place that was handed over once and still wasn't read holds nothing back any more; ``gaps`` names it.
+        """
+        waiting = () if self.handed else self._waiting(read)
+        return tuple(dict.fromkeys((*(f"{spot.place} in {spot.function}" for spot in waiting), *self.hidden)))
+
+    def gaps(self, *read: Lines) -> tuple[str, ...]:
+        """What nobody could read. It is said with the outcome, and doesn't change it."""
+        waiting = self._waiting(read) if self.handed else ()
+        return tuple(dict.fromkeys((*self.absent, *(f"{spot.place} in {spot.function}" for spot in waiting))))
+
+    def due(self, *read: Lines) -> tuple[tuple[str, int, int], ...]:
+        """The lines around the deciding places that nobody has read, for the next round."""
+        return tuple(dict.fromkeys((spot.path, *_window(self, spot, whole=False)) for spot in self._waiting(read)))
+
+    def after(self, asked: Iterable[Mapping[str, Any]]) -> ValueChecks:
+        """The same for a next round, whose request also has these rows."""
+        lines = lines_shown(asked)
+        return replace(self, handed=True, shown=self.kept | {
+            spot.place for spot in self.spots if spot.line in lines.get(spot.path, ())})
+
+    def fitted(self, room: int) -> ValueChecks:
+        """With lists so short that the section fits, if that is possible. ``also_at`` names what they leave out."""
+        found = self
+        for shorter in range(len(_SHORTER)):
+            found = replace(self, shorter=shorter)
+            if found.size <= room:
+                break
+        return found
 
     def doubts(self) -> tuple[str, ...]:
         """Why a check elsewhere does not yet cover every way to the claimed code. Empty: nothing is known to be missing."""
@@ -139,7 +175,7 @@ class ValueChecks:
         lists: dict[str, list[dict[str, Any]]] = {CHECK: [], COMPARED: [], SET: [], ENTERS: []}
         rest: dict[str, list[int]] = {}
         for spot in self.spots:
-            if len(lists[spot.kind]) >= _LISTED[spot.kind] * (2 if spot.entry else 1):
+            if len(lists[spot.kind]) >= int(_LISTED[spot.kind] * _SHORTER[self.shorter][spot.entry]):
                 rest.setdefault(spot.path, []).append(spot.line)
                 continue
             lists[spot.kind].append({
@@ -236,6 +272,31 @@ class _Function:
 _AFTER_HEAD = frozenset(("const", "noexcept", "override", "final", "try", "volatile"))
 
 
+class _Tokens(Tokens):
+    """The tokens of a function, where a statement also begins after the block before it."""
+
+    def begin(self, at: int, stop: frozenset[str]) -> int:
+        first = super().begin(at, stop)
+        if "}" not in stop:
+            return first
+        number = at
+        while number > first:
+            closes = self.partner.get(number - 1, number) if self[number - 1] in (")", "]", "}") else number
+            if closes < number and self[number - 1] == "}" and (is_name(self[number]) or self[number] in _BEGINS and self._block(closes)):
+                return number
+            number = min(closes, number - 1)
+        return first
+
+    def _block(self, at: int) -> bool:
+        """Whether these are the brackets of a block, and not of ``int{1} * factor`` or a lambda."""
+        before = self[at - 1]
+        return before in (";", "{", "}", "else", "do", "try") or before == ")" and (
+            self[self.partner.get(at - 1, at) - 1] in ("if", "constexpr", "for", "while", "switch", "catch"))
+
+
+_BEGINS = frozenset(("*", "(", "++", "--", "::"))
+
+
 def _tokens_of(code: Code, first: int, last: int) -> tuple[Tokens, list[int]]:
     found: list[str] = []
     numbers: list[int] = []
@@ -244,7 +305,7 @@ def _tokens_of(code: Code, first: int, last: int) -> tuple[Tokens, list[int]]:
             own = tokens(code.lines[number - 1])
             found += own
             numbers += [number] * len(own)
-    return Tokens(found), numbers
+    return _Tokens(found), numbers
 
 
 def _split(text: Tokens, first: int, last: int) -> list[tuple[int, int]]:
@@ -300,6 +361,7 @@ class _Program:
         self._plain: dict[str, bool] = {}
         self._renamed: dict[str, str] = {}
         self._headers: dict[str, tuple[str, ...]] = {}
+        self._coded: dict[str, bool] = {}
 
     @staticmethod
     def _keep(kept: dict[Any, Any], key: Any, value: Any, limit: int = _KEPT_FILES) -> Any:
@@ -477,6 +539,17 @@ class _Program:
                         waiting.append(other)
         return self._keep(self._headers, file.path, tuple(missing), 10_000)
 
+    def has_code(self, name: str) -> bool:
+        """Whether the indexed source has a function or macro of this name, or any other thing that is called."""
+        if (known := self._coded.get(name)) is not None:
+            return known
+        made = re.compile(rf"#\s*define\s+{re.escape(name)}\b|\b{re.escape(name)}\s*=|\*\s*{re.escape(name)}\s*\)")
+        found = bool(self.reader.definitions(name)[0]) or any(
+            any(name in line and made.search(line) for line in file.lines)
+            or any(own.word == name and own.head >= 0 for own in self.functions_with(file, name))
+            for path in self.named_in(name)[:_MAX_FILES] if (file := self.file(path)) is not None)
+        return self._keep(self._coded, name, found, 10_000)
+
     def plain(self, name: str, depth: int = 0) -> bool:
         """Whether an object of the class can come from a file or the network as it is: numbers and no pointer."""
         if depth > 4:
@@ -648,10 +721,20 @@ class _Search:
         self.unpacks: set[tuple[str, int]] = set()      # where one is set from what a reader or parser gives
         self.absent: dict[str, None] = {}
         self._sites: dict[tuple[str, int], list[_Site]] = {}
+        self.led: dict[Any, set[Any]] = {}      # which expression, local or parameter led to which; None: the claim or a field
+        self.parameters: dict[Any, tuple[_Function, int]] = {}      # those whose callers were looked for
+        self.from_callers: dict[tuple[str, int, str], set[Any]] = {}    # the parameters that a caller checks at a spot
+        self.asked: list[tuple[str, Any, tuple[str, int, str] | None]] = []     # functions without code that check a value
+        self.words: dict[tuple[tuple[str, int], str], _Function] = {}   # the locals of the claimed code that are followed
+        self.last: dict[tuple[str, int], int] = {}      # the last claimed use in a claimed function
+        self._open_ways: dict[Any, bool] = {}
 
-    def add(self, function: _Function, first: int, last: int, hops: int, risk: int) -> None:
+    def add(self, function: _Function, first: int, last: int, hops: int, risk: int, origin: Any = None) -> None:
         key = (*function.key, first, last)
-        if first <= last and key not in self.done:
+        if first > last:
+            return
+        self.led.setdefault(origin, set()).add(key)
+        if key not in self.done:
             self.done.add(key)
             heapq.heappush(self.queue, ((hops, 0, risk), len(self.done), (function, first, last, hops, risk)))
 
@@ -668,9 +751,9 @@ class _Search:
                 return
             for at in range(first, last + 1):
                 if is_name(function.text[at]):
-                    self.name(function, at, hops, risk)
+                    self.name(function, at, hops, risk, (*function.key, first, last))
 
-    def name(self, function: _Function, at: int, hops: int, risk: int) -> None:
+    def name(self, function: _Function, at: int, hops: int, risk: int, origin: Any) -> None:
         """Follow one name: a field to its other uses, a parameter to the callers, a local to what it is set from."""
         text, word = function.text, function.text[at]
         after = at + 1
@@ -683,7 +766,7 @@ class _Search:
             return                                      # the owner of a field that is a name of its own
         if call:
             if text[at + 2] == ")":
-                self._result(word, hops, risk)
+                self._result(word, hops, risk, origin)
             return
         if text[at - 1] in _ACCESS:
             kind = self.program.type_at(function, at - 2)
@@ -703,20 +786,23 @@ class _Search:
                 self.member(known, word, hops, risk)
             return
         key = (*function.key, word, own[0])
+        self.led.setdefault(origin, set()).add(key)
+        if function.key in self.claimed and risk < _CLAIMED:
+            self.words[function.key, word] = function
         if key in self.done:
             return
         self.done.add(key)
         if own[2]:
-            self.argument(function, word, hops, risk)
+            self.argument(function, word, hops, risk, key)
         for first, last in self._set_from(function, word):
-            self.add(function, first, last, hops, risk)
+            self.add(function, first, last, hops, risk, key)
 
-    def _result(self, word: str, hops: int, risk: int) -> None:
+    def _result(self, word: str, hops: int, risk: int, origin: Any) -> None:
         """Follow what a short function without arguments returns."""
         for file, first, last, _called in self.program.reader.definitions(word)[0][:3]:
             own = self.program.function(file, first) if last - first <= 8 and file.path.lower().endswith(_FAMILY) else None
             for at in own.places("return") if own is not None and own.word == word else ():
-                self.add(own, at + 1, own.text.end(at + 1, frozenset((";",))) - 1, hops, risk)
+                self.add(own, at + 1, own.text.end(at + 1, frozenset((";",))) - 1, hops, risk, origin)
 
     @staticmethod
     def _set_from(function: _Function, word: str) -> Iterator[tuple[int, int]]:
@@ -732,34 +818,121 @@ class _Search:
             elif text[at + 1] in _RELATIONS and text.around(at) >= 0 and text[text.around(at) - 1] in ("for", "while"):
                 yield at + 2, text.end(at + 2, _CLAUSE) - 1
 
-    def argument(self, function: _Function, word: str, hops: int, risk: int) -> None:
+    def argument(self, function: _Function, word: str, hops: int, risk: int, key: Any) -> None:
         number = function.parameter(word)
         if number is None or not function.word:
             return
         if hops >= _MAX_HOPS:
             self.skipped[f"the argument {word} of {function.name}"] = None
             return
+        self.parameters[key] = function, number
         for site in self.sites(function):
             if number >= len(site.arguments):
                 continue                                # its default
             first, last = site.arguments[number]
-            self._caller_checks(site, first, last, f"{word} of {function.name}", hops + 1)
-            self.add(site.function, first, last, hops + 1, risk)
+            self._caller_checks(site, first, last, f"{word} of {function.name}", hops + 1, risk, key)
+            self.add(site.function, first, last, hops + 1, risk, key)
 
-    def _caller_checks(self, site: _Site, first: int, last: int, value: str, hops: int) -> None:
+    def _caller_checks(self, site: _Site, first: int, last: int, value: str, hops: int, risk: int, key: Any) -> None:
         """What a caller compares before the call, when it is a value of its own and no field."""
         for at, found in self._compared(site.function, first, last, site.at):
-            self.spot(site.function, at, found, value, "the caller compares it before the call", hops, site.certain, caller=True)
+            self.spot(site.function, at, found, value, "the caller compares it before the call", hops, site.certain, caller=key)
+            if risk < _CLAIMED and site.certain:
+                self.ask(site.function, at, found, value, caller=key)
+
+    def ask(self, function: _Function, at: int, seen: _Seen, value: str, *, caller: Any = None, label: str = "") -> None:
+        """Note a function that decides whether to go on with a value, when nobody has its code: the check is in there."""
+        name = seen.asked
+        if seen.kind != CHECK or seen.assertion or not _CHECKING.search(name) or function.declaration(name, at) is not None:
+            return
+        if not self.program.has_code(name):
+            self.asked.append((f"{name}, which {function.name} asks about {value} at {function.file.path}:{function.line(at)}: "
+                               "its code is in no index", caller, (*function.key, label) if label else None))
+
+    # -- which callers matter --------------------------------------------------------------------------
+
+    def comes_in_open(self, key: Any) -> bool:
+        """Whether a call surely passes this parameter a value from outside that nothing was seen to check on the way.
+
+        Then the claim doesn't depend on what the other callers check.
+        """
+        if key not in self._open_ways:
+            self._open_ways[key] = False                # a function that calls itself brings nothing in
+            function, number = self.parameters.get(key, (None, 0))
+            sites = self._sites.get(function.key) if function is not None else None
+            self._open_ways[key] = sites is not None and (not sites or any(
+                site.certain and number < len(site.arguments) and self._passes_unchecked(site, *site.arguments[number])
+                for site in sites))
+        return self._open_ways[key]
+
+    def _passes_unchecked(self, site: _Site, first: int, last: int) -> bool:
+        function, text = site.function, site.function.text
+        if any(not found.assertion and (found.against in (_CONSTANT_LIMIT, _OTHER, _INDEX) or _CHECKING.search(found.asked))
+               for _at, found in self._compared(function, first, last, site.at)):
+            return False
+        ranges, comes_in = [(first, last)], False
+        for start, end in ranges:
+            for at in range(start, end + 1):
+                word = text[at]
+                if word in _LIMITS or word == "%" or word == "&" and (is_name(text[at - 1]) or text[at - 1] in (")", "]")):
+                    return False
+                if not is_name(word) or text[at - 1] == "::" or text[at + 1] in ("::", *_ACCESS):
+                    continue
+                if text[at + 1] == "(":
+                    comes_in = comes_in or _UNPACKS.search(word) is not None
+                elif text[at - 1] in _ACCESS:
+                    known = self.program.member(_class(self.program.type_at(function, at - 2)), word)
+                    comes_in = comes_in or known is not None and known[0] in self.raw and not any(
+                        spot.kind == CHECK and f"{known[0]}::{word}" in spot.values for spot in self.spots.values())
+                elif (own := function.declaration(word, at)) is not None and own[2]:
+                    comes_in = comes_in or self.comes_in_open((*function.key, word, own[0]))
+                elif own is not None and len(ranges) < 40:
+                    ranges += [found for found in self._set_from(function, word) if found[0] < site.at and found not in ranges]
+                    comes_in = comes_in or any(
+                        number < site.at and text[number - 1] == "&" and text.around(number) >= 0
+                        and _UNPACKS.search(text[text.around(number) - 1]) for number in function.places(word))
+        return comes_in
+
+    def needed(self) -> set[Any]:
+        """The parameters that the claim depends on, without those behind one that a value gets into unchecked."""
+        reached: set[Any] = set()
+        waiting: list[Any] = [None]
+        while waiting:
+            key = waiting.pop()
+            if key not in self.parameters or not self.comes_in_open(key):
+                waiting += (more := self.led.get(key, set()) - reached)
+                reached |= more
+        return {key for key in reached if key in self.parameters and not self.comes_in_open(key)}
+
+    def hidden(self, needed: set[Any], sets: set[tuple[str, int, str]]) -> tuple[str, ...]:
+        """The functions of ``ask`` that can decide the claim: in the claimed code, on the only ways in, where a field is filled."""
+        for (key, word), function in self.words.items():
+            for at in function.places(word):
+                if at < self.last.get(key, -1) and function.text[at - 1] not in (*_ACCESS, "::") and (
+                        found := _condition(function.text, at)) is not None:
+                    self.ask(function, at, found, word)
+        return tuple(dict.fromkeys(
+            text for text, caller, place in self.asked
+            if (caller is None or caller in needed) and (
+                place is None or place[2] in self.used and (
+                    place[:2] in self.claimed or place in sets or place[2].partition("::")[0] in self.raw))))
 
     def _compared(self, function: _Function, first: int, last: int, until: int, depth: int = 2) -> Iterator[tuple[int, _Seen]]:
-        """The comparisons, before ``until``, of the locals in an expression and of those they are set from."""
+        """The comparisons, before ``until``, of the locals in an expression and of those they are set from.
+
+        Of ``p->size`` only what compares ``p`` or that field counts: a check of ``p->name`` says nothing about it.
+        """
         text = function.text
-        words = [text[at] for at in range(first, last + 1) if is_name(text[at]) and text[at - 1] not in (*_ACCESS, "::")]
-        for word in dict.fromkeys(words):
+        words: dict[str, set[str]] = {}
+        for at in range(first, last + 1):
+            if is_name(text[at]) and text[at - 1] not in (*_ACCESS, "::"):
+                words.setdefault(text[at], set()).add(_member_of(text, at))
+        for word, members in words.items():
             if function.declaration(word, first) is None:
                 continue
             for at in function.places(word):
-                if at < until and text[at - 1] not in (*_ACCESS, "::") and (found := _condition(text, at)) is not None:
+                if at < until and text[at - 1] not in (*_ACCESS, "::") and (found := _condition(text, at)) is not None and (
+                        "" in members or (member := _member_of(text, at)) == "" or member in members):
                     yield at, found
             for start, end in self._set_from(function, word) if depth else ():
                 if start < until and start != first:
@@ -917,9 +1090,11 @@ class _Search:
             if outside:
                 self.spot(function, at, _Seen(SET), label, "its address is passed on" if text[first - 1] == "&" else "", hops, only)
             return
+        found = _condition(text, at)
+        if found is not None and (outside or at < self.last.get(function.key, -1)):
+            self.ask(function, at, found, label, label=label)
         if not outside:
             return
-        found = _condition(text, at)
         if found is not None:
             self.spot(function, at, found, label, "", hops, only)
         else:
@@ -961,34 +1136,37 @@ class _Search:
                 self._derived(function, number, label, hops, only, depth + 1)
 
     def spot(self, function: _Function, at: int, seen: _Seen, value: str, how: str, hops: int, certain: bool, *,
-             caller: bool = False) -> None:
+             caller: Any = None) -> None:
         if function.key in self.claimed:
             return
         certain = certain and not seen.assertion
         how = "; ".join(filter(None, (how, seen.how)))
         key = (function.file.path, function.line(at), seen.kind)
+        if caller is not None:
+            self.from_callers.setdefault(key, set()).add(caller)
         before = self.spots.get(key)
         if before is None:
             self.spots[key] = Spot(seen.kind, *key[:2], function.name, (function.first, function.last), (value,), how, certain, hops,
-                                   against=seen.against, entry=caller)
+                                   against=seen.against)
             return
         values = before.values if value in before.values else (*before.values, value)
         first = min(before.against, seen.against, key=_AGAINST.index)
         self.spots[key] = replace(before, values=values, certain=before.certain or certain, hops=min(before.hops, hops),
-                                  against=first, entry=before.entry or caller)
+                                  against=first)
 
-    def entries(self) -> list[Spot]:
+    def entries(self) -> tuple[list[Spot], tuple[str, ...]]:
         """The spots, with the checks marked that stand where the value comes in: in a caller, in the function that also sets it,
-        or of a field whose object is read from bytes."""
+        or of a field whose object is read from bytes. And the checks there whose code nobody has."""
         sets = {(spot.path, spot.extent[0], value) for spot in self.spots.values() if spot.kind == SET for value in spot.values}
+        needed = self.needed()
         found = []
-        for spot in self.spots.values():
-            entry = spot.entry or any((spot.path, spot.extent[0], value) in sets or value.partition("::")[0] in self.raw
+        for key, spot in self.spots.items():
+            entry = not needed.isdisjoint(self.from_callers.get(key, ())) or any((spot.path, spot.extent[0], value) in sets or value.partition("::")[0] in self.raw
                                       for value in spot.values)
             unpacked = spot.kind == SET and (spot.path, spot.line) in self.unpacks and not self.used.isdisjoint(spot.values)
             found.append(replace(spot, entry=unpacked or entry and spot.kind == CHECK and spot.certain and spot.against in (
                 _CONSTANT_LIMIT, _OTHER), how="; ".join(filter(None, (spot.how, "unpacked or parsed here" if unpacked else "")))))
-        return found
+        return found, self.hidden(needed, sets)
 
     def never_set(self) -> None:
         """Name the claimed fields that nothing sets: either a field without a first value or code that no index has."""
@@ -1002,14 +1180,14 @@ class _Search:
                 self.open[f"no code was found that sets {label}: it has no first value, or the code that sets it is not indexed"] = None
 
     def not_here(self, function: _Function, owner: str, word: str, risk: int) -> None:
-        """Name the class of a value when no index has it: the code that fills it is not shown, a check in it neither."""
+        """Name the class of a value when no index has it, and the headers that may have it. Which of them does is not known."""
         if owner == "std" or self.program.parameter_of_template(function.file, owner):
             return
         label = f"{owner}::{word}"
         headers = self.program.missing_headers(function.file) if risk < _CLAIMED else ()
         if headers:
-            self.absent[f"the code that fills {label}: its type is not in the indexed source, and neither is "
-                        f"{_names(headers, 3)}; it may be generated"] = None
+            self.absent[f"the type of {label} is not in the indexed source, what fills it is not known; "
+                        f"headers that nobody can read: {_names(headers, 3)}"] = None
         else:
             self.open[f"the type of {label} is not in the indexed source, what fills it is not known"] = None
 
@@ -1020,6 +1198,14 @@ class _Search:
         for function, at, how in self.program.raw(owner):
             self.raw.add(owner)
             self.spot(function, at, _Seen(ENTERS), owner, how, hops, False)
+
+
+def _member_of(text: Tokens, at: int) -> str:
+    """The field that the name here is used for: ``size`` of ``p->size`` and ``p[0].size``; empty for the thing itself."""
+    after = at + 1
+    while text[after] in ("[", "(") and after in text.partner:
+        after = text.partner[after] + 1
+    return text[after + 1] if text[after] in _ACCESS else ""
 
 
 def _returns_of(program: _Program, owner: str) -> set[str]:
@@ -1081,11 +1267,12 @@ class _Seen(NamedTuple):
     how: str = ""
     against: str = ""
     assertion: bool = False
+    asked: str = ""                 # the function that is called with the value
 
 
 def _condition(text: Tokens, at: int) -> _Seen | None:
     """Whether a value is compared here in an ``if`` or an assertion, and what happens then."""
-    around, through, against = text.around(at), "", _against(text, at)
+    around, through, asked, against = text.around(at), "", "", _against(text, at)
     while around >= 0:
         if text[around] != "(" or around not in text.partner:
             return None
@@ -1093,7 +1280,7 @@ def _condition(text: Tokens, at: int) -> _Seen | None:
         if before == "if" or before == "constexpr" and text[around - 2] == "if":
             kind = CHECK if _leaves(text, text.partner[around] + 1) else COMPARED
             if through:
-                return _Seen(kind, f"the condition asks {through}", _THROUGH)
+                return _Seen(kind, f"the condition asks {through}", _THROUGH, asked=asked)
             return _Seen(kind, "compared with " + against if against == _INDEX else "", against or _STATE)
         if before in ("while", "for", "switch", "catch", "sizeof"):
             return None
@@ -1102,6 +1289,7 @@ def _condition(text: Tokens, at: int) -> _Seen | None:
         if before in _LIMITS:
             return _Seen(COMPARED, f"limited with {before}", _OTHER)
         if is_name(before):
+            asked = asked or before if text[around - 2] != "::" or text[around - 3] != "std" else asked
             through = through or before
         against = against or ("" if through else _against(text, around))
         around = text.around(around)
@@ -1146,6 +1334,30 @@ def _leaves(text: Tokens, at: int) -> bool:
 # -- the claim -----------------------------------------------------------------------------------------
 
 
+def _owners(spot: Spot) -> list[str]:
+    return [value.partition("::")[0] for value in spot.values]
+
+
+def _widest_first(spots: list[Spot], raw: frozenset[str]) -> list[Spot]:
+    """The deciding places in an order that shows each value's checks early: next is always the function that checks the most
+    values, those read from bytes before others, that no function before it checks. One value with many checks would
+    otherwise take all of the room."""
+    groups: dict[tuple[str, int], list[Spot]] = {}
+    for spot in spots:
+        if spot.entry:
+            groups.setdefault((spot.path, spot.extent[0]), []).append(spot)
+    covers = {key: {(spot.kind, value, owner in raw) for spot in own for value, owner in zip(spot.values, _owners(spot))}
+              for key, own in groups.items()}
+    first: list[Spot] = []
+    while covers:
+        key = max(covers, key=lambda one: (sum(known for _kind, _value, known in covers[one]), len(covers[one])))
+        if not (new := covers.pop(key)):
+            break
+        first += groups.pop(key)
+        covers = {other: values - new for other, values in covers.items()}
+    return first + [spot for spot in spots if not spot.entry or (spot.path, spot.extent[0]) in groups]
+
+
 def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, str | None, int | None]],
                 focus: Mapping[str, set[int]], callers: Callable[..., int] | None = None) -> ValueChecks:
     """The values that the claimed functions use and the places outside them where these are set, read in and checked.
@@ -1164,6 +1376,8 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
     for number, own in enumerate(wanted):
         for first, risk in _starts(own, focus.get(own.file.path, set())):
             search.add(own, first, first, 0, risk * 20 + min(number, 19))
+            if risk * 20 < _CLAIMED:
+                search.last[own.key] = max(first, search.last.get(own.key, -1))
     search.run()
     for owner, hops in sorted({owner: hops for (owner, _word), hops in search.members.items()}.items(), key=lambda item: item[1]):
         search.raw_reads(owner, hops)
@@ -1175,8 +1389,10 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
     if search.skipped:
         search.open[f"not followed: {_names(list(search.skipped), 12)}"] = None
     order = {CHECK: 0, SET: 1, COMPARED: 2, ENTERS: 3}
-    spots = sorted(search.entries(), key=lambda spot: (
-        not spot.entry, spot.entry and not any(value.partition("::")[0] in search.raw for value in spot.values), order[spot.kind], not spot.certain, spot.hops, spot.path, spot.line))
+    entries, hidden = search.entries()
+    raw = frozenset(search.raw)
+    spots = _widest_first(sorted(entries, key=lambda spot: (
+        not spot.entry, spot.entry and raw.isdisjoint(_owners(spot)), order[spot.kind], not spot.certain, spot.hops, spot.path, spot.line)), raw)
     called: dict[tuple[str, int], tuple[str, ...]] = {}
     search.callers = None
     for spot in spots:
@@ -1193,8 +1409,8 @@ def find_checks(reader: SourceReads, functions: Iterable[tuple[Any, int, int, st
     for spot in spots:
         file = program.file(spot.path)
         code[spot.place] = reader.line_text(file, spot.line, spot.values[0].rpartition("::")[2], 160) if file is not None else ""
-    return ValueChecks(tuple(f"{owner}::{word}" for owner, word in search.members), tuple(spots), (*search.absent, *search.open), code=code,
-                       absent=tuple(search.absent))
+    return ValueChecks(tuple(f"{owner}::{word}" for owner, word in search.members), tuple(spots), (*hidden, *search.absent, *search.open), code=code,
+                       absent=tuple(search.absent), hidden=hidden)
 
 
 def _starts(function: _Function, focus: set[int]) -> list[tuple[int, int]]:
@@ -1224,29 +1440,54 @@ def _starts(function: _Function, focus: set[int]) -> list[tuple[int, int]]:
     return [item for item in found if item[1] % 3] or found
 
 
-def with_source(reader: SourceReads, checks: ValueChecks, held: Lines, *, indexes: Sequence[str], room: int
-                ) -> tuple[ValueChecks, tuple[Mapping[str, Any], ...]]:
-    """The source around the places, the deciding checks first, and which of the places the request then holds."""
+def _window(checks: ValueChecks, spot: Spot, *, whole: bool) -> tuple[int, int]:
+    """The lines to show for a place: its function if that is short, or those around it and its neighbours of the same kind."""
+    first, last = spot.extent
+    if whole and last - first < _WHOLE:
+        return first, last
+    near = [other.line for other in checks.spots if other.path == spot.path and other.extent == spot.extent
+            and other.kind == spot.kind and abs(other.line - spot.line) <= 2 * _AROUND]
+    return max(first, min(near) - _AROUND), min(last, max(near) + _AROUND)
+
+
+def with_source(reader: SourceReads, checks: ValueChecks, held: Lines, *, indexes: Sequence[str], room: int,
+                others: int) -> tuple[ValueChecks, tuple[Mapping[str, Any], ...]]:
+    """The source around the places, the deciding checks first, and which of the places the request then holds.
+
+    When the functions of the deciding checks don't all fit as a whole, the lines around these are shown. The other places
+    together get at most ``others`` bytes.
+    """
+    best: tuple[ValueChecks, tuple[Mapping[str, Any], ...]] | None = None
+    for whole in (True, False):
+        found = _source_of(reader, checks, held, indexes, room, others, whole)
+        if best is None or len(found[0]._waiting(())) < len(best[0]._waiting(())):
+            best = found
+        if not best[0]._waiting(()):
+            break
+    return best
+
+
+def _source_of(reader: SourceReads, checks: ValueChecks, held: Lines, indexes: Sequence[str], room: int, others: int,
+               whole: bool) -> tuple[ValueChecks, tuple[Mapping[str, Any], ...]]:
     rows: list[Mapping[str, Any]] = []
     have = {path: set(lines) for path, lines in held.items()}
     left = room
     for spot in checks.spots:
-        if spot.line in have.get(spot.path, ()) or left < 1_200:
+        most = left if spot.entry else min(left, others)
+        if spot.line in have.get(spot.path, ()) or most < 1_200:
             continue
         file, _problem = reader.file(spot.path)
         if file is None:
             continue
-        first, last = spot.extent
-        if last - first >= _WHOLE:
-            near = [other.line for other in checks.spots if other.path == spot.path and other.extent == spot.extent
-                    and other.kind == spot.kind and abs(other.line - spot.line) <= 2 * _AROUND]
-            first, last = max(first, min(near) - _AROUND), min(last, max(near) + _AROUND)
-        row = reader.window(file, first, last, indexes=indexes, room=min(left, 12_000), focus=spot.line)
-        size = len(str(row).encode("utf-8", "replace"))
-        if size > left:
+        first, last = _window(checks, spot, whole=whole)
+        row = reader.window(file, first, last, indexes=indexes, room=min(most, 12_000), focus=spot.line)
+        size = len(json.dumps(row, default=str).encode("utf-8", "replace"))
+        if size > most:
             continue
         rows.append(row)
         left -= size
+        others -= 0 if spot.entry else size
         for path, lines in lines_shown([row]).items():
             have.setdefault(path, set()).update(lines)
-    return replace(checks, shown=frozenset(spot.place for spot in checks.spots if spot.line in have.get(spot.path, ()))), tuple(rows)
+    shown = frozenset(spot.place for spot in checks.spots if spot.line in have.get(spot.path, ()))
+    return replace(checks, shown=shown, kept=shown), tuple(rows)

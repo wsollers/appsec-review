@@ -181,7 +181,7 @@ from appsec_review.review.source_reads import source_reads
 from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
-from appsec_review.review.verifier_facts import VerifierFacts, checks_row, sole_answer
+from appsec_review.review.verifier_facts import VerifierFacts, checks_row, sole_answer, unread_places
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
@@ -3177,6 +3177,7 @@ def preverify_independent_club_propositions(
                 or state.area_paths,
                 indexes=admitted_indexes,
                 room=max(0, source_room - state.context.kept_bytes),
+                due=state.context.checks.due(*seen),
             ), seen
 
         def _for_profile(spec: CellSpec, capability: CellCapability, profile: Any) -> tuple[CellSpec, CellCapability]:
@@ -3819,6 +3820,8 @@ def preverify_independent_club_propositions(
                         if isinstance(req, Mapping)
                     )
                     source, seen = _source_for_next_round(state, cell_run) if state.round_index < max_bounces else (None, ())
+                    if source is not None and source.owed and unread_places(provisional_adj.checks_elsewhere):
+                        source = replace(source, new=True)
                     found = source is not None and source.new
                     decision = evaluate_reanalysis_eligibility(
                         claim,

@@ -42,6 +42,7 @@ from appsec_review.review.models import (
     Predicate,
     Role,
 )
+from appsec_review.review.verifier_facts import unread_places
 from appsec_review.review.verifier_models import machine_check_missing
 from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.storage.atomic import timed_fsync
@@ -532,6 +533,10 @@ def evaluate_reanalysis_eligibility(
         return ReanalysisDecision(False, "terminal_adjudication_row", (), unresolved_required, digest)
     if digest in prior_digests:
         return ReanalysisDecision(False, "unchanged_evidence_digest", (), unresolved_required, digest)
+    elsewhere = adjudication.checks_elsewhere or {}
+    if elsewhere.get("unread") and not unread_places(elsewhere) and not machine_check_missing(adjudication.verifier_panel):
+        # The verifiers confirm the claim, and no round can show them the one check that is missing.
+        return ReanalysisDecision(False, "only_unindexed_code_left", (), unresolved_required, digest)
 
     triggers: list[ReanalysisTriggerReason] = []
     if open_requests:
