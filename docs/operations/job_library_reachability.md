@@ -185,6 +185,59 @@ scripts\library-reachability.ps1 -Run <run-id> -Shipped <folder> -Environment CR
 
 Exit code 0 means the analysis finished, also with gaps. 2 means a wrong argument or input.
 
+## Process
+
+Source: [job](../../src/appsec_review/jobs/job_library_reachability/job.py),
+[inputs](../../src/appsec_review/library_reachability/inputs.py),
+[analysis](../../src/appsec_review/library_reachability/pipeline.py) and
+[observations](../../src/appsec_review/jobs/job_library_reachability/observations.py).
+
+### `analyse`
+
+1. Read the accepted outputs of the run. A missing input doesn't stop the job. Without build source, binaries, a source listing,
+   link information or tagged input functions there is a gap. Without scanner results, package versions or calls from the code
+   index there is none, so check those by hand.
+2. Take the newest snapshot of each vulnerability feed, check it against its receipt and pin it for this run. A feed that
+   fails the check isn't used and is a gap.
+3. Set the number of workers from `processes`, the free memory and the cores.
+4. `inventory`: find the copies of known libraries in the captured build source, and the folders that were compiled but aren't
+   in the target.
+5. `source_graph` and `binary_graphs`: read the calls from the source and from every binary, or take them from the cache.
+6. `input_functions`: collect the functions that receive data from outside, tagged and declared ones.
+7. `linkage`: decide which library copy is in which binary, and how it is linked.
+8. `harvest`: look up the CVEs of each library version in the feeds.
+9. `functions`: find the vulnerable functions of each CVE.
+10. `call_trees`: walk back from each vulnerable function to its callers.
+11. `score`: give each row its status, its confidence and the reason if it stays unknown.
+12. Write the rows, the paths and the summary to the folder of the attempt.
+
+If the analysis fails, the review goes on, and the next step publishes a result without rows that says so.
+
+### `acceptance`
+
+1. Copy the rows and the paths to `library_vulnerabilities` and `library_traces`.
+2. Build the index `library_reachability_observations` with one observation per CVE and library version. Its coverage is
+   `complete` only if the analysis finished without a gap.
+3. Publish the summary and record each gap.
+4. End as `SUCCEEDED`, or as `COMPLETED_WITH_GAPS` if there is at least one gap. After a failed analysis the summary has the
+   status `degraded`, the gap `analysis_failed` and no metrics.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  build["build receipts, binaries and PDBs"] --> analysis["job_library_reachability: analyse"]
+  source["captured build source and call graph"] --> analysis
+  tags["tagged and declared input functions"] --> analysis
+  packages["package list and scanner results"] --> analysis
+  feeds["pinned vulnerability feeds"] --> analysis
+  analysis <--> cache["cache of call graphs"]
+  analysis --> publish["acceptance"]
+  publish --> index["observations in the review index"]
+  publish --> summary["summary, rows and traces"]
+  summary --> reports["reports and OpenVEX"]
+```
+
 ## Settings
 
 | Setting | Default | Command option | Meaning |
@@ -360,6 +413,22 @@ library must call at least one. List the function names of all
 releases, or a renamed function looks like a missing part. All are data; no code change is needed. A library that isn't listed is still
 found by its folder and macros.
 
-## Recovery
+## Acceptance
 
-A failed job is rerun as a whole. It reads only accepted outputs, and the cache makes the second try short.
+1. **A. Inputs:** Compare `feeds` in the summary with the feed snapshots pinned for the run, and the number of binaries with the
+   build's receipts. A main program of the build that wasn't analysed needs an explanation.
+2. **B. Independent comparison:** Take one library copy and read its version in the source or in the strings of the binary. Take one
+   reachable row and follow its `example_path` by hand, in the source and in a disassembler. Look up one CVE in the advisory and
+   compare the affected versions and functions.
+3. **C. Gaps:** Compare the gaps with the expected gaps of the walk. `analysis_failed`, `feed_missing` and
+   `compiled_folder_not_in_target` always need a cause.
+4. **D. Baseline:** Record `answered_share`, the rows per status and per reason for "unknown", the libraries, the binaries with and
+   without a PDB, and the time per step. Compare them on the next run of the same build with the same feeds.
+
+## Resume and invalidation
+
+- A failed job is rerun as a whole. It reads only accepted outputs, and the cache makes the second try short.
+- A cached call graph belongs to the hashes of its binary and PDB, that of the source to the hashes of its files. Changed files are
+  read again.
+- `processes`, `memory_mib` and `max_paths` can change between a run and its restart. The other settings are part of the frozen run.
+- Switching the job on for a run that was frozen without it is refused, see [In a new review](#in-a-new-review).

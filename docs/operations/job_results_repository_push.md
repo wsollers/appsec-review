@@ -119,7 +119,12 @@ The token must be in the environment variable that `token_env` names. Without it
 
 ## Process
 
-The job has one step, `publish.push_results`, and runs after the publication gate and every report job.
+Source: [job](../../src/appsec_review/jobs/job_results_repository_push/job.py) and
+[settings](../../src/appsec_review/jobs/job_results_repository_push/settings.py).
+
+### `publish`
+
+The job has this one step, with the task `push_results`. It runs after the publication gate and every report job.
 
 1. Collect the declared outputs of the publication gate and the final report. The job fails when they
    are missing. Outputs of the detailed finding report, dossiers, OpenVEX and threat model report are
@@ -143,6 +148,39 @@ The job has one step, `publish.push_results`, and runs after the publication gat
 so is a branch that moved in the meantime. Tokens are removed from error messages.
 
 When the job is switched off, it uploads nothing and ends as `NOT_APPLICABLE`.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  gate["publication gate decisions"] --> push["job_results_repository_push"]
+  report["final report and SARIF"] --> push
+  optional["finding reports, dossiers, OpenVEX, threat model report"] -. if present .-> push
+  files["configuration manifest and monitor snapshot"] -. if present .-> push
+  push --> repository["one commit in the results repository"]
+  push --> receipt["receipt with the commit and file hashes"]
+```
+
+## Gaps
+
+| Gap | Meaning | What helps |
+| --- | --- | --- |
+| `oversize_file_compressed_gzip` | The file is over `max_single_file_bytes` and was stored as `.gz`. Nothing is missing | Unpack it. The manifest has size and SHA-256 of the original |
+| `oversize_file_omitted` | The file is too large even when compressed, or was compressed already. It isn't in the repository | Take it from the run. The manifest lists it under `omitted_oversize_files` |
+
+With a gap the job ends as `COMPLETED_WITH_GAPS`. **An optional output that doesn't exist is no gap.** To see which reports were
+exported, read the file list in the receipt. A missing token, a refused repository, a limit that is exceeded or a failed upload is a
+failure of the job, and there is no receipt.
+
+## Acceptance
+
+1. **A. Inputs:** Every file of the publication gate and of the final report is in `export-manifest.json`, or in its list of omitted
+   files, with the SHA-256 that it has in the run. Reports of the other jobs are there if those jobs have a completed output.
+2. **B. Independent comparison:** Clone the results repository at the receipt's `commit_sha`, hash the files below `archive_subpath`
+   and compare them with the manifest. Check that the commit changed nothing outside that folder.
+3. **C. Gaps:** Compare each gap with the expected gaps of the walk. An omitted report needs an explanation.
+4. **D. Baseline:** Record the number of files, the total size, the compressed and omitted files, and the time. Compare them on the
+   next run of the same product.
 
 ## Resume and invalidation
 

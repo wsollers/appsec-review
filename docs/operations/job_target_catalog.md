@@ -306,7 +306,7 @@ Instances write to `jobs/job_target_catalog/default/attempt_<NNNN>/out/` and ato
 `job_target_catalog` and all downstream consumers while preserving historical `attempt_<NNNN>`
 directories and upstream `*/current` outputs. Content-addressed SQLite shard fingerprints bind
 producer artifact hashes, `catalog-parser` version `4` (`MAX_CPP_SYMBOLS = 5_000_000` and
-disposition tagging), retrieval normalizer, delivery policy, and `target-documents/5` JSON-aware
+disposition tagging), retrieval normalizer, delivery policy, and `target-documents/6` JSON-aware
 interface parsing. See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
 [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog).
