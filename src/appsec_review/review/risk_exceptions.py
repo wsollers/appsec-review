@@ -1273,11 +1273,12 @@ def keep_rows(exceptions: TrackerExceptions | None, rows: Sequence[dict[str, Any
             continue
         marker = next((exceptions.marked[item] for item in identities if item in exceptions.marked), None)
         if not exceptions.findings_decided:
-            files = tuple((_file(str(item)),) for item in row.get("affected_locations") or ())
+            shown = row.get("affected_locations") or ()
+            files = tuple((_file(str(item)),) for item in (*shown, *(row.get("other_locations") or ())))
             decision = exceptions.policy.decide(Fact(
                 cwes=frozenset({row["cwe_id"]} if row.get("cwe_id") else ()),
                 # The row keeps only the first locations, so a full list may leave some out.
-                subjects=files if len(files) < MAX_ROW_LOCATIONS else ()))
+                subjects=files if len(shown) < MAX_ROW_LOCATIONS else ()))
             if decision.hidden:
                 continue
             marker = marker or (decision.expired and _marker(decision.expired))
