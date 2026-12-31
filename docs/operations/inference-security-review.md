@@ -325,7 +325,14 @@ reachability. The review lanes and the club use the same rule. As for a full con
 on the model that found the claim as long as another confirming verifier does not.
 
 The ship decision names these claims as `confirmed_by_all_verifiers_without_machine_check`, and the reports count them
-above the rest of the backlog as findings that need a human decision before shipping. The missing machine check alone
+above the rest of the backlog as findings that need a human decision before shipping. `verifier-results.json` holds them in
+`confirmed_unchecked`, and the final report, the executive report and the model comparison list them under "Confirmed by all
+verifiers, automatic check incomplete", directly after the confirmed findings: title, severity, place, what each verifier
+said and what the machine check lacked. They are likely real and a person should look at them first, but they are in no count
+of confirmed issues, no tracker and no OpenVEX statement. Only standing claims that every verifier confirmed are in the list, no
+duplicates and nothing out of scope. An accepted risk is left out as everywhere, and a claim that a Lean proof set apart
+stays in the Lean section. For a run from before the list, the final and executive reports show what its finding
+packages have and the model comparison only the count. The missing machine check alone
 starts no further round of questions; another open point still does.
 
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
