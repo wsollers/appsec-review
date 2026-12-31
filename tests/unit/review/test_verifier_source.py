@@ -125,6 +125,48 @@ def test_what_is_not_there_is_said_and_never_an_empty_answer(parameters, says):
     assert answer["results"] == [] and says in json.dumps(answer)
 
 
+@pytest.mark.parametrize(("parameters", "slow", "says"), [
+    ({"path": "src/net.cpp"}, "find", "src/net.cpp could not be looked up: the lookup ran out of time"),
+    ({"path": "src/net.cpp"}, "read_source_lines", "is in the source snapshot, but reading it ran out of time"),
+    ({"name": "idle"}, "search", "idle does not occur in the source snapshot, as far as it could be searched"),
+])
+def test_what_could_not_be_looked_up_in_time_is_not_said_to_be_missing(monkeypatch, parameters, slow, says):
+    reads, late = reader(symbols=[]), True
+    in_time = getattr(reads.core, slow)
+
+    def lookup(**asked):
+        if not late or (slow == "find" and asked["kind"] != "source_file"):
+            return in_time(**asked)
+        return (None, "query execution-time budget exceeded") if slow == "read_source_lines" else {
+            "status": "timeout", "results": [], "pagination": {"next_cursor": None},
+            "coverage_gaps": ["query execution-time budget exceeded"]}
+
+    def answer():
+        return reads.answer(parameters, indexes=("source", "graph"), max_lines=240, room=ROOM)
+
+    monkeypatch.setattr(reads.core, slow, lookup)
+    first = answer()
+    assert first["status"] == "timeout" and first["results"] == [] and says in json.dumps(first)
+    late = False
+    assert answer() == ask(parameters, symbols=[]) and "status" not in answer()
+
+
+def test_a_file_list_that_runs_out_of_time_is_read_once_for_a_path_and_again_for_the_next(monkeypatch):
+    reads, in_time, lists = reader(), Core().find, []
+
+    def find(**asked):
+        if asked["kind"] != "source_file" or asked.get("path") is not None:
+            return in_time(**asked)
+        lists.append(asked)
+        return {"status": "timeout", "results": [], "pagination": {"next_cursor": None},
+                "coverage_gaps": ["query execution-time budget exceeded"]}
+
+    monkeypatch.setattr(reads.core, "find", find)
+    for read in (1, 2):
+        assert reads.file("lib/parser.h") == (None, "lib/parser.h could not be looked up: the lookup ran out of time")
+        assert len(lists) == 2 * read                   # each reading of the list is tried twice
+
+
 def test_a_place_without_any_syntax_data_can_be_read_and_cited():
     [row] = ask({"path": "src/net.cpp", "line": 4}, symbols=[])["results"]
     assert held([row]) == {"src/net.cpp": (1, 5, 5)} and row["identity"] == "source_file:src/net.cpp"

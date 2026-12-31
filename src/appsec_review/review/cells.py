@@ -2242,7 +2242,8 @@ def _shorten_read_lists(transcript: Sequence[Mapping[str, Any]], needed: int,
     freed = 0
 
     def is_page(response: Any) -> bool:
-        return isinstance(response, Mapping) and response.get("status") == "ok" and "list_complete" in response
+        return (isinstance(response, Mapping) and response.get("status") in ("ok", "timeout")
+                and "list_complete" in response)
 
     for position, turn in enumerate(turns):
         if freed >= needed:
@@ -2252,8 +2253,9 @@ def _shorten_read_lists(transcript: Sequence[Mapping[str, Any]], needed: int,
         shorter = []
         for response in turn["responses"]:
             if is_page(response) and any(not isinstance(row, str) for row in response.get("results", ())):
-                short = {"index": response["index"], "status": "ok", "tool": response.get("tool"), "shortened": True,
-                         "list_complete": response["list_complete"], "results": [],
+                short = {"index": response["index"], "status": response["status"], "tool": response.get("tool"),
+                         "shortened": True, "list_complete": response["list_complete"], "results": [],
+                         **({"timed_out": True} if response.get("timed_out") else {}),
                          "rows_read": [_short_row(row) for row in response["results"]]}
                 response = min((short, response), key=lambda item: _json_bytes(item, separators))
             shorter.append(response)
@@ -2296,6 +2298,8 @@ def _shorten_read_lists(transcript: Sequence[Mapping[str, Any]], needed: int,
             item = lists.setdefault(_list_key(request), {"request": request, "pages": 0, "rows": 0})
             item["pages"] += 1
             item["rows"] += len(response.get("rows_read") or response.get("results") or ())
+            if response.get("timed_out"):
+                item["timed_out"] = item.get("timed_out", 0) + 1        # else no rows would read as an empty list
         folded.update(turn=answer["turn"], lists_read=list(lists.values()))
         freed += before - _json_bytes([folded], separators)
         position += 2
@@ -2883,7 +2887,9 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                 preview, _ = _bound(tool, page, capability, attempt.seen,
                                     locator_paths=view.locator_paths if view is not None else None, trim=False)
                 _label_rows(preview["results"], preview_labels)
-                return len(json.dumps({"index": index, "status": "ok", **preview}, sort_keys=True,
+                timed_out = page.get("status") == "timeout"
+                return len(json.dumps({"index": index, "status": "timeout" if timed_out else "ok", **preview,
+                                       **({"timed_out": True} if timed_out else {})}, sort_keys=True,
                                       default=str).encode())
 
             def ask(cell_bytes: int) -> dict[str, Any]:
@@ -3150,6 +3156,7 @@ class _SubList:
     rows: tuple[Any, ...]
     next_cursor: str | None
     merged: tuple[tuple[int, int], ...]      # (place among the merged rows, place among this lookup's rows)
+    timed_out: bool = False                  # it ran out of time, so its rows are missing
 
 
 def _continue_with(core: Any, sublists: Sequence[_SubList], used: int) -> list[dict[str, Any]]:
@@ -3157,7 +3164,7 @@ def _continue_with(core: Any, sublists: Sequence[_SubList], used: int) -> list[d
     requests = []
     for item in sublists:
         first_left = next((own for place, own in item.merged if place >= used), None)
-        if first_left is None and item.next_cursor is None:
+        if first_left is None and item.next_cursor is None and not item.timed_out:
             continue
         cursor = (item.next_cursor if first_left is None
                   else _cursor_after(core, item.tool, item.parameters, item.rows, first_left) if first_left else None)
@@ -3199,7 +3206,8 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         locator_paths=view.locator_paths if view is not None else None,
         max_response_bytes=max_response_bytes,
         progress=progress,
-        reserve_bytes=_CONTINUE_RESERVE_BYTES * sum(1 for item in sublists if item.next_cursor),
+        reserve_bytes=_CONTINUE_RESERVE_BYTES * sum(
+            1 for item in sublists if item.next_cursor or item.timed_out),
         cut_reserve_bytes=_CONTINUE_RESERVE_BYTES * len(sublists) if sublists else _CURSOR_RESERVE_BYTES,
         short=short,
         extra={**({"columns": short_rows.columns(short, unknown_targets="unknown_targets_listed" in response)}
@@ -3249,7 +3257,7 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         bounded["list_complete"] = not (
             cut or timeout or bounded["next_cursor"] is not None or bounded.get("next_offset") is not None
             or "continue_with" in bounded or response.get("stopped_short", _stopped_short(decision.tool, response)))
-        no_progress = timeout or (cut and used == 0)
+        no_progress = (timeout and not index_rows) or (cut and used == 0)
         _note_pages(attempt, decision, bounded, page if free and not no_progress else None)
         if not no_progress:
             attempt.short_rows.discard(short_row)
@@ -3277,7 +3285,7 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         extra["adapted"] = notes
     if skipped:
         extra["skipped"] = skipped
-    result = {"index": index, "status": "ok", **extra, **bounded}
+    result = {"index": index, "status": "timeout" if response.get("status") == "timeout" else "ok", **extra, **bounded}
     if "activity" in call:
         call["activity"].update(hunter_activity.returns(response, {**bounded, "results": shown}, seen, attempt.labels,
             skipped=len(skipped), raw_count=call["activity"].get("lookup_rows", raw_count)))
@@ -3361,7 +3369,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
     gaps: list[str] = []
     calls: dict[str, Any] = {}
     skipped: list[dict[str, str]] = []
-    truncated = stopped = False
+    truncated = stopped = timed_out = False
     manifest: Mapping[str, Any] = {}
     queue = expand_plan(ref, max_depth=capability.max_depth)
     planned = {params["identity"] for tool, params in queue if tool == "find"}
@@ -3405,8 +3413,10 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
             if key not in unique:
                 merged.append((len(unique), own))
                 unique[key] = row
+        ran_out = response.get("status") == "timeout"
+        timed_out = timed_out or ran_out
         sublists.append(_SubList(sub.tool, params, sub.parameters, tuple(rows),
-                                 (response.get("pagination") or {}).get("next_cursor"), tuple(merged)))
+                                 (response.get("pagination") or {}).get("next_cursor"), tuple(merged), ran_out))
         if tool == "find" and params.get("identity") == ref:
             for row in rows[:1]:
                 for item in related_identities(row):
@@ -3414,8 +3424,8 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
                         planned.add(item)
                         queue.append(("find", {"identity": item}))
     return {"results": list(unique.values()), "coverage_gaps": list(dict.fromkeys(gaps))[:20],
-            "truncated": truncated, "stopped_short": stopped, "index_manifest": manifest, "pagination": {}, **calls
-            }, skipped, sublists
+            "truncated": truncated, "stopped_short": stopped, "index_manifest": manifest, "pagination": {}, **calls,
+            **({"status": "timeout"} if timed_out else {})}, skipped, sublists
 
 
 def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,

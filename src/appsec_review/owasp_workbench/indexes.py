@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import atomic_json, canonical_json, file_sha256, refuse_archived
 from appsec_review.storage.whole_file import read_file_bytes, read_file_text
 
 
@@ -125,6 +125,7 @@ class WorkbenchIndex:
         self.run_root = (self.runs_dir / run_id).resolve()
         if self.runs_dir not in self.run_root.parents or not self.run_root.is_dir():
             raise ValueError("run is unavailable")
+        refuse_archived(self.run_root)
         from appsec_review.storage.shared import consume_named, safe_path
         from appsec_review.storage.validation import current_validation, validation_scope, verified_digest
 

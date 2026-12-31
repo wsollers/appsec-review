@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 from datetime import datetime
 from pathlib import Path
 
@@ -10,6 +11,24 @@ def repository_root_of_run(run_root: Path) -> Path:
         if parent.name == "runs":
             return parent.parent
     return run_root.parent.parent
+
+
+def refuse_archived(run_root: Path) -> Path:
+    """The run, unless its data was moved to the archive: what stays here would read as "nothing found"."""
+    if (Path(run_root) / "ARCHIVED.json").is_file():
+        raise FileNotFoundError(
+            f"run {Path(run_root).name} was archived and its data deleted here; restore it first "
+            "(docs/operations/run-archive-and-disk-upkeep.md)"
+        )
+    return run_root
+
+
+def run_folder(value: str) -> Path:
+    """The ``type`` of a command line argument that names a run folder to read."""
+    try:
+        return refuse_archived(Path(value))
+    except FileNotFoundError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 class RunStore:
@@ -39,4 +58,5 @@ class RunStore:
         root = self.root.resolve()
         if path.parent != root or not path.is_dir():
             raise FileNotFoundError(f"run does not exist: {run_id}")
-        return path
+        # Its job records are still here, so a resume would take deleted outputs for accepted ones.
+        return refuse_archived(path)

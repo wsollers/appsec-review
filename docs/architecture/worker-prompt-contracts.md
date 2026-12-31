@@ -168,6 +168,9 @@ The reviewer chooses the question, tool and stopping point. To use the directory
    lists as ready requests in `continue_with`. `list_complete: true` means that nothing is left. Reading on
    costs no query, and a turn that only reads on costs no turn; when `continuations_only` is true, nothing
    else is answered. Without any continuation, a clipped page is not exhaustive. Narrow it or stop.
+   An answer has the status `timeout` when a lookup behind it ran out of time, also when that was only one of the
+   lookups that `expand` or `read_source` makes. Rows missing from it say nothing about the code; `expand` names the
+   lost lookup in `continue_with`.
    `withheld_out_of_scope` counts the rows of a page about code outside the package.
    Callers, callees, flows, sinks and tool results come as one short line per row (`retrieval/short_rows.py`):
    label, name, `path:line`, depth, and `certain`, `possible` or `unknown` from the edge's own evidence;
