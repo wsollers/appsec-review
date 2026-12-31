@@ -129,6 +129,19 @@ def test_source_lists_that_do_not_match_the_scope_are_a_named_gap(accepted, tmp_
     assert (gap.producer, gap.scope, gap.state) == ("security_tagging", "project_sources", "stale")
 
 
+def test_a_run_tagged_before_inline_files_were_cpp_keeps_its_owners(accepted, tmp_path):
+    _, scope = accepted
+    scope = replace(scope, components=tuple(replace(item, root="gen") for item in scope.components[:2]))
+    earlier = {"version": ownership_rules()["version"],
+               "tables_sha256": "3f3aa79a09d895a9c7df1d94a91b496707052a464f7091f56007336e6f940261"}
+    old, new = (with_file_owners(scope, saved(tmp_path / name, scope, {PARSE: (SVC,)}, **changes))
+                for name, changes in (("old", {"ownership_rules": earlier}), ("new", {})))
+    assert old.gaps == new.gaps == scope.gaps
+    assert [item.component_id for item in old.file_owners(PARSE)] == [SVC]
+    assert old.file_owners("gen/a.h") == new.file_owners("gen/a.h") != ()
+    assert old.file_owners("gen/a.inl") == () != new.file_owners("gen/a.inl")
+
+
 def test_two_solutions_in_one_folder_leave_the_file_to_the_listing_project(accepted, tmp_path):
     _, scope = accepted
     solutions = [Component(name, "native", f"solution-{name}") for name in ("sln-a", "sln-b")]

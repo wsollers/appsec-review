@@ -67,6 +67,12 @@ SOURCE_ECOSYSTEMS: dict[str, str] = {
     ".go": "go", ".rs": "rust", **dict.fromkeys(sorted(C_FAMILY_SUFFIXES), "native"),
     ".cs": "dotnet", ".rb": "ruby", ".php": "php",
 }
+# The same table from before inline, template and module files counted as C++. A run whose security tagging
+# used it keeps its file owners, so a restart sends the same packages.
+EARLIER_SOURCE_ECOSYSTEMS: dict[str, str] = {
+    suffix: ecosystem for suffix, ecosystem in SOURCE_ECOSYSTEMS.items()
+    if suffix not in C_FAMILY_SUFFIXES - {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
+}
 PROJECT_FILE_SUFFIXES = frozenset(MANIFEST_SUFFIX_ECOSYSTEMS)
 
 
@@ -80,11 +86,11 @@ def manifest_ecosystem(manifest: str | None) -> str | None:
     return MANIFEST_ECOSYSTEMS.get(path.name) or MANIFEST_SUFFIX_ECOSYSTEMS.get(path.suffix.lower())
 
 
-def source_ecosystem(path: str | None) -> str | None:
+def source_ecosystem(path: str | None, ecosystems: Mapping[str, str] = SOURCE_ECOSYSTEMS) -> str | None:
     """Return the manifest ecosystem a source path belongs to by suffix, or ``None`` when it has none."""
     if not path:
         return None
-    return SOURCE_ECOSYSTEMS.get(Path(path).suffix.lower())
+    return ecosystems.get(Path(path).suffix.lower())
 
 
 @dataclass(frozen=True, slots=True)
