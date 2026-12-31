@@ -747,6 +747,48 @@ def test_a_mistyped_run_does_not_go_unnoticed(world: World, option: str, capsys:
     assert tree(world.projects) == before and not world.github.releases
 
 
+@pytest.mark.parametrize("listed", ["both", "none", "no-file"])
+def test_with_only_nothing_else_goes(world: World, leftover: Path, listed: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """What was approved by name goes if it still may; what became ready since then stays."""
+    run, later, needed = (make_run(world, f"2026-01-02-000{number}") for number in (1, 2, 3))
+    (needed / "KEEP").write_text("a trial reads it")
+    folder = leftover.with_name(LATER)
+    shutil.copytree(leftover, folder, symlinks=True)
+    for name in ("test_a_case", "graphs"):
+        (folder / f"{name}current").unlink()
+        (folder / f"{name}current").symlink_to(folder / f"{name}0")
+    approved = world.root / "approved"
+    before = tree(world.projects)
+    if listed != "no-file":
+        approved.write_text("# approved on Monday\n" + "".join(f"{name}  # yes\n" for name in (
+            f"appsec-review/{run.name}", f"appsec-review/{needed.name}", "appsec-review/2025-12-31-0001", leftover)
+            if listed == "both"))
+    options = ("--only", str(approved))
+    if listed == "no-file":
+        assert world.run("archive", *options, "--apply") == world.run("tests", *options, "--apply") == 1
+        assert tree(world.projects) == before and str(approved) in capsys.readouterr().err
+        return
+
+    assert world.run("archive", *options) == world.run("tests", *options) == 0
+    assert tree(world.projects) == before
+    shown = capsys.readouterr().out
+    assert re.search(rf"{later.name} .*it could go, but the file of --only", shown)
+    assert re.search(rf"/{LATER} .*it could go, but the file of --only", shown)
+
+    assert world.run("archive", *options, "--apply") == 0
+    archived = [item["run"] for item in world.result()["archived"]]
+    assert world.run("tests", *options, "--apply") == 0
+    deleted = [item["folder"] for item in world.result()["test_folders"]]
+    assert (archived, deleted) == (([f"appsec-review/{run.name}"], [str(leftover)]) if listed == "both" else ([], []))
+    gone = (str(run.relative_to(world.projects)), str(leftover.relative_to(world.projects))) if listed == "both" else ()
+    after = tree(world.projects)
+    assert {name: value for name, value in after.items() if not name.startswith(gone)} == {
+        name: value for name, value in before.items() if not name.startswith(gone)}
+    shown = capsys.readouterr().out
+    assert (f"{needed.name} stays: KEEP: a trial reads it" in shown) == (listed == "both")
+    assert ("there is nothing to delete: appsec-review/2025-12-31-0001" in shown) == (listed == "both")
+
+
 def test_a_partial_run_is_archived_only_when_it_is_named(world: World) -> None:
     make_run(world, "2026-01-02-0001", report=None, job=FEED, graph=[FEED])
     make_run(world, "2026-01-02-0002", report=None, job=FEED, graph=[FEED, "job_project_build"])
@@ -1100,6 +1142,13 @@ def test_only_temporary_images_nothing_refers_to_are_removed(world: World, monke
     assert world.run("images", "--apply") == 3
     assert not any(call[:2] == ("image", "rm") for call in calls)
     hold.unlink()
+    (world.root / "approved").write_text(f"sha256:{'e' * 64}\n")        # a container uses it by now
+    assert world.run("images", "--apply", "--only", str(world.root / "approved")) == 0
+    assert not any(call[:2] == ("image", "rm") for call in calls) and not world.result()["images"]
+    (world.root / "approved").write_text(f"sha256:{'a' * 64}\n")
+    assert world.run("images", "--apply", "--only", str(world.root / "approved")) == 0
+    assert [call for call in calls if call[:2] == ("image", "rm")] == [("image", "rm", "--no-prune", "sha256:" + "a" * 64)]
+    calls.clear()
     assert world.run("images", "--apply") == 0
     assert [call for call in calls if call[:2] == ("image", "rm")] == [
         ("image", "rm", "--no-prune", "appsec-review/tool-x:1-replaced-111111111111"),

@@ -326,3 +326,22 @@ python3 scripts/run-upkeep.py restore <run-id>
 ```
 
 Only the compaction needs the Windows script.
+
+**To let only an approved list go**, give `archive`, `tests` or `images` a file with `--only`:
+
+```bash
+python3 scripts/run-upkeep.py tests --only ~/approved.txt            # list; add --apply to delete
+```
+
+The file has one name per line, and `#` starts a comment. Copy the names from the approved list:
+
+- a run as `<checkout>/<run-id>`
+- a test folder as its full path
+- an image as its full ID, with `sha256:`
+
+A run, folder or image goes only if the file names it and all rules above still allow it. Everything that became
+ready since the approval stays, and the list says so. An unfinished run also needs `--also`. An empty file lets
+nothing go.
+
+A single step differs from a full pass in three ways: `images` doesn't wait for quiet minutes, so run `idle` first;
+no receipt is written; and an unreachable WSL isn't tried again.

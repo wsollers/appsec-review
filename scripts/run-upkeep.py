@@ -123,11 +123,28 @@ def write_atomic(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
+def lines_of(path: Path) -> list[str]:
+    """The entries of a list, one per line; '#' starts a comment."""
+    return [item for line in path.read_text(encoding="utf-8-sig").splitlines() if (item := line.partition("#")[0].strip())]
+
+
 def host_list(name: str) -> list[str]:
-    """A list the operator keeps on this machine; '#' starts a comment."""
+    """A list the operator keeps on this machine."""
     path = STATE / name
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    return [item for line in lines if (item := line.partition("#")[0].strip())]
+    return lines_of(path) if path.is_file() else []
+
+
+NOT_APPROVED = "it could go, but the file of --only doesn't name it"
+
+
+def approved(args: argparse.Namespace) -> set[str] | None:
+    """What --only allows to go, or None without that option. An empty file allows nothing."""
+    return None if args.only is None else {os.path.expanduser(name) for name in lines_of(Path(args.only).expanduser())}
+
+
+def say_unused(only: set[str] | None, found: Iterable[str]) -> None:
+    for name in sorted((only or set()) - set(found)):
+        say(f"Named by the file of --only, but there is nothing to delete: {name}")
 
 
 def file_sha256(path: Path) -> str:
@@ -503,7 +520,8 @@ def named_runs(runs: list[Run], option: str, names: Iterable[str]) -> set[Run]:
     return named
 
 
-def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> tuple[list[Choice], list[Choice]]:
+def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = (),
+           only: set[str] | None = None) -> tuple[list[Choice], list[Choice]]:
     """Runs to archive and runs that stay, each with the reason."""
     runs = find_runs(projects)
     wanted, restarted = named_runs(runs, "--also", also), named_runs(runs, "--except", spared)
@@ -541,6 +559,9 @@ def choose(projects: Path, also: Iterable[str], spared: Iterable[str] = ()) -> t
         if run.run_id in used:
             kept.append(Choice(run, f"{used[run.run_id]}{cut_off}", review))
             continue
+        if only is not None and run.label not in only:
+            kept.append(Choice(run, f"{NOT_APPROVED}{cut_off}", review))
+            continue
         todo.append(Choice(run, note if finished else f"{note}; named with --also", review))
     return todo, kept
 
@@ -549,7 +570,7 @@ def require_chosen(args: argparse.Namespace, run: Run) -> None:
     """Uploading takes hours; a run that somebody needs by now stays."""
     if missing := missing_reference_folders():
         raise Refused(missing)
-    todo, kept = choose(Path(args.projects).expanduser(), args.also, args.spared)
+    todo, kept = choose(Path(args.projects).expanduser(), args.also, args.spared, approved(args))
     if not any(choice.run == run for choice in todo):
         raise NotChosen(next((choice.note for choice in kept if choice.run == run), "it is no longer there"))
 
@@ -1654,7 +1675,7 @@ def reason_to_stay(folder: Path, named: dict[str, str]) -> str:
     return "" if ignored.returncode == 0 else f"Git does not ignore it{f': {last_line(ignored.stderr)}' if ignored.stderr else ''}"
 
 
-def judge(folder: Path, named: dict[str, str], everything: bool) -> Leftover:
+def judge(folder: Path, named: dict[str, str], everything: bool, only: set[str] | None) -> Leftover:
     """Whether a folder may go. Its size is measured also when it stays, but only if ``everything`` is wanted."""
     found, oldest = Leftover(folder), time.time() - TEST_HOURS * 3600
     try:
@@ -1669,6 +1690,8 @@ def judge(folder: Path, named: dict[str, str], everything: bool) -> Leftover:
         used = used_paths()
         inside = (reason for path, reason in used.items() if path == str(folder) or path.startswith(f"{folder}/"))
         found.stays = used.get(f"test/tmp/{folder.name}") or next(inside, "")
+    if not found.stays and only is not None and str(folder) not in only:
+        found.stays = NOT_APPROVED
     return found
 
 
@@ -1692,9 +1715,9 @@ def write_result(args: argparse.Namespace, result: dict[str, Any]) -> None:
 
 def command_archive(args: argparse.Namespace) -> int:
     projects = Path(args.projects).expanduser()
-    missing = missing_reference_folders()
+    missing, only = missing_reference_folders(), approved(args)
     if not args.apply:
-        todo, kept = choose(projects, args.also, args.spared)
+        todo, kept = choose(projects, args.also, args.spared, only)
         for choice in todo + kept:
             measure(choice)
         freed = sum(choice.size - choice.stays for choice in todo)
@@ -1706,6 +1729,7 @@ def command_archive(args: argparse.Namespace) -> int:
         say(f"Kept: {len(kept)} runs, {gib(sum(choice.size for choice in kept))}")
         for choice in kept:
             say(f"  {choice.run.label:<58} {gib(choice.size):>11}  {choice.note}")
+        say_unused(only, (choice.run.label for choice in todo + kept))
         write_result(args, {"outstanding": len(todo), "archived": [], "failed": []})
         return OK
     if missing:
@@ -1714,10 +1738,11 @@ def command_archive(args: argparse.Namespace) -> int:
     failed: list[dict[str, str]] = []
     with one_at_a_time():
         require_idle()          # before the search, which reads so much that it would slow down a running review
-        todo, kept = choose(projects, args.also, args.spared)
+        todo, kept = choose(projects, args.also, args.spared, only)
         for choice in kept:
-            if {choice.run.run_id, choice.run.label} & set(args.also):
+            if {choice.run.run_id, choice.run.label} & {*args.also, *(only or ())}:
                 say(f"{choice.run.label} stays: {choice.note}")
+        say_unused(only, (choice.run.label for choice in todo + kept))
         if todo:
             require_idle()
             github = github_for(args.repository)
@@ -1742,9 +1767,9 @@ def command_archive(args: argparse.Namespace) -> int:
     return FAILED if failed else OK
 
 
-def list_test_folders(projects: Path) -> tuple[list[Leftover], list[Leftover]]:
+def list_test_folders(projects: Path, only: set[str] | None) -> tuple[list[Leftover], list[Leftover]]:
     named = named_test_folders(projects)
-    found = sorted((judge(folder, named, True) for folder in test_folders(projects)), key=lambda item: -item.size)
+    found = sorted((judge(folder, named, True, only) for folder in test_folders(projects)), key=lambda item: -item.size)
     todo, kept = [item for item in found if not item.stays], [item for item in found if item.stays]
     if missing := missing_reference_folders():
         say(f"WARNING: no test folder is deleted yet, because {missing}")
@@ -1753,13 +1778,14 @@ def list_test_folders(projects: Path) -> tuple[list[Leftover], list[Leftover]]:
         for item in items:
             changed = f"  last change {datetime.fromtimestamp(item.changed):%Y-%m-%d}" if item.changed else ""
             say(f"  {item.label:<58} {gib(item.size):>11}{changed}  {item.stays}".rstrip())
+    say_unused(only, (str(item.path) for item in found))
     return todo, kept
 
 
 def command_tests(args: argparse.Namespace) -> int:
-    projects = Path(args.projects).expanduser()
+    projects, only = Path(args.projects).expanduser(), approved(args)
     if not args.apply:
-        todo, kept = list_test_folders(projects)
+        todo, kept = list_test_folders(projects, only)
         lists = {"test_folders": todo, "kept": kept}
         write_result(args, {**{name: [item.record() for item in items] for name, items in lists.items()}, "failed": []})
         return OK
@@ -1769,12 +1795,17 @@ def command_tests(args: argparse.Namespace) -> int:
     with one_at_a_time():
         require_idle()          # before the search, as in command_archive
         named = named_test_folders(projects)
-        todo = [item.path for item in (judge(folder, named, False) for folder in test_folders(projects)) if not item.stays]
+        found = [judge(folder, named, False, only) for folder in test_folders(projects)]
+        for item in found:
+            if item.stays and str(item.path) in (only or ()):
+                say(f"  {item.label} stays: {item.stays}")
+        say_unused(only, (str(item.path) for item in found))
+        todo = [item.path for item in found if not item.stays]
         if todo:
             stay_idle(args.quiet_minutes)
             named = named_test_folders(projects)
         for folder in todo:
-            item = judge(folder, named, False)
+            item = judge(folder, named, False, only)
             try:
                 refuse_for(holds() + working_processes())
                 if item.stays:
@@ -1922,13 +1953,18 @@ def command_images(args: argparse.Namespace) -> int:
         say("Docker is off, so its images were not checked.")
         write_result(args, {"images": [], "checked": False})
         return OK
-    projects = Path(args.projects).expanduser()
+    projects, only = Path(args.projects).expanduser(), approved(args)
     gone = set() if args.apply else {choice.run.path for choice in choose(projects, args.also, args.spared)[0]}
     with one_at_a_time():
         if args.apply:
             require_idle()
-        images = unneeded_images(projects, gone)
+        free = unneeded_images(projects, gone)
+        images = [image for image in free if only is None or image["id"] in only]
         say(f"Temporary Docker images nothing refers to: {len(images)}")
+        for image in free:
+            if image not in images:
+                say(f"  {image['names']}  {image['id']}  {image['size']}  stays: {NOT_APPROVED}")
+        say_unused(only, (image["id"] for image in free))
         code = OK
         for image in images:
             say(f"  {image['names']}  {image['id']}  {image['size']}")
@@ -2112,6 +2148,8 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--result", help=argparse.SUPPRESS)
         if name in {"archive", "tests", "images"}:
             command.add_argument("--apply", action="store_true", help="really do it; without this only the list is shown")
+            command.add_argument("--only", metavar="FILE", help="let nothing go that this file doesn't name, one per line: "
+                                 "CHECKOUT/RUN, the full path of a test folder or the full ID of an image")
         if name in {"archive", "images"}:
             command.add_argument("--also", action="append", default=[], metavar="RUN",
                                  help="archive this unfinished run too (run ID or CHECKOUT/RUN)")
