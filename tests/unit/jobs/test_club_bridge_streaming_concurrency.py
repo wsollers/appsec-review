@@ -1207,7 +1207,7 @@ def test_a_place_named_as_missing_starts_a_round_only_when_its_source_can_be_giv
     ("no_room_again", 2, "r5_confirmed", "named"),
     ("second_look_fails", 2, "r6_supported", "blocks"),
     ("rejects", 1, "r4_direct_contradiction", None),
-    ("in_no_index", 1, "r6_supported", "blocks"),
+    ("in_no_index", 1, "r5_confirmed", "named"),
     ("nothing_left_out", 1, "r5_confirmed", None),
 ])
 def test_a_check_left_out_for_room_gets_one_more_look_without_any_reanalysis(

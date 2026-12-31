@@ -8190,7 +8190,7 @@ def _hand_over_checks(
             {*pkg_state.entities_by_round.get(bounce_index, pkg_state.initial_work.entities), *entities}))
     handle.record_transition(
         "checks_handed_over", claim_id, package_id=pkg_state.work.package_id, bounce_index=bounce_index,
-        detail=f"{len(set(facts.unread) - set(facts.in_no_index))} places" if facts is not None else "",
+        detail=f"{len(facts.unread)} places" if facts is not None else "",
     )
     handle.submit_verify_refute(
         (pkg_state, claim_id, bounce_index),

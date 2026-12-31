@@ -420,7 +420,7 @@ def test_policy_hash_pins_the_graph_mapping_and_admissibility_version() -> None:
         "rows": [row.value for row in adjudication.DecidingRow],
         "contradiction_states": [[p.value, s.value] for p, s in adjudication._CONTRADICTION_STATES],
         "counted_admissibility": ["direct", "direct_for_mapped_predicate"], "requires_complete": True,
-        "limits": ["verifier-objection/1", "checks-elsewhere/1"]})
+        "limits": ["verifier-objection/1", "checks-elsewhere/2"]})
 
 
 def test_package_reuse_basis_includes_the_evidence_rule_versions() -> None:

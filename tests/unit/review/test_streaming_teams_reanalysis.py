@@ -1683,7 +1683,7 @@ _LEFT_OUT = Spot(CHECK, "src/isolated_svc.cpp", 2, "isolated_parse", (1, 3), ("r
     ("no_room_again", 2, ClaimState.CONFIRMED, "named"),
     ("second_look_fails", 2, ClaimState.SUPPORTED, "blocks"),
     ("rejects", 1, ClaimState.INSUFFICIENT_EVIDENCE, "blocks"),
-    ("in_no_index", 1, ClaimState.SUPPORTED, "blocks"),
+    ("in_no_index", 1, ClaimState.CONFIRMED, "named"),
     ("no_budget", 1, ClaimState.SUPPORTED, "blocks"),
     ("nothing_left_out", 1, ClaimState.CONFIRMED, None),
 ])

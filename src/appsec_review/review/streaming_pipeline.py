@@ -42,7 +42,7 @@ from appsec_review.review.models import (
     Predicate,
     Role,
 )
-from appsec_review.review.verifier_facts import VerifierFacts, unread_places
+from appsec_review.review.verifier_facts import VerifierFacts
 from appsec_review.review.verifier_models import machine_check_missing
 from appsec_review.review.verifier_pair import PanelOutcome, VerifierResult
 from appsec_review.runtime.capacity import CapacityExecutor
@@ -534,10 +534,6 @@ def evaluate_reanalysis_eligibility(
         return ReanalysisDecision(False, "terminal_adjudication_row", (), unresolved_required, digest)
     if digest in prior_digests:
         return ReanalysisDecision(False, "unchanged_evidence_digest", (), unresolved_required, digest)
-    elsewhere = adjudication.checks_elsewhere or {}
-    if elsewhere.get("unread") and not unread_places(elsewhere) and not machine_check_missing(adjudication.verifier_panel):
-        # The verifiers confirm the claim, and no round can show them the one check that is missing.
-        return ReanalysisDecision(False, "only_unindexed_code_left", (), unresolved_required, digest)
 
     triggers: list[ReanalysisTriggerReason] = []
     if open_requests:
@@ -568,9 +564,9 @@ def checks_owed(adjudication: Adjudication, facts: VerifierFacts | None, *, hand
     """Whether the verifiers get one more look because a request had no room for a check that decides the claim.
 
     No reanalysis setting limits this look, since a claim must not stay open only for our own want of room. A claim has it
-    once (``handed``). It is of no use when a verifier rejects the claim, or when no index has the check.
+    once (``handed``). It is of no use when a verifier rejects the claim.
     """
-    if handed or facts is None or not set(facts.unread) - set(facts.in_no_index):
+    if handed or facts is None or not facts.unread:
         return False
     if adjudication.verifier_objection is not None or adjudication.deciding_row not in {
             DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:

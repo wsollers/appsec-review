@@ -11,7 +11,7 @@ from appsec_review.review.adjudication import DecidingRow, PredicateOutcome, adj
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import Admissibility, ClaimState, RelationKind
 from appsec_review.review.packages import SCA_TIER_VERSION_FIXED
-from appsec_review.review.streaming_pipeline import evaluate_reanalysis_eligibility
+from appsec_review.review.streaming_pipeline import checks_owed
 from appsec_review.review.value_checks import CHECK, SET, Spot, ValueChecks
 from appsec_review.review.verifier_facts import VerifierFacts, checks_row, objection_words, sole_answer
 from appsec_review.review.verifier_models import DISAGREES
@@ -119,19 +119,21 @@ def test_a_header_that_nobody_can_read_is_named_and_changes_no_decision():
     assert any(HEADER in text for text in _reasons(decision))
 
 
-def test_a_check_of_the_value_that_no_index_has_keeps_the_claim_open_without_another_round():
-    checks = ValueChecks(("Image::width",), (SPOT,), (ASKED,), frozenset({"src/load.c:12"}), hidden=(ASKED,))
+def test_a_check_that_no_index_has_is_named_and_neither_holds_the_claim_back_nor_starts_a_round():
+    checks = ValueChecks(("Image::width",), (SPOT,), (ASKED,), hidden=(ASKED,))
     relations = _supports("red")
-    decision = _decide(relations, _facts("confirmed", checks=checks))
-    assert decision.state is ClaimState.SUPPORTED
-    assert decision.checks_elsewhere == {"unread": [ASKED], "in_no_index": [ASKED]}
-    again = evaluate_reanalysis_eligibility(CLAIM, decision, relations, bounce_index=0, max_reanalysis_bounces=2,
-                                            open_requests=[{"question": "IsValidWidth"}])
-    assert (again.eligible, again.stop_reason) == (False, "only_unindexed_code_left")
-    # A claim that was not confirmed anyway is no confirmed one held back, but it says the same.
-    open_claim = _decide([item for item in relations if item.predicate is GUARD], _facts("confirmed", checks=checks))
-    assert open_claim.state is ClaimState.INSUFFICIENT_EVIDENCE and open_claim.checks_elsewhere is None
-    assert any(ASKED in text for text in _reasons(open_claim))
+    first, later = (_row(_answer(name, SLOT[0], "confirmed", position=position), **checks_row(found, {}))
+                    for position, (name, found) in enumerate((("v1", checks), ("v2", checks.after(())))))
+    waiting = _decide(relations, VerifierFacts.from_rows(SLOT, [first]))
+    assert waiting.state is ClaimState.SUPPORTED
+    assert waiting.checks_elsewhere == {"unread": ["src/load.c:12 in load"], "not_read": [ASKED]}
+    handed = VerifierFacts.from_rows(SLOT, [first, later])
+    decision = _decide(relations, handed)
+    assert decision.state is ClaimState.CONFIRMED and set(decision.checks_elsewhere) == {"not_read"}
+    assert set(decision.checks_elsewhere["not_read"]) == {ASKED, "src/load.c:12 in load"}
+    assert not checks_owed(decision, handed, handed=False) and any(ASKED in text for text in _reasons(decision))
+    # The check may still cover the place, so the claim isn't refuted by it and the ways in stay open.
+    assert checks.doubts()
 
 
 def test_a_place_that_a_later_round_got_and_did_not_read_is_a_named_gap():

@@ -419,9 +419,9 @@ neither returned nor stored nor given to the claimed code is listed too.
 
 Code that nobody can read, such as a missing header or a generated file, never keeps a claim from being confirmed and
 starts no round. It is named in the request and in the result (`checks_elsewhere.not_read`, with the gap "nobody could read
-this code"). The one exception is a function whose name says that it checks, that the shown code calls with the claimed value, and
-whose code is in no index: that is evidence for a check of this value, so the claim stays `supported` with that function
-named (`in_no_index`). No round is started for it either.
+this code"). That also holds for a function that the shown code calls to check the claimed value and whose code is in no
+index, as with checks generated during the build: it is named, and no round is started for it. It leaves the ways to the claimed
+code open, so a check elsewhere can't refute such a claim.
 
 Generated code is searched and shown when the syntax job recorded it (`generated_code: true`). When the type that holds the
 value is in a generated or other project header that is missing from the index, the request says so by name, and a check

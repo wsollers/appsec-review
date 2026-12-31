@@ -466,7 +466,6 @@ def test_pool_sizes_are_either_numbers_or_follow_capacity(options: dict[str, obj
     ({"objection": {"verifier": "verifier"}}, False),
     ({"row": DecidingRow.DIRECT_CONTRADICTION}, False),
     ({"handed": True}, False),
-    ({"in_no_index": ("src/limits.cpp:2 in check",)}, False),
     ({"unread": ()}, False),
 ])
 def test_checks_are_owed_once_while_they_can_still_decide_the_claim(change: dict[str, Any], owed: bool) -> None:
@@ -474,5 +473,5 @@ def test_checks_are_owed_once_while_they_can_still_decide_the_claim(change: dict
     adjudication = SimpleNamespace(
         deciding_row=change.get("row", DecidingRow.SUPPORTED), verifier_objection=change.get("objection"),
         verifier_panel={"outcome": outcome, "verifiers": [{"result": item} for item in results]} if results else None)
-    facts = VerifierFacts(unread=change.get("unread", ("src/limits.cpp:2 in check",)), in_no_index=change.get("in_no_index", ()))
+    facts = VerifierFacts(unread=change.get("unread", ("src/limits.cpp:2 in check",)))
     assert checks_owed(adjudication, facts, handed=change.get("handed", False)) is owed

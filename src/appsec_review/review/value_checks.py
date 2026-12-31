@@ -141,17 +141,17 @@ class ValueChecks:
                 if spot.place not in self.shown and not any(spot.line in lines.get(spot.path, ()) for lines in read)]
 
     def unread(self, *read: Lines) -> tuple[str, ...]:
-        """What keeps the claim from being confirmed: deciding places that nobody read, and a check that nobody can read.
+        """What keeps the claim from being confirmed: deciding places that nobody read and that a further round can show.
 
         A place that was handed over once and still wasn't read holds nothing back any more; ``gaps`` names it.
         """
         waiting = () if self.handed else self._waiting(read)
-        return tuple(dict.fromkeys((*(f"{spot.place} in {spot.function}" for spot in waiting), *self.hidden)))
+        return tuple(dict.fromkeys(f"{spot.place} in {spot.function}" for spot in waiting))
 
     def gaps(self, *read: Lines) -> tuple[str, ...]:
         """What nobody could read. It is said with the outcome, and doesn't change it."""
         waiting = self._waiting(read) if self.handed else ()
-        return tuple(dict.fromkeys((*self.absent, *(f"{spot.place} in {spot.function}" for spot in waiting))))
+        return tuple(dict.fromkeys((*self.hidden, *self.absent, *(f"{spot.place} in {spot.function}" for spot in waiting))))
 
     def due(self, *read: Lines) -> tuple[tuple[str, int, int], ...]:
         """The lines around the deciding places that nobody has read, for the next round."""

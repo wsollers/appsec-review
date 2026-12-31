@@ -233,17 +233,17 @@ void DrawRow(Image *pImage, unsigned char *pOut)
 """
 
 
-@pytest.mark.parametrize("more,held_back", [
+@pytest.mark.parametrize("more,named", [
     ({}, True),
     ({"src/rules.cpp": "bool IsValidWidth(int Width)\n{\n    return Width < 64;\n}\n"}, False),
     ({"src/rules.h": "#define IsValidWidth(Width) ((Width) < 64)\n"}, False),
     ({"src/draw.cpp": GUARDED.replace("IsValidWidth(pImage->m_Width)", "IsReady(pImage->m_Width)")}, False),
     ({"src/draw.cpp": GUARDED.replace("pImage->m_Width))", "pImage->m_Height))")}, False),
 ], ids=["its-code-is-in-no-index", "a-function-in-the-source", "a-macro-in-the-source", "no-name-of-a-check", "another-value"])
-def test_a_check_of_the_value_whose_code_is_in_no_index_holds_the_claim_back(more, held_back):
+def test_a_check_of_the_value_whose_code_is_in_no_index_is_named_and_holds_nothing_back(more, named):
     found = checks({"src/draw.cpp": GUARDED, **more}, at=("src/draw.cpp", 6, 6))
-    assert [("IsValidWidth" in text, "src/draw.cpp:4" in text) for text in found.unread()] == [(True, True)] * held_back
-    assert found.hidden == found.unread() and set(found.hidden) <= set(found.open) and found.due() == ()
+    assert [("IsValidWidth" in text, "src/draw.cpp:4" in text) for text in found.hidden] == [(True, True)] * named
+    assert set(found.hidden) <= {*found.gaps()} & {*found.open} and found.unread() == found.due() == ()
 
 
 PUT = "void Put(char *pOut, const char *pIn, int Size)\n{\n    copy_bytes(pOut, pIn, Size);\n}\n"
