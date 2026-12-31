@@ -1776,6 +1776,11 @@ _HOST_JOB_LIMIT_KEYS = {
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
     }),
 }
+# What the queries of the program store may use. A large program can need more than the default, if the host has it.
+_PROGRAM_QUERY_LIMIT_KEYS = frozenset({
+    "attempts", "max_memory_mb", "query_timeout_seconds", "query_total_timeout_seconds", "memory_wait_seconds",
+    "build_memory_mb", "build_timeout_seconds", "free_disk_mb", "database_growth_mb",
+})
 _RESULTS_REPO_PUSH_KEYS = frozenset(
     {
         "enabled",
@@ -2104,10 +2109,14 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_program_reachability":
-                    if not isinstance(jset, Mapping) or not jset or set(jset) - set(ABOUT_DATABASES):
-                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only {' and '.join(ABOUT_DATABASES)}")
+                    if not isinstance(jset, Mapping) or not jset or set(jset) - set(ABOUT_DATABASES) - _PROGRAM_QUERY_LIMIT_KEYS:
+                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only "
+                                         + ", ".join([*ABOUT_DATABASES, *sorted(_PROGRAM_QUERY_LIMIT_KEYS)]))
                     for lk, lv in jset.items():
-                        ABOUT_DATABASES[lk](lv)
+                        if lk in ABOUT_DATABASES:
+                            ABOUT_DATABASES[lk](lv)
+                        elif type(lv) is not int or lv <= 0:
+                            raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_linked_binary_index":
                     if not isinstance(jset, Mapping) or not jset or set(jset) - LINKED_BINARY_SETTINGS:
@@ -2270,7 +2279,7 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
                     jsettings.update(late)
                 elif job_id == "job_program_reachability":
-                    jsettings.update({name: list(value) for name, value in job_in["settings"].items()})
+                    jsettings.update({name: list(value) if name in ABOUT_DATABASES else value for name, value in job_in["settings"].items()})
                 elif job_id == "job_linked_binary_index":
                     jsettings.update(copy.deepcopy(dict(job_in["settings"])))
                 elif job_id == "job_project_build":

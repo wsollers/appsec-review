@@ -250,6 +250,22 @@ are meant for small programs and for programs with more than a million functions
 | `free_disk_mb` | 20480 | The job starts only with this much free space plus twice the size of the database. A query is stopped when half of it is left. |
 | `database_growth_mb` | 25600 | A query is stopped when CodeQL's working files have grown by this much. |
 
+A host can raise the limits, from `attempts` to `database_growth_mb` but not `wait_timeout_seconds`, in its private file
+`data/local-exclusions.toml`, also for a run that already started. In a program with more than a million functions `pointer_calls`
+can pass the default growth, and splitting it doesn't help, because every part still follows the data through the whole program.
+On Windows the container's own disk has to be larger too, and `D:` or wherever Docker keeps its data needs that much free space for
+each container that may run at once:
+
+```toml
+[jobs.job_codeql_analysis.settings.windows_analysis]
+disk_gb = 300        # default 120
+concurrency = 1
+
+[jobs.job_program_reachability.settings]
+database_growth_mb = 245760
+query_timeout_seconds = 14400
+```
+
 The databases of a run are done one after another.
 
 **Cost.** The job was run on two builds of one program, with 0.9 and 1.1 million functions and databases of 2.6 GB, with 4 threads
