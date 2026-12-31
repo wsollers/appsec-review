@@ -7429,7 +7429,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   check a submitted proof. No job calls it and no test covers it. Work stopped there on 2026-12-31 at the user's request.
   Not tried since the last change: the filter for helpers that touch memory (`USES_MEMORY`) on a finding that has such helpers, and the checker on proofs that cheat
   (`sorry`, a changed statement, `native_decide` outside `case_exists`).
+  The checker accepts what a program prints that has imported the submitted proof. Code in a submission can change that output, or add declarations without the kernel
+  check. `lean/determination/checker.py` already avoids this. This was found by reading the code and has not been tried.
 - **Scope:**
+  - Before the job is connected: judge a proof the way `lean/determination/checker.py` does (export the environment, compare the statement with the prepared one, replay
+    with both kernels). For every verdict, refuse a submission that brings its own code, including `macro_rules`, `macro`, `syntax` and `notation`. Test this with proofs that
+    cheat.
   - Tests with small invented C++ for `index`, `gather`, `pieces`, `statement` and `checker`.
   - A build step from `cpp_case_material` to LLVM IR that also picks the program to model.
   - One model call that picks the lines of the reported operation from the closed list of `statement.can_fail`. If it picks none, that is a named gap without a fallback.
@@ -7440,6 +7445,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   - Report text. Only `true` changes how a finding is shown; `false` and `unclear` never drop or downgrade one. It says that the function fails in the generated model for a
     stated input, that the way there in the real program is argued and challenged but not proven, that the compiled program was not run, whether the `_inner` theorem was used,
     and whether reachability is unknown. A missing build, an unsupported type, a timeout and a refused model call are named gaps.
+    It also lists the functions that the model knows only by name. For a `true`, the proof may choose what they return and change, so each of them is an assumption that has to be
+    stated and challenged.
 - **Done when:** a run over findings with known answers confirms none that is not real, each `true` concerns the reported failure, and a restart test shows that the switched-off
   job changes neither the job graph nor the input identity of an existing run.
 - **Refs:** `src/appsec_review/lean/confirmation/`, `src/appsec_review/lean/extract/`, `src/appsec_review/jobs/job_source_only_judgment/`, `review/issue_stream.py`
