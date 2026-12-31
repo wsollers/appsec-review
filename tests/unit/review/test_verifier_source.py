@@ -480,8 +480,8 @@ def test_a_debug_symbol_of_a_function_never_takes_its_lines_away(tmp_path, reque
 def test_lines_that_are_dropped_on_the_way_are_named(tmp_path, monkeypatch):
     monkeypatch.setattr("appsec_review.review.cells.sanitize_retrieval_response",
                         lambda tool, response, **_: {**response, "results": []})
-    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256, entities=("asr:symbol:" + "a" * 64,),
-                       scanner_blind=True,
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256,
+                       entities=("asr:symbol:" + "a" * 64,), scanner_blind=True,
                        tools=("find", "search", "read_excerpt", "read_source"))
     infer = ScriptedInfer(retrieve(ASKS), final(LEAD))
     run(tmp_path, infer, core=CellCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
@@ -506,6 +506,32 @@ def test_a_verifier_reads_the_rest_of_a_long_line(tmp_path, request_, status):
     assert answer["status"] == status
     if status == "ok":
         assert answer["results"][0]["excerpt"] == "1| last();"
+
+
+class FunctionGraphCore(CellCore):
+    """A core whose first row for each function is from the code graph, as in every run with one."""
+
+    def find(self, *, kind, path=None, name=None, indexes=None, **_):
+        found = super().find(kind=kind, path=path, name=name)
+        if kind == "symbol":
+            found["results"] = [{**row, **more} for row in found["results"] for more in (
+                {"index": "graph"}, {"identity": f"symbol:z:{row['name']}", "index": "analysis"})
+                if indexes is None or more["index"] in indexes]
+        return found
+
+
+@pytest.mark.parametrize(("indexes", "shown"), [
+    (("analysis", "graph", "source"), "symbol:z:on_packet"),
+    (("graph", "source"), "source_file:src/net.cpp"),
+], ids=["also-in-another-index", "in-no-other-index"])
+def test_the_graph_row_of_a_function_never_takes_its_lines_away(tmp_path, indexes, shown):
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256,
+                       entities=("asr:symbol:" + "a" * 64,), scanner_blind=True, indexes=indexes,
+                       graph_scopes=("scope-1",), tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(ASKS), final(LEAD))
+    run(tmp_path, infer, core=FunctionGraphCore(), cap=asked, cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert [row["identity"] for row in answer["results"]] == [shown] and answer["results"][0]["excerpt"]
 
 
 @pytest.mark.parametrize("request_", [

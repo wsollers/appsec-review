@@ -56,7 +56,7 @@ from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
-from appsec_review.graph.contract import QUERY_CODE_GRAPH
+from appsec_review.graph.contract import GRAPH_INDEX, QUERY_CODE_GRAPH
 from appsec_review.retrieval import short_rows
 from appsec_review.retrieval.neighborhood import QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.retrieval.short_rows import SHORT_MODES
@@ -2374,7 +2374,11 @@ def _read_source(core: Any, tool: str, parameters: Mapping[str, Any], capability
     if tool == READ_SOURCE_TOOL:
         if reader is None:
             raise RetrievalGap("the source snapshot can't be read")
-        response = reader.answer(parameters, indexes=capability.indexes, max_lines=max_window_lines, room=room)
+        # Where graph rows are bound to a scope, one is judged by the rest of its row, which this answer doesn't have:
+        # named after it, the lines would be dropped with it.
+        bound = capability.graph_scopes or capability.read_view_sha256 is None
+        indexes = tuple(name for name in capability.indexes if not bound or name != GRAPH_INDEX) or ("source",)
+        response = reader.answer(parameters, indexes=indexes, max_lines=max_window_lines, room=room)
     else:
         response = core.read_excerpt(**dict(parameters))
         rows = response.get("results")
