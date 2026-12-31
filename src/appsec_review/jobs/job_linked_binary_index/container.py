@@ -78,13 +78,16 @@ def run(binary: Binary, settings: LinkedBinarySettings, folder: Path, *, unit_id
             "create", "--pull=never", "--platform", "windows/amd64", "--name", name,
             "--label", f"appsec-review.unit={unit_id}", f"--isolation={settings.isolation}", f"--network={settings.docker_network}",
             "--storage-opt", f"size={disk_gb}G", "--restart=no", f"--cpu-count={settings.threads}", f"--memory={settings.memory_mb}m",
-            "--mount", f"type=volume,target={_WORK}", "--entrypoint", windows_runtime.GUEST_PYTHON, settings.docker_image_id,
+            "--mount", f"type=volume,target={_WORK}", "--entrypoint", windows_runtime.GUEST_PYTHON, settings.docker_image_id, "-I",
             rf"{windows_runtime.GUEST_SCRATCH}\{index_runner.STAGED}\{Path(index_runner.__file__).name}",
             windows_runtime.GUEST_SCRATCH, _WORK).decode("ascii").strip()
         if not _ID.fullmatch(container_id):
             raise ValueError("Windows Docker did not return a container ID")
-        inputs = [request, *PROGRAMS, binary.image.path, binary.symbols.path]
-        windows_runtime._send(client, container_id, [(path, f"{index_runner.STAGED}/{path.name}") for path in inputs])
+        # The build chose the names of its files, so they get others, in a folder without programs.
+        windows_runtime._send(client, container_id, [
+            *((path, f"{index_runner.STAGED}/{path.name}") for path in (request, *PROGRAMS)),
+            (binary.image.path, f"{index_runner.TARGET}/{index_runner.IMAGE_FILE}"),
+            (binary.symbols.path, f"{index_runner.TARGET}/{index_runner.SYMBOLS_FILE}")])
         client.checked("start", container_id)
         started(name)
         limit = wait_seconds + settings.timeout_seconds + _READING_SECONDS

@@ -25,8 +25,10 @@ class Container:
         self.staged = self.scratch / runner.STAGED
         self.staged.mkdir(parents=True)
         self.work.mkdir()
-        (self.staged / "app.exe").write_bytes(BINARY)
-        (self.staged / "app.pdb").write_bytes(SYMBOLS)
+        self.binary, self.symbols = (self.scratch / runner.TARGET / name for name in (runner.IMAGE_FILE, runner.SYMBOLS_FILE))
+        self.binary.parent.mkdir()
+        self.binary.write_bytes(BINARY)
+        self.symbols.write_bytes(SYMBOLS)
         self.tool = Tool(folder / "tool")
         self.tool.change(index=str(small_index(folder / "made", sha256(BINARY), sha256(SYMBOLS))))
         self.request = {"tool": str(self.tool.path), "tool_sha256": self.tool.sha256, "binary": "app.exe", "symbols": "app.pdb",
@@ -59,7 +61,7 @@ def test_the_tool_reads_the_binary_and_a_recording_of_its_index_is_kept(containe
     assert found["index_bytes"] > found["recording_bytes"] == container.recording.stat().st_size
     assert found["counts"]["sites"] == len(list(RecordedIndex(container.recording).sites())) == 1
     words, environment = container.tool.asked
-    assert words == ["export", "--mode", "audit", "--image", str(container.staged / "app.exe"), "--debug", str(container.staged / "app.pdb"),
+    assert words == ["export", "--mode", "audit", "--image", str(container.binary), "--debug", str(container.symbols),
                      "--output", str(container.work / "index"), "--threads", "6", "--timings", "phases"]
     assert environment["TEMP"] == environment["TMP"] == str(container.work / "tmp")
 
@@ -164,11 +166,15 @@ def test_too_little_memory_to_read_the_index_is_named_as_that(container, monkeyp
     assert container.run()["outcome"] == runner.TOO_LITTLE_MEMORY
 
 
-def test_it_runs_without_the_application(container):
+def test_it_runs_without_the_application_and_loads_no_module_of_the_build(container, tmp_path):
     for module in (runner, pack_runner, batch_export, peelf_index, recorded_index):
         shutil.copyfile(module.__file__, container.staged / Path(module.__file__).name)
     (container.staged / runner.REQUEST).write_text(json.dumps(container.request))
-    done = subprocess.run([sys.executable, "-S", str(container.staged / "index_runner.py"), str(container.scratch), str(container.work)],
-                          env={"PATH": "/usr/bin"}, cwd=container.scratch, capture_output=True, text=True, timeout=60)
+    planted = tmp_path / "started"
+    for folder in (container.binary.parent, container.work):
+        for name in ("pack_runner", "peelf_index", "hashlib"):
+            (folder / f"{name}.py").write_text(f"open({str(planted)!r}, 'w')\nraise SystemExit(9)\n")
+    done = subprocess.run([sys.executable, "-I", "-S", str(container.staged / "index_runner.py"), str(container.scratch), str(container.work)],
+                          env={"PATH": "/usr/bin", "PYTHONPATH": str(container.binary.parent)}, cwd=container.binary.parent, capture_output=True, text=True, timeout=60)
     assert (done.returncode, done.stdout.strip()) == (0, "indexed"), done.stderr
-    assert container.recording.is_file()
+    assert container.recording.is_file() and not planted.exists()

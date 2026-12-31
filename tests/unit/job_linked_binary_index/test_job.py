@@ -48,9 +48,18 @@ def test_the_container_has_no_network_and_the_index_stays_in_a_volume_of_its_own
     (create,) = [words for words in build.docker.commands if words[0] == "create"]
     assert {"--network=offline", "--isolation=process", "--memory=8192m", "--cpu-count=6", "--pull=never", "--restart=no"} <= set(create)
     assert create[create.index("--mount") + 1] == r"type=volume,target=C:\work"
-    assert create[create.index("--entrypoint") + 2:] == (IMAGE, r"C:\scratch\linked\index_runner.py", r"C:\scratch", r"C:\work")
+    assert create[create.index("--entrypoint") + 2:] == (IMAGE, "-I", r"C:\scratch\linked\index_runner.py", r"C:\scratch", r"C:\work")
     assert not [word for word in create if "bind" in word] and build.docker.removed == [True]
     assert not list(build.root.rglob("index.sqlite"))
+
+
+def test_files_of_the_build_never_lie_where_python_looks_for_modules(build):
+    build.linked("pack_runner", ONE)    # the name of a module that the program in the container imports
+    staged = {}
+    build.docker.before = lambda _name: staged.update(
+        {folder: {path.name for path in (build.docker.folder / "guest" / folder).iterdir()} for folder in ("linked", "target")})
+    assert outcomes(build.go()) == {"pack_runner.dll": "indexed"}
+    assert staged == {"linked": {"request.json", *(path.name for path in container.PROGRAMS)}, "target": {"image.bin", "image.pdb"}}
 
 
 def test_an_index_with_gaps_is_used_and_named(build):

@@ -3,8 +3,9 @@
 
 Only the standard library is used. The host puts this file into ``C:\\scratch\\linked`` together with ``peelf_index.py`` and
 ``recorded_index.py`` (the readers of the index), ``pack_runner.py`` and ``batch_export.py`` (process control, memory of the
-host), ``request.json``, the binary and its PDB. The index itself is far too large to copy, so it stays in ``C:\\work`` and
-goes away with the container.
+host) and ``request.json``. The binary and its PDB lie in ``C:\\scratch\\target`` under fixed names, so that Python never takes a
+file of the build for a module. The index itself is far too large to copy, so it stays in ``C:\\work`` and goes away with the
+container.
 
 The exit code is 0 even if something failed, because the host copies the results only then. ``result.json`` says how it ended.
 """
@@ -27,11 +28,14 @@ if __package__:
     from appsec_review.jobs.job_program_reachability import pack_runner
     from appsec_review.reachability import peelf_index, recorded_index
 else:
+    # Python is started with -I, so it looks for modules only in its own library and in this folder.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import pack_runner  # type: ignore[no-redef]
     import peelf_index  # type: ignore[no-redef]
     import recorded_index  # type: ignore[no-redef]
 
 STAGED = "linked"
+TARGET, IMAGE_FILE, SYMBOLS_FILE = "target", "image.bin", "image.pdb"
 OUTPUT = "output"
 REQUEST, RESULT, RECORDING = "request.json", "result.json", "recorded-index.jsonl.gz"
 SCHEMA = 3
@@ -91,13 +95,14 @@ def _environment(work: Path) -> dict[str, str]:
     return {**kept, "TEMP": str(temporary), "TMP": str(temporary)}
 
 
-def index(request: Mapping[str, Any], staged: Path, work: Path, output: Path) -> dict[str, Any]:
+def index(request: Mapping[str, Any], target: Path, work: Path, output: Path) -> dict[str, Any]:
     """Facts about a finished export. Raises ``Failed`` with what is known if there is none."""
     facts = _tool(request)
-    binary, symbols = staged / request["binary"], staged / request["symbols"]
-    for path, expected in ((binary, request["binary_sha256"]), (symbols, request["symbols_sha256"])):
+    binary, symbols = target / IMAGE_FILE, target / SYMBOLS_FILE
+    for path, name, expected in ((binary, request["binary"], request["binary_sha256"]),
+                                 (symbols, request["symbols"], request["symbols_sha256"])):
         if (found := _sha256(path)) != expected:
-            raise Failed(WRONG_INPUT, f"{path.name} arrived with the SHA-256 {found}, not {expected}", **facts)
+            raise Failed(WRONG_INPUT, f"{name} arrived with the SHA-256 {found}, not {expected}", **facts)
     free = shutil.disk_usage(work).free // pack_runner.MIB
     facts["free_disk_mb"] = free
     if free < request["disk_mb"]:
@@ -146,7 +151,7 @@ def run(scratch: Path, work: Path) -> int:
     output.mkdir()
     try:
         request = json.loads((staged / REQUEST).read_text(encoding="utf-8"))
-        result = {"outcome": INDEXED, "reason": "", **index(request, staged, work, output)}
+        result = {"outcome": INDEXED, "reason": "", **index(request, scratch / TARGET, work, output)}
     except Failed as exc:
         result = {"outcome": exc.outcome, "reason": exc.reason[:1000], **exc.facts}
     except Exception as exc:

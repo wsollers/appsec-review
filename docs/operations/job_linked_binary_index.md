@@ -143,7 +143,8 @@ By default there is no limit. `binaries` and `max_binaries` choose fewer.
 #### How one binary is read
 
 1. A new container gets the binary, the PDB and the review's own small programs, which check the hashes, the free disk space and
-   the free memory first. If one is wrong, the tool isn't started.
+   the free memory first. If one is wrong, the tool isn't started. The two files of the build lie in a folder of their own under
+   fixed names, and Python runs isolated (`-I`), so it can't load one of them as a module.
 2. `peelf-index export --mode audit` writes its index to a volume of the container. For a large program it is more than 10 GB.
 3. In the same container the index is read once, and everything that the evidence needs goes into one packed file, the recording.
 4. The recording and a short result are copied out. The container is removed, and the volume with the index too.
