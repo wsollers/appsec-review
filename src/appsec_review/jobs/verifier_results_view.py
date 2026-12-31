@@ -7,16 +7,26 @@ read. Its reports say that one verifier checked the claims.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.jobs.bound_artifacts import read_bound_json
-from appsec_review.review.models import IntegrityError
+from appsec_review.review.models import IntegrityError, Predicate
 from appsec_review.review.verifier_facts import objection_of, unread_of
-from appsec_review.review.verifier_models import DISAGREES, RESULT_WORDS, UNCHECKED, UNCHECKED_WORDS, UNREAD_WORDS, VerifierSlot
-from appsec_review.review.verifier_pair import JOINT_OUTCOMES, PanelOutcome, panel_counts, panel_of
+from appsec_review.review.verifier_models import (
+    DISAGREES,
+    RESULT_WORDS,
+    UNCHECKED,
+    UNCHECKED_WORDS,
+    UNREAD_WORDS,
+    VerifierSlot,
+    finding_words,
+    machine_check_missing,
+)
+from appsec_review.review.verifier_pair import JOINT_OUTCOMES, PanelOutcome, machine_check_words, panel_counts, panel_of
 from appsec_review.runtime.artifacts import completed_instances
 
 FILE_NAME = "verifier-results.json"
@@ -25,7 +35,7 @@ SCHEMA = "appsec-review/verifier-results/1"
 TITLE = "Not confirmed by all verifiers"
 NOTE = ("Every claim is checked by all verifiers, and only a claim that all of them confirmed for the same fault is an "
         "issue. The claims here are neither confirmed nor refuted. A claim they all confirmed where no machine check "
-        "could judge the missing bound is in the verification backlog.")
+        "could judge the missing bound is not here: it has a list of its own.")
 TITLE_ONE = "Not confirmed by the verifier"
 NOTE_ONE = ("One verifier checked the claims. It rejects the claims here, or left code unread where their value comes "
             "in. They are neither confirmed nor refuted: nothing proves that the verifier is right.")
@@ -42,6 +52,13 @@ OUTCOME_WORDS = {
     CHECK_UNREAD: UNREAD_WORDS,
 }
 HEADINGS = ("Claim", "Result", "What each verifier said")
+UNCHECKED_LIST = "confirmed_unchecked"
+UNCHECKED_TITLE = "Confirmed by all verifiers, automatic check incomplete"
+UNCHECKED_NOTE = ("Every verifier confirmed each of these claims, and for the same fault. The automatic check could not tell "
+                  "whether the bound is really missing. The claims are likely real, but they are not counted as "
+                  "confirmed issues. A person should look at them first.")
+NOT_RECORDED = "not recorded in this run"
+_PLACES_SHOWN = 6
 
 
 def _open_result(row: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -62,6 +79,40 @@ def _open_result(row: Mapping[str, Any]) -> dict[str, Any] | None:
     return found if found is None or found["outcome"] != CHECK_UNREAD else {**found, "unread": unread}
 
 
+def _places(verifiers: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Where the verifiers see the fault: first what most of them cite, and a line before a whole function."""
+    cited = [{(_place(item["locator"]), item["predicate"] == Predicate.AFFECTED_CONSTRUCT.value)
+              for item in verifier["supports"]} for verifier in verifiers]
+    at_fault = any(fault for places in cited for _place_text, fault in places)
+    votes = Counter(place for places in cited for place in {text for text, fault in places if fault or not at_fault})
+
+    def order(place: str) -> tuple[int, int, str]:
+        start, _, end = place.rpartition(":")[2].partition("-")
+        return -votes[place], int(end) - int(start) if start.isdigit() and end.isdigit() else 0, place
+
+    return sorted(votes, key=order)
+
+
+def _unchecked(row: Mapping[str, Any], ship_block: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What a person needs to judge a claim that every verifier confirmed and no machine check could judge.
+
+    ``None`` for every other claim. A duplicate or a claim out of scope keeps the verifiers' joint result, but its own
+    state says that it is no separate problem.
+    """
+    panel = panel_of(row)
+    if (panel is None or panel["outcome"] != UNCHECKED or row.get("state") != "supported"
+            or any(item["result"] != "confirm" for item in panel["verifiers"])):
+        return None
+    rated = ship_block or {}
+    return {
+        "severity": {"rating": rated.get("technical_severity"), "floor": rated.get("technical_severity_floor"),
+                     "ceiling": rated.get("technical_severity_ceiling")},
+        "places": _places(panel["verifiers"]),
+        "verifiers": [dict(item) for item in panel["verifiers"]],
+        "reason": machine_check_words([item.get("machine_check") for item in panel["verifiers"]]),
+    }
+
+
 def needed(slots: Sequence[VerifierSlot], *rows: Iterable[Mapping[str, Any]]) -> bool:
     """Whether a review writes the document: always with several verifiers, else when it has a claim to list."""
     return len(slots) > 1 or any(_open_result(row) is not None for part in rows for row in part)
@@ -69,12 +120,18 @@ def needed(slots: Sequence[VerifierSlot], *rows: Iterable[Mapping[str, Any]]) ->
 
 def build(*, run_id: str, ledger_head_sha256: str, slots: Sequence[VerifierSlot],
           adjudications: Iterable[Mapping[str, Any]], titles: Mapping[str, str],
-          club: Iterable[Mapping[str, Any]] = (), chains: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
-    """The document of one review: the count of each joint result, and every claim without a joint one."""
+          club: Iterable[Mapping[str, Any]] = (), chains: Iterable[Mapping[str, Any]] = (),
+          ship_block_of: Callable[[str], Mapping[str, Any] | None] = lambda _claim_id: None) -> dict[str, Any]:
+    """The document of one review: the count of each joint result, every claim without a joint one, and every claim
+    that all verifiers confirmed without a machine check. ``ship_block_of`` has the severity of a claim's finding."""
     sources = {"review": [(row, titles.get(str(row["claim_id"]), "")) for row in adjudications],
                "independent_club": [(row, str(row.get("statement") or "")) for row in club]}
     rows = [{"source": source, "claim_id": row["claim_id"], "title": title, **found}
             for source, items in sources.items() for row, title in items if (found := _open_result(row)) is not None]
+    unchecked = [{"source": source, "claim_id": row["claim_id"], "title": title, **found}
+                 for source, items in sources.items() for row, title in items
+                 if machine_check_missing(panel_of(row))
+                 and (found := _unchecked(row, ship_block_of(row["claim_id"]))) is not None]
     counts = {source: panel_counts(row for row, _title in items) for source, items in sources.items()}
     if len(slots) < 2:
         counts = {source: dict(sorted(Counter(str(row["outcome"]) for row in rows if row["source"] == source).items()))
@@ -87,6 +144,7 @@ def build(*, run_id: str, ledger_head_sha256: str, slots: Sequence[VerifierSlot]
                           if row["status"] == "insufficient_evidence"
                           and any("verifiers " in str(text) for text in row["limitations"])],
         "claims": sorted(rows, key=lambda row: (row["source"], row["claim_id"])),
+        UNCHECKED_LIST: sorted(unchecked, key=lambda row: (row["source"], row["claim_id"])),
     }
 
 
@@ -138,6 +196,7 @@ def summary_lines(document: Mapping[str, Any]) -> list[tuple[str, str]]:
         always |= {"confirmed", "refuted"}
     else:       # one verifier, or a risk exception hides a claim: only the listed ones can be counted
         counts = Counter(str(row["outcome"]) for row in document["claims"])
+        counts[UNCHECKED] = len(document.get(UNCHECKED_LIST) or ())
     lines += [(words[0].upper() + words[1:], str(counts[name])) for name, words in OUTCOME_WORDS.items()
               if counts[name] or name in always]
     if document["attack_chains"]:
@@ -167,9 +226,69 @@ def table_rows(document: Mapping[str, Any]) -> list[tuple[str, str, str]]:
                         *(f"not read: {place}" for place in row.get("unread") or ())])) for row in rows]
 
 
+def _severity_order(row: Mapping[str, Any]) -> tuple[int, str]:
+    rated = row["severity"]
+    value = rated["rating"] or rated["ceiling"]
+    return (SEVERITY_LEVELS.index(value) if value in SEVERITY_LEVELS else len(SEVERITY_LEVELS)), str(row["claim_id"])
+
+
+def unchecked_rows(document: Mapping[str, Any] | None, packages: Iterable[Mapping[str, Any]] = (),
+                   left_out: Collection[str] = ()) -> list[dict[str, Any]]:
+    """The claims for the list ``UNCHECKED_TITLE``, the most severe first.
+
+    ``packages`` are the report's own rows of unconfirmed findings. A run from before the list existed has only those.
+    ``left_out`` are claims that the report shows elsewhere for a reason of their own.
+    """
+    listed = None if document is None else document.get(UNCHECKED_LIST)
+    if listed is None:
+        listed = [{"source": None, "claim_id": item["claim_id"], "title": item.get("title") or "",
+                   "severity": {"rating": block.get("technical_severity"), "floor": block.get("technical_severity_floor"),
+                                "ceiling": block.get("technical_severity_ceiling")},
+                   "places": [], "verifiers": None, "said": finding_words(item.get("independence") or {}), "reason": None}
+                  for item in packages if item.get("label") == UNCHECKED for block in (item.get("ship_block") or {},)]
+    return sorted((dict(row) for row in listed if row["claim_id"] not in left_out), key=_severity_order)
+
+
+def _severity_words(rated: Mapping[str, Any]) -> str:
+    if rated["rating"]:
+        return str(rated["rating"])
+    if rated["floor"] and rated["ceiling"]:
+        return f"not rated yet, between {rated['floor']} and {rated['ceiling']}"
+    return "not rated"
+
+
+def unchecked_facts(row: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """One claim of the list as named values, for any format."""
+    places, more = row["places"][:_PLACES_SHOWN], len(row["places"]) - _PLACES_SHOWN
+    return [
+        ("Claim", f"{row['claim_id']}{' (independent club)' if row['source'] == 'independent_club' else ''}"),
+        ("Severity", _severity_words(row["severity"])),
+        ("Place", (", ".join(places) + (f" and {more} more" if more > 0 else "")) or NOT_RECORDED),
+        *((f"Verifier {number}", verifier_words(item)) for number, item in enumerate(row["verifiers"] or (), 1)),
+        *((("Verifiers", row["said"]),) if row["verifiers"] is None else ()),
+        ("Automatic check", row["reason"] or f"machine check missing; the exact reason is {NOT_RECORDED}"),
+    ]
+
+
+def unchecked_total(rows: Sequence[Mapping[str, Any]]) -> str:
+    """Their number for a report's summary."""
+    return f"{len(rows)}{' (likely real, not counted as confirmed issues; look at them first)' if rows else ''}"
+
+
+def unchecked_left_out(document: Mapping[str, Any] | None, rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """How many claims with this result are not on the list; ``None`` when all are, or when nobody can tell."""
+    if document is None or "counts" not in document or UNCHECKED_LIST not in document:
+        return None
+    count = sum(part.get(UNCHECKED, 0) for part in document["counts"].values()) - len(rows)
+    return (f"{count} more with the same result {'is' if count == 1 else 'are'} not listed here: a duplicate, out of scope, "
+            "or refuted by a Lean proof.") if count > 0 else None
+
+
 def chain_lines(document: Mapping[str, Any]) -> list[str]:
     return [f"attack chain {row['chain_id']}: {'; '.join(row['limitations'])}" for row in document["attack_chains"]]
 
 
-__all__ = ["CHECK_UNREAD", "FILE_NAME", "HEADINGS", "NOTE", "SCHEMA", "TITLE", "VERIFIER_DISAGREES", "build", "certified",
-           "chain_lines", "needed", "note", "published", "summary_lines", "table_rows", "title"]
+__all__ = ["CHECK_UNREAD", "FILE_NAME", "HEADINGS", "NOTE", "SCHEMA", "TITLE", "UNCHECKED_LIST", "UNCHECKED_NOTE",
+           "UNCHECKED_TITLE", "VERIFIER_DISAGREES", "build", "certified", "chain_lines", "needed", "note", "published",
+           "summary_lines", "table_rows", "title", "unchecked_facts", "unchecked_left_out", "unchecked_rows",
+           "unchecked_total"]

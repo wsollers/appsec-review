@@ -228,9 +228,7 @@ class PanelDecision:
         """The named gap of a claim that all verifiers confirmed and no machine check could judge."""
         if self.outcome is not PanelOutcome.CONFIRMED_UNCHECKED:
             return None
-        if any(item.machine_check is BoundCheck.INCONCLUSIVE for item in self.verdicts):
-            return "machine check missing: the recorded guard data does not settle whether a check bounds the access"
-        return "machine check missing: no recorded guard or range fact is tied to the access itself"
+        return machine_check_words(item.machine_check for item in self.verdicts)
 
     def to_json(self) -> dict[str, Any]:
         return {"rule": DECISION_RULE_VERSION, "outcome": self.outcome.value, "verifiers_required": len(self.verdicts),
@@ -238,6 +236,13 @@ class PanelDecision:
                 "distinct_from_finders": self.distinct_from_finders,
                 "same_fault": None if self.same_fault is None else dict(self.same_fault),
                 "verifiers": [item.to_json() for item in self.verdicts]}
+
+
+def machine_check_words(checks: Iterable[Any]) -> str:
+    """Why no machine check judged a bound, from the ``machine_check`` of each verdict or of its published row."""
+    if BoundCheck.INCONCLUSIVE in checks:
+        return "machine check missing: the recorded guard data does not settle whether a check bounds the access"
+    return "machine check missing: no recorded guard or range fact is tied to the access itself"
 
 
 def _citation(relation: EvidenceRelation) -> dict[str, str]:

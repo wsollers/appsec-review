@@ -52,6 +52,7 @@ from .review_scope import issue_box, owasp_box, rating_fields, rating_label, sum
 from .technical_evidence import attack_path, citations, provider_scores, source_location, standards
 from .text import clean, metric_text
 from .tokens import BoxKind, STATUS_TONES
+from .unchecked_claims import left_out_note, listed_claims
 from .workbench_html import render_workbench_html
 
 # The schema's renderer-family identifier is unchanged; the measured source/template hashes
@@ -492,6 +493,8 @@ def _summary_blocks(
         Para(f"{counts['total']} finding packages: {counts['publishable']} publishable confirmed findings; "
              f"{counts['verification_backlog']} verification backlog; {counts['withheld']} withheld. "
              "Support alone does not establish a finding. Withholding is not a refutation."),
+        *([Para(f"{verifier_results_view.UNCHECKED_TITLE}: {verifier_results_view.unchecked_total(unchecked)}.")]
+          if (unchecked := listed_claims(report)) else ()),
         *([Para(f"Before vetting: {before}.")] if (before := summary_line(report)) else ()),
         Para(f"Selected outcomes across {accounting.get('claims_total', 'N/A')} recorded claims. "
              f"Insufficient evidence: {states.get('insufficient_evidence', 'N/A')}. "
@@ -576,6 +579,20 @@ def _source_only_box(document: Mapping[str, Any]) -> Box:
     if gaps:
         items.append(_bullets(gaps))
     return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, source_only_view.TITLE, items=tuple(items))
+
+
+def _unchecked_blocks(report: Mapping[str, Any]) -> list[Any]:
+    """The claims that all verifiers confirmed and no machine check could judge, next to the confirmed findings."""
+    rows = listed_claims(report)
+    if not rows:
+        return []
+    left_out = left_out_note(report, rows)
+    return [
+        Heading(1, verifier_results_view.UNCHECKED_TITLE, "confirmed-unchecked"),
+        Para(verifier_results_view.UNCHECKED_NOTE),
+        *((Para(left_out, muted=True),) if left_out else ()),
+        *(Box(BoxKind.CLAIM, clean(row["title"] or row["claim_id"]), items=(_fields(row["facts"]),)) for row in rows),
+    ]
 
 
 def _verifier_box(document: Mapping[str, Any]) -> Box:
@@ -879,6 +896,7 @@ def executive_document(
     if not report["findings"]:
         blocks.append(Box(BoxKind.GAP, "No publishable confirmed findings", items=(
             Para("No finding package is publishable as confirmed. " + NOT_CLEAN),)))
+    blocks += _unchecked_blocks(report)
     blocks += _backlog_blocks(report)
     blocks += _set_apart_blocks(report, ordered_rows, by_claim)
     blocks += _attachment_blocks(report)
@@ -953,6 +971,7 @@ def render_executive_html(
         not_clean_notice=NOT_CLEAN,
         ordered_confirmed=ordered_rows,
         summary_blocks=_summary_blocks(report_view, ordered_rows),
+        unchecked_blocks=_unchecked_blocks(report_view),
         backlog_blocks=_backlog_blocks(report_view),
         attachment_blocks=_attachment_blocks(report_view),
         coverage_blocks=_coverage_blocks(report_view, normalized_dossiers),

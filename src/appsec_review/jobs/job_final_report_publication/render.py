@@ -40,6 +40,7 @@ from appsec_review.reporting.review_scope import (
     issue_markdown, owasp_markdown, rating_fields, rating_label, summary_line,
 )
 from appsec_review.reporting.text import metric_text
+from appsec_review.reporting.unchecked_claims import left_out_note, listed_claims
 from appsec_review.reporting.executive_posture import (
     SUPPLY_CHAIN_REACHABILITY_REASON,
     build_attack_chain_cards,
@@ -518,6 +519,19 @@ def _source_only_lines(document: Mapping[str, Any] | None) -> list[str]:
     return [*lines, ""]
 
 
+def _unchecked_lines(report: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The claims that all verifiers confirmed and no machine check could judge, next to the confirmed findings."""
+    if not rows:
+        return []
+    lines = [f"## {verifier_results_view.UNCHECKED_TITLE}", "", verifier_results_view.UNCHECKED_NOTE, ""]
+    if left_out := left_out_note(report, rows):
+        lines += [left_out, ""]
+    for index, row in enumerate(rows, 1):
+        lines += [f"### {index}. {plain(row['title'] or row['claim_id'])}", "",
+                  *(f"- {label}: {plain(text)}" for label, text in row["facts"]), ""]
+    return lines
+
+
 def _verifier_lines(document: Mapping[str, Any] | None) -> list[str]:
     """The claims on which the verifiers have no joint result, apart from the findings."""
     if document is None:
@@ -694,6 +708,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
         lines += [f"## {NOTICE_TITLE}", "", *(f"- {plain(text)}" for text in notice_lines(report)),
                   f"- Details of the Lean run: [{PAGE_MARKDOWN}]({PAGE_MARKDOWN}), [{PAGE_HTML}]({PAGE_HTML})", ""]
     unchecked = verifier_models.unchecked_count(report["verification_backlog"])
+    unchecked_claims = listed_claims(report)
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "
               f"medium {sev['medium']}, low {sev['low']}, unrated {sev['unrated']}; "
@@ -709,6 +724,8 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               f"{counts['verification_backlog']} verification backlog ({'not confirmed' if unchecked else 'unconfirmed'}) + "
               f"{counts['withheld']} withheld",
               *([f"  - {unchecked}"] if unchecked else []),
+              *([f"- {verifier_results_view.UNCHECKED_TITLE.lower()}: "
+                 f"{verifier_results_view.unchecked_total(unchecked_claims)}"] if unchecked_claims else []),
               *([f"- before vetting: {plain(before)}"] if (before := summary_line(report)) else []),
               f"- ship-block status counts under {code(block['policy'])}: {_counts(block['by_status'])}",
               f"  - lead lane: {_counts(block['by_lane']['lead'])}",
@@ -722,6 +739,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += _dimensions(radar)
     lines += _roadmap(report)
     lines += _marked_section("Findings (confirmed)", report["findings"], settings, "No confirmed finding packages are publishable.")
+    lines += _unchecked_lines(report, unchecked_claims)
     lines += ["## Attack chains", "", f"Status {code(report['attack_chains']['status'])}: {plain(report['attack_chains']['reason'])}"]
     chain_cards = report.get("attack_chain_cards")
     if chain_cards is None:
