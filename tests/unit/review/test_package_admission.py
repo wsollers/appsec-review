@@ -12,6 +12,7 @@ import pytest
 
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.jobs.job_inference_security_review import teams
+from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.review import streaming_pipeline
 from appsec_review.review.models import Role
 from appsec_review.review.value_checks import CHECK, Spot
@@ -169,7 +170,7 @@ def test_one_more_look_at_a_left_out_check_never_waits_for_the_memory_of_its_own
     monkeypatch.setattr(teams, "_hand_over_checks", handing_over)
     monkeypatch.setattr(teams, "_on_streaming_verify_refute", verified)
     document = current.run(200)
-    assert document["counts"]["claims"] == PACKAGES
+    assert document["counts"]["claims"] == 1  # All packages ask about the same function.
     assert [package for package, _claim in handed] == IN_ORDER
     assert looked == [(package, True) for package in IN_ORDER]  # Its place was kept until that round was over.
     assert current.order == IN_ORDER and current.most_open == 1 and not current.open
@@ -188,7 +189,11 @@ def test_memory_that_something_else_gives_back_opens_the_next_package(lane) -> N
 
 def test_a_failed_package_gives_its_memory_back(lane, monkeypatch) -> None:
     current = lane("failed")
-    monkeypatch.setattr(teams, "_red_cells", lambda *_args: 1 / 0)
+
+    def without_an_index(*_args):
+        raise RetrievalGap("no index for this package")
+
+    monkeypatch.setattr(teams, "_red_cells", without_an_index)
     document = current.run(200)
     assert current.order == IN_ORDER
     assert document["counts"]["claims"] == 0 and not current.model.requests
