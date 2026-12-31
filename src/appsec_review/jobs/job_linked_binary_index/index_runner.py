@@ -99,7 +99,7 @@ def index(request: Mapping[str, Any], staged: Path, work: Path, output: Path) ->
     folder, started = work / "index", time.monotonic()
     code, reason, limit = pack_runner._run(
         [request["tool"], "export", "--mode", "audit", "--image", str(binary), "--debug", str(symbols), "--output", str(folder),
-         "--threads", str(request["threads"])],
+         "--threads", str(request["threads"]), "--timings", "phases"],
         cwd=work, environment=_environment(work), deadline=end,
         guard=pack_runner._Guard(work, request["disk_mb"], _LEFT_MB))
     facts.update(exit_code=code, export_seconds=round(time.monotonic() - started, 1), index_bytes=pack_runner._size(folder))

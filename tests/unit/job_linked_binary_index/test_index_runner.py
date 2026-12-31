@@ -59,7 +59,7 @@ def test_the_tool_reads_the_binary_and_a_recording_of_its_index_is_kept(containe
     assert found["counts"]["sites"] == len(list(RecordedIndex(container.recording).sites())) == 1
     words, environment = container.tool.asked
     assert words == ["export", "--mode", "audit", "--image", str(container.staged / "app.exe"), "--debug", str(container.staged / "app.pdb"),
-                     "--output", str(container.work / "index"), "--threads", "6"]
+                     "--output", str(container.work / "index"), "--threads", "6", "--timings", "phases"]
     assert environment["TEMP"] == environment["TMP"] == str(container.work / "tmp")
 
 

@@ -215,6 +215,10 @@ The context and the network can be those of the [Windows CodeQL container](codeq
 The tool was measured with 1.3 GB of memory and up to 16.2 GB of index for one large program. The defaults for memory and disk
 space leave room above that. They are no proven limits.
 
+The last stages of an export read its large database in many small pieces with one thread. On a drive that CodeQL uses at the same
+time, one large binary took more than an hour. `stderr.log` in the export's folder (`binaries/<number>-<id>/` of the attempt) has the
+time of each finished stage. If exports run out of time, give them more, or put Docker's data on a drive of its own.
+
 ## Result
 
 `linked-binaries.json` has one row for each binary that was tried: its path and SHA-256, those of the PDB, the CodeQL database it
