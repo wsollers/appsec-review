@@ -56,15 +56,19 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
     gaps = [f"commit_date_unreadable:{commit}" for commit in named]
     if len(undated) > len(named):
         gaps.append(f"commit_date_unreadable:{len(undated) - len(named)}_more_commits")
+    shallow_set = set(shallow)
     newest = next((commit for commit in walked if commit["commit"] not in undated), None)
     if newest is None:
-        return {"changes": [], "anchor_time": None, "window_start": None, "gaps": gaps, "observations": [],
-                "author_count": 0, "walked_change_count": len(walked)}
+        if window_months is not None and shallow_set & undated:
+            gaps.append("shallow_history")
+        if len(commits) > max_changes:
+            gaps.append("history_window_truncated")
+        return {"changes": [], "anchor_time": None, "window_start": None, "gaps": sorted(gaps), "observations": [],
+                "author_count": len({str(commit["author_key"]) for commit in walked}), "walked_change_count": len(walked)}
     anchor = clamp_time(int(newest["commit_time"]))
     # None is reserved for bounded lifetime analysis of the already walked commits.
     window_start = calendar_window_start(anchor, window_months) if window_months is not None else -(1 << 63)
     alias = {path: path for path in current_paths}
-    shallow_set = set(shallow)
     authors: dict[str, int] = {}
     changes: list[dict[str, Any]] = []
     anomalies = unusable_times = 0
@@ -84,7 +88,12 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
             if entry.get("renamed_from"):
                 alias.pop(entry["path"], None)
         alias.update(renames)
+        # Every walked author gets a number, also one we only know from an undated commit.
+        author = str(commit["author_key"])
+        ordinal = authors.setdefault(author, len(authors) + 1)
         if commit["commit"] in undated:
+            if commit["commit"] in shallow_set and window_start > 0 and not reached_window_start:
+                gaps.append("shallow_history")
             continue
         claimed, authored = clamp_time(int(commit["commit_time"])), clamp_time(int(commit["author_time"]))
         unusable_times += claimed != int(commit["commit_time"]) or authored != int(commit["author_time"])
@@ -92,8 +101,6 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
         if claimed > previous_time:
             anomalies += 1
         previous_time = effective
-        author = str(commit["author_key"])
-        ordinal = authors.setdefault(author, len(authors) + 1)
         in_window = effective >= window_start
         if not in_window:
             reached_window_start = True
