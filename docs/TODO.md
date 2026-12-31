@@ -3018,7 +3018,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   pruned; execution on an actual Python 3.11 interpreter remains open.
   Progress (2026-12-31, `7de4f665f`): the nested quotes in `lean/determination/frame.py` were
   removed. `ruff check src scripts tests tools --target-version py311 --select F7` still reports
-  3.12-only f-strings in four places: `src/appsec_review/config/loader.py:2612`,
+  3.12-only f-strings in four places: `src/appsec_review/config/loader.py:2625`,
   `src/appsec_review/inference/response_contract.py:1337`,
   `src/appsec_review/reporting/suite/model_lane.py:2091` and
   `tests/test_run_upkeep_windows.py:390`.
