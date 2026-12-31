@@ -134,12 +134,13 @@ class SourceReads(AcceptedFunctionSources):
         before = self._ran_out()
         if (found := self._code_file(path, "")) is not None:
             return found, None
-        if path not in self._paths:
-            ends = self.files_like(path)
+        paths = self._paths                             # read once: a list that ran out of time isn't kept
+        if path not in paths:
+            ends = self.files_like(path, paths)
             if len(ends) == 1 and not never_shown(ends[0]) and (found := self._code_file(ends[0], "")) is not None:
                 return found, None
             wanted = PurePosixPath(path).name.casefold()
-            alike = ends or [known for known in self._paths if PurePosixPath(known).name.casefold() == wanted]
+            alike = ends or [known for known in paths if PurePosixPath(known).name.casefold() == wanted]
             if self._ran_out() > before:
                 return None, f"{path} could not be looked up: the lookup ran out of time"
             return None, (f"{path} is not in the source snapshot"
@@ -149,10 +150,11 @@ class SourceReads(AcceptedFunctionSources):
             return None, f"{path} is in the source snapshot, but reading it ran out of time"
         return None, f"{path} is in the source snapshot but has no readable text"
 
-    def files_like(self, path: str) -> list[str]:
-        """The files whose path ends like this one."""
+    def files_like(self, path: str, paths: frozenset[str] | None = None) -> list[str]:
+        """The files whose path ends like this one, among ``paths`` if the caller has read the list."""
+        paths = self._paths if paths is None else paths
         path = path.replace("\\", "/").removeprefix("./").casefold()
-        return sorted(known for known in self._paths if known.casefold().endswith("/" + path) or known.casefold() == path)
+        return sorted(known for known in paths if known.casefold().endswith("/" + path) or known.casefold() == path)
 
     @property
     def _paths(self) -> frozenset[str]:
