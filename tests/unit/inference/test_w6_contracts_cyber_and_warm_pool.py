@@ -57,7 +57,7 @@ from appsec_review.inference.cyber_filter import (
 from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.response_remediation import (
-    MAX_FIRST_ERROR_CHARS,
+    REASONS_LOG,
     classify_soft_cyber_refusal,
 )
 from appsec_review.jobs.build_discovery import discover_build_units
@@ -739,12 +739,13 @@ def test_execution_copies_worker_queue_delay_ms_into_call_receipt_and_completed_
     assert eng_local.receipts[0].queue_delay_ms is None
 
 
-def test_remediation_started_first_error_bound_and_planning_short_role_identifier(
+def test_remediation_started_keeps_its_reasons_out_of_the_event_and_shortens_the_role(
     tmp_path: Path,
 ) -> None:
     run_diag = tmp_path / "run-diag"
     overlong_err = "$.build_recipes[0].image_profile: " + ("invalid_enum_detail_" * 20)
-    diag = extract_output_fault_diagnostics([overlong_err], expected_schema=TAP_PROPOSAL_SCHEMA)
+    second_err = "$.hints: api_key=abcdef0123456789abcdef and a lone surrogate \udc80"
+    diag = extract_output_fault_diagnostics([overlong_err, second_err], expected_schema=TAP_PROPOSAL_SCHEMA)
     emit_remediation_started(
         attempt=1,
         max_attempts=3,
@@ -758,9 +759,25 @@ def test_remediation_started_first_error_bound_and_planning_short_role_identifie
     diag_events, _ = PipelineLog(run_diag).read()
     assert len(diag_events) == 1
     d0 = diag_events[0]["details"]
-    assert isinstance(d0["first_error"], str) and 0 < len(d0["first_error"]) <= MAX_FIRST_ERROR_CHARS == 240
-    assert d0["first_error"].startswith("$.build_recipes[0].image_profile:")
+    assert "first_error" not in d0 and "invalid_enum_detail" not in json.dumps(diag_events[0])
     assert d0["role"] == "build_engineer"
+    kept, = [json.loads(line) for line in (run_diag / REASONS_LOG).read_text(encoding="utf-8").splitlines()]
+    assert kept["reasons"][0] == diag.fault_reasons[0] and len(kept["reasons"]) == 2
+    assert kept["reasons"][1].startswith("$.hints:") and "abcdef0123456789" not in kept["reasons"][1]
+    assert kept["reasons_sha256"] == d0["reasons_sha256"]
+    assert (kept["job_id"], kept["role"], kept["remediation_attempt"]) == ("job_project_build", "build_engineer", 1)
+
+    # The reasons of one answer are not named again for the next, and a file that can't be written stops nothing.
+    emit_remediation_started(attempt=2, max_attempts=3, fault_cause="schema_validation_error", error_count=0,
+                             schema=TAP_PROPOSAL_SCHEMA, run_root=run_diag, job_id="job_project_build")
+    blocked = tmp_path / "run-blocked"
+    (blocked / "data" / "logs").mkdir(parents=True)
+    (blocked / "data" / "logs" / "response-remediation").write_text("a file, not a folder", encoding="utf-8")
+    emit_remediation_started(attempt=1, max_attempts=3, fault_cause="schema_validation_error", error_count=1,
+                             reasons=["$.action: unknown"], schema=TAP_PROPOSAL_SCHEMA, run_root=blocked)
+    assert [e["details"]["reasons_sha256"] for root in (run_diag, blocked) for e in PipelineLog(root).read()[0]] == [
+        d0["reasons_sha256"], None, None]
+    assert len((run_diag / REASONS_LOG).read_text(encoding="utf-8").splitlines()) == 1
 
     texts = {
         "native/CMakeLists.txt": "project(demo)\nadd_executable(demo main.c)\n",
@@ -858,4 +875,7 @@ def test_remediation_started_first_error_bound_and_planning_short_role_identifie
         assert ev["details"]["role"] == "target_analysis_planner"
         assert "\n" not in ev["details"]["role"]
     started_details = tap_events[0]["details"]
-    assert 0 < len(started_details["first_error"]) <= 240
+    assert "first_error" not in started_details
+    kept, = [json.loads(line) for line in (run_tap / REASONS_LOG).read_text(encoding="utf-8").splitlines()]
+    assert kept["reasons"] and kept["reasons_sha256"] == started_details["reasons_sha256"]
+    assert (kept["job_id"], kept["step_id"], kept["task_id"]) == ("job_target_analysis_plan", "inference", "u1")

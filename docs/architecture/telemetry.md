@@ -85,6 +85,10 @@ Lifecycle families are:
   [fixed text](bounded-worker-execution.md#fixed-text-in-the-system-part-of-a-request)), where the exact wire prompt(s)
   and scrubbed upstream diagnostic metadata are retained with private run permissions for vendor
   escalation and prompt remediation.
+- `LLM_RESPONSE_REMEDIATION_STARTED|SUCCEEDED|EXHAUSTED` when an invalid answer is asked for again. The reasons
+  quote the answer, so the event has only their hash; the text is in the private file
+  `runs/<run-id>/data/logs/response-remediation/reasons.jsonl`. See
+  [response remediation](llm-response-remediation.md#telemetry-events).
 - `MODEL_REFUSAL_FALLBACK`, once for each refused request that went to the
   [refusal fallback models](../operations/model-profiles.md#when-a-copilot-model-refuses). It names the
   requested model, the model that answered (`outcome` is `answered`, `invalid_answer` or `unanswered`)

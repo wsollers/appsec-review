@@ -4,7 +4,9 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ExecutionContractError, ModelCancelled, ModelOutputError, ProviderError
 from appsec_review.inference.execution import CallContext, Execution
+from appsec_review.inference.response_remediation import REASONS_LOG, REMEDIATION_STARTED_EVENT
 from appsec_review.jobs.job_dependency_intelligence.inference import PROPOSAL_SCHEMA, resolve_with_inference
 from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts import (
     CURATION_SCHEMA, NativeInferenceBounds,
@@ -103,7 +106,7 @@ def _adapter(name, root, monkeypatch):
         return (lambda infer: bounded_feedback(
             infer, request, catalog=catalog, limits=PlanningFeedbackSettings(),
             read_document=lambda item, bound: texts[item["path"]].encode()[:bound + 1],
-            cache_root=root / "cache", identity={})), final
+            cache_root=root / "cache", identity={}, context=context)), final
     if name == "repair":
         recipe = _repair_recipe("native", "lib", ["lib/CMakeLists.txt"], build_system="cmake",
                                 commands=[["cmake", "--build", "lib/build"]])
@@ -229,6 +232,13 @@ def test_schema_repairs_use_common_retry_metadata(tmp_path, monkeypatch, name):
     assert [item["retry_count"] for item in receipts] == [0, 1]
     assert [item["retry_reason"] for item in receipts] == [None, "schema"]
     assert PRIVATE not in PipelineLog(tmp_path).path.read_text()
+    started, = [event for event in PipelineLog(tmp_path).read()[0]
+                if event["event_type"] == REMEDIATION_STARTED_EVENT]
+    kept, = [json.loads(line) for line in (tmp_path / REASONS_LOG).read_text().splitlines()]
+    assert os.name == "nt" or stat.S_IMODE((tmp_path / REASONS_LOG).stat().st_mode) == 0o600
+    assert any(PRIVATE in reason for reason in kept["reasons"])
+    assert kept["reasons_sha256"] == started["details"]["reasons_sha256"]
+    assert (kept["job_id"], kept["attempt_id"]) == (started["job_id"], started["attempt_id"])
 
 
 @pytest.mark.parametrize("name", ("dependency", "native", "repair", "post_build"))

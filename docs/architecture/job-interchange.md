@@ -28,7 +28,7 @@ runs/<run_id>/
   run.json                          # appsec-review/run-metadata/1: target git SHA, resolved config, image digests
   data/configuration/               # Immutable resolved config snapshot for the run
   data/guidance/<bundle-sha256>/    # Hash-pinned runtime worker guidance bundles
-  data/logs/                        # pipeline.jsonl, cyber-filter-rejections/, telemetry
+  data/logs/                        # pipeline.jsonl, cyber-filter-rejections/, response-remediation/, telemetry
   jobs/<job_id>/<instance>/
     attempt_<NNNN>/
       <task>/<step>/                # Internal step execution scratch/logs/forensics
