@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -9,11 +11,12 @@ import pytest
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_language_build.native import _row
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
-from appsec_review.jobs.job_remediation_validation import build_job
+from appsec_review.jobs.job_remediation_validation import build_job, job as validation_job
 from appsec_review.jobs.job_remediation_validation.workspace import (
     WorkspaceLimit, admit_source_context, manifest, materialize,
 )
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.storage import atomic_json
 from tests import remediation_support as support
 from tests.unit.job_remediation_validation.test_coverage_edges import _seed_env, _val_ctx
@@ -77,6 +80,129 @@ def test_related_translation_unit_does_not_change_selected_patch_build(tmp_path,
     assert {row["path"] for row in reviewer.requests[0].task_input["task"]["source_files"]} == {PRIMARY, OTHER}
     assert all(call["argv"][-1] == f"/workspace/{PRIMARY}" for call in executor.calls)
     assert env.src_file.read_text() == SOURCE
+
+
+ODD_NAMES = {"data/maps/Gold Mine.map": "map\n", "data/languages/fran\u00e7ais.txt": "\u00e7\n"}
+
+
+def test_workspace_file_the_patch_does_not_touch_never_rejects_the_patch(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, extra_files=ODD_NAMES, builds_fn=_builds)
+    record, reviewer, executor = _validate(env)
+    assert record["status"] == "build_checked", record["reason"]
+    assert len(reviewer.requests) == 1 and len(executor.calls) == 2
+
+
+def test_copy_keeps_accepted_names_that_a_patch_may_not_use(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, extra_files=ODD_NAMES, builds_fn=_builds)
+    copy = env.root / "scratch-copy"
+    materialize(env.builds.locate(PRIMARY).unit, copy, support.bounds(), run_root=env.root)
+    assert manifest(copy, support.bounds()) == env.manifest
+    assert {name: (copy / name).read_text() for name in ODD_NAMES} == ODD_NAMES
+
+
+@pytest.mark.parametrize("name", ["../outside.c", "sub/../../outside.c", "/etc/outside.c", "sub\\outside.c", "link.c"])
+def test_copy_still_refuses_names_that_could_leave_the_workspace(tmp_path, monkeypatch, name):
+    env = _seed_env(tmp_path, monkeypatch, builds_fn=_builds)
+    outside = env.workspace.parent / "outside.c"
+    outside.write_text(SOURCE)
+    (env.workspace / "link.c").symlink_to(outside)
+    unit = replace(env.builds.locate(PRIMARY).unit,
+                   workspace_manifest={name: hashlib.sha256(SOURCE.encode()).hexdigest()})
+    copy = env.root / "scratch-copy"
+    with pytest.raises(IntegrityError, match="outside the workspace|substituted symlink"):
+        materialize(unit, copy, support.bounds(), run_root=env.root)
+    assert not any(copy.iterdir())
+
+
+def test_both_copies_hold_the_bytes_that_were_checked_even_if_the_source_changes_meanwhile(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, builds_fn=_builds)
+    original_read = os.read
+
+    def then_changed(file, size):
+        data = original_read(file, size)
+        if data == SOURCE.encode():
+            env.src_file.write_text(SOURCE.replace("char b[8]", "char b[9]"))
+        return data
+
+    monkeypatch.setattr(os, "read", then_changed)
+    copies = env.root / "baseline", env.root / "patched"
+    unit = env.builds.locate(PRIMARY).unit
+    materialize(unit, copies[0], support.bounds(), run_root=env.root, also=copies[1:])
+    assert env.src_file.read_text() != SOURCE
+    assert [(copy / PRIMARY).read_text() for copy in copies] == [SOURCE, SOURCE]
+    with pytest.raises(IntegrityError, match="accepted build workspace file changed after acceptance"):
+        materialize(unit, env.root / "next", support.bounds(), run_root=env.root)
+
+
+def _refused(env):
+    """The traceback of a validation that must end in an integrity failure, and its executor."""
+    executor = support.Executor()
+    context = _val_ctx(env.root, support.validation_settings())
+    result = build_job(
+        infer=support.Writer(), executor_factory=lambda _u, _p: executor,
+        builds_factory=lambda _root: env.builds, repository_root=support.ROOT,
+    ).execute(context)
+    assert result["failed_units"] == ["assess.validate"], result
+    assert not list(context.attempt_root.rglob("scratch"))
+    return (unit_step_dir(context.attempt_root, "assess.validate") / "traceback.txt").read_text(), executor
+
+
+def _change_after_the_patch(monkeypatch, tree, name, change):
+    apply_exact = validation_job.apply_exact
+
+    def then_changed(patch, root, *args):
+        apply_exact(patch, root, *args)
+        path = root.parent / tree / name
+        path.write_bytes(change(path.read_bytes() if path.exists() else b""))
+
+    monkeypatch.setattr(validation_job, "apply_exact", then_changed)
+
+
+def _same_size(data):
+    return data[::-1]
+
+
+@pytest.mark.parametrize("tree,name,change", [
+    ("patched", PRIMARY, _same_size),
+    ("baseline", PRIMARY, _same_size),
+    ("patched", OTHER, lambda data: data + b"\n"),
+    ("baseline", "native/src/new.c", lambda _data: b"int added;\n"),
+], ids=["patched-file", "its-baseline", "size", "extra-file"])
+def test_wrong_copies_never_reach_the_compiler(tmp_path, monkeypatch, tree, name, change):
+    env = _seed_env(tmp_path, monkeypatch, extra_files={OTHER: "int other;\n"}, builds_fn=_builds)
+    _change_after_the_patch(monkeypatch, tree, name, change)
+    traceback, executor = _refused(env)
+    assert "scratch patch produced undeclared edits" in traceback
+    assert not executor.calls
+
+
+@pytest.mark.parametrize("tree", ["baseline", "patched"])
+def test_the_check_after_the_compiler_compares_with_the_accepted_hashes_not_with_the_copy(tmp_path, monkeypatch, tree):
+    env = _seed_env(tmp_path, monkeypatch, extra_files={OTHER: "int other;\n"}, builds_fn=_builds)
+    _change_after_the_patch(monkeypatch, tree, OTHER, _same_size)
+    traceback, executor = _refused(env)
+    assert "commissioned compiler changed its read-only source workspace" in traceback
+    assert len(executor.calls) == 2
+
+
+@pytest.mark.parametrize("status", ["passed", "baseline_failed", "patched_failed", "unsafe", "unavailable"])
+def test_a_file_changed_by_the_compiler_is_found_before_every_way_out(tmp_path, monkeypatch, status):
+    env = _seed_env(tmp_path, monkeypatch, extra_files={OTHER: "int other;\n"}, builds_fn=_builds)
+
+    def compare(_build, _baseline, patched, _executor, **_kwargs):
+        (patched / OTHER).write_bytes(_same_size((patched / OTHER).read_bytes()))
+        return {"status": status, "reason": "stand-in", "baseline": None, "patched": None}
+
+    monkeypatch.setattr(validation_job, "compare_build", compare)
+    traceback, _executor = _refused(env)
+    assert "commissioned compiler changed its read-only source workspace" in traceback
+
+
+def test_context_path_the_patch_rule_refuses_needs_manual_validation(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, extra_files=ODD_NAMES, builds_fn=_builds)
+    with pytest.raises(WorkspaceLimit, match="source_context_path_not_supported"):
+        admit_source_context([{"path": "data/maps/Gold Mine.map", "text": "map\n"}], env.builds, support.bounds(),
+                             run_root=env.root)
 
 
 def test_foreign_build_context_is_not_merged_into_selected_workspace(tmp_path, monkeypatch):
@@ -216,8 +342,8 @@ def test_source_readmission_never_replaces_accepted_text_or_identity(tmp_path, m
 def test_workspace_reads_are_bounded_even_if_file_grows_after_stat(tmp_path, monkeypatch, operation):
     env = _seed_env(tmp_path, monkeypatch, builds_fn=_builds)
     unit = env.builds.locate(PRIMARY).unit
-    original_open = Path.open
-    reads = []
+    original_open, open_file, read_file = Path.open, os.open, os.read
+    reads, opened = [], []
     bound = len(SOURCE.encode())
     settings = support.bounds()
 
@@ -243,13 +369,30 @@ def test_workspace_reads_are_bounded_even_if_file_grows_after_stat(tmp_path, mon
             return ObservedStream(original_open(path, *args, **kwargs))
         return original_open(path, *args, **kwargs)
 
+    # The copy reads through descriptors first and repeats a file it cannot accept with the full path check.
+    def growing_open_file(path, flags, *args, **kwargs):
+        file = open_file(path, flags, *args, **kwargs)
+        if path == env.src_file.name:
+            with original_open(env.src_file, "ab") as stream:
+                stream.write(b"grew")
+            opened.append(file)
+        return file
+
+    def observed_read(file, size):
+        if file in opened:
+            reads.append(size)
+        return read_file(file, size)
+
     monkeypatch.setattr(Path, "open", growing_open)
     if operation == "materialize":
-        with pytest.raises(IntegrityError, match="accepted workspace bytes changed"):
+        monkeypatch.setattr(os, "open", growing_open_file)
+        monkeypatch.setattr(os, "read", observed_read)
+        with pytest.raises(IntegrityError, match="accepted build workspace file changed after acceptance"):
             materialize(unit, env.root / "scratch-copy", settings, run_root=env.root)
+        assert reads == [bound + 1, bound + 1]
     else:
         assert manifest(env.workspace, settings) != unit.workspace_manifest
-    assert reads == [bound + 1]
+        assert reads == [bound + 1]
 
 
 @pytest.mark.parametrize("cwd", [None, "", "../escape", "/elsewhere", "/workspace/../escape", "native\\src"])

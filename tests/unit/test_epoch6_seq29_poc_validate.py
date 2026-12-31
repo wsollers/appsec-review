@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from appsec_review.jobs.job_poc_generation.source import (
     normalize_includes,
 )
 from appsec_review.jobs.job_poc_generation.statuses import ARTIFACT_GENERATED, COMPILE_VERIFIED, POLICY_DENIED
+from appsec_review.review.models import IntegrityError
 from tests.fixtures.poc_generation import relay
 from tests.poc_support import (
     FakeExecutor,
@@ -270,3 +272,60 @@ def test_a_copy_that_broke_off_does_not_stay_on_the_disk(tmp_path: Path) -> None
     assert outcome["terminal"]["status"] == ARTIFACT_GENERATED
     assert record["gaps"] == ["no space left on device"]
     assert not list(unit.unit_root.rglob("half.cpp"))
+
+
+def _swap_for_a_link(path: Path) -> None:
+    kept = path.with_name("kept.py")
+    path.rename(kept)
+    path.symlink_to(kept)
+
+
+@pytest.mark.parametrize("damage,status", [
+    (lambda _path: None, "not_reproduced"),
+    (lambda path: path.write_bytes(path.read_bytes()[::-1]), "unavailable"),
+    (lambda path: path.unlink(), "accepted build workspace file is missing"),
+    (_swap_for_a_link, "substituted symlink"),
+], ids=["intact", "changed", "missing", "link"])
+def test_an_interpreted_poc_sees_only_accepted_files(tmp_path: Path, damage, status: str) -> None:
+    workspace = tmp_path / "accepted"
+    (workspace / "pkg").mkdir(parents=True)
+    files = {"pkg/app.py": b"value = 1\n", "pkg/util.py": b"other = 2\n"}
+    for name, data in files.items():
+        (workspace / name).write_bytes(data)
+    accepted = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    receipt = {"build_unit_id": "unit-1", "family": "python",
+               "image": {"image_tag": "python:1", "image_id": "sha256:" + "a" * 64, "user": "1000:1000"}}
+    builds = buildctx.AcceptedBuilds(tmp_path, loader=lambda _root: {"receipts": [receipt]})
+    builds.locate_workspace_file = lambda _path: buildctx.WorkspaceSourceFile(  # type: ignore[method-assign]
+        "unit-1", "f" * 64, workspace, accepted, "e" * 64, "pkg/app.py", accepted["pkg/app.py"], "python")
+    seen = []
+
+    def execute_sandbox(_argv, *, workspace: Path, **_kwargs):
+        seen.append({name: (workspace / name).read_bytes() for name in files})
+        return SimpleNamespace(exit_code=0, timed_out=False, stdout=b"", stderr=b"")
+
+    ctx = _job_context(tmp_path)
+    unit = SimpleNamespace(job=ctx, unit_root=ctx.attempt_root / "unit")
+    unit.unit_root.mkdir(parents=True)
+    services = job.Services(
+        infer=None, executor_factory=lambda *_: SimpleNamespace(execute_sandbox=execute_sandbox), builds_factory=None,
+        core_factory=None, view_factory=None, sink_resolver=job.review_inputs.sink_of, repository_root=ROOT)
+    validated = {"terminal": None, "source": job._write_json(unit, "source.json", {"text": "def test(): pass\n"}),
+                 "answer": relay.answer()["result"]}
+
+    def sandboxed():
+        outcome = job._compile_non_native_sandbox_candidate(
+            unit, replace(SETTINGS, execute_in_sandbox=True), services, builds, "claim-1",
+            {"sink": {"path": "pkg/app.py"}}, validated)
+        return read_bound_json(ctx.run_root, outcome["sandbox"])
+
+    assert sandboxed()["status"] == "not_reproduced"
+    assert seen == [files, files]
+    damage(workspace / "pkg/util.py")
+    if status in ("not_reproduced", "unavailable"):
+        assert sandboxed()["status"] == status
+    else:
+        with pytest.raises(IntegrityError, match=status):
+            sandboxed()
+    assert seen == [files] * (4 if status == "not_reproduced" else 2)
+    assert not list(unit.unit_root.rglob("util.py"))

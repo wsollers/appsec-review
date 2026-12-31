@@ -224,6 +224,31 @@ def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tm
     assert env.src_file.read_bytes() == before
 
 
+def test_a_path_the_patch_format_cannot_name_costs_only_its_own_finding(tmp_path, monkeypatch):
+    env = _seed_planning(tmp_path, monkeypatch, candidate_count=2)
+    spaced = "native/third party/parse.c"
+    target = env.workspace / spaced
+    target.parent.mkdir(parents=True)
+    target.write_bytes(env.src_file.read_bytes())
+    env.manifest[spaced] = env.src_sha
+    _publish_build(env)
+    find = env.core.find
+
+    def located(*, identity, limit):
+        found = find(identity=identity, limit=limit)
+        if identity == "entity-1":
+            found["results"][0]["location"]["path"] = spaced
+        return found
+
+    monkeypatch.setattr(env.core, "find", located)
+    job = build_job(infer=support.Writer(), core_factory=lambda *_: env.core, repository_root=support.ROOT)
+    result = job.execute(_context(env, job))
+    assert not result["failed_units"], result
+    first, second = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])["items"]
+    assert f"source_path_unsupported:{spaced}" in first["gap_ids"] and first["status"] != "proposal_generated"
+    assert second["status"] == "proposal_generated" and second["gap_ids"] == []
+
+
 def test_parallel_candidates_preserve_optional_build_absence_and_source_gaps(
         tmp_path, monkeypatch):
     """RMP-02 & RMP-03 under parallel candidate planning (max_workers=4)."""

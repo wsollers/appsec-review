@@ -20,7 +20,7 @@ from appsec_review.jobs.compiler_options import split_code_loading_options
 from appsec_review.storage import atomic_bytes
 
 from .buildcheck import DROP_FLAGS, DROP_PREFIXES, DROP_WITH_VALUE, Names, dropped_options
-from .buildctx import CONTAINER_ROOT, BuildUnit, WorkspaceSourceFile, accepted_files
+from .buildctx import CONTAINER_ROOT, AcceptedTree, BuildUnit, WorkspaceSourceFile, copy_accepted
 from .package import render_slim_reproducer, source_file_name
 from .poc_execution_gate import (
     PocExecutionBlockedByPolicyError,
@@ -572,6 +572,7 @@ def run_non_native_poc_sandbox(
     executor: Any,
     ws_file: WorkspaceSourceFile,
     *,
+    tree: AcceptedTree,
     scratch_parent: Path,
     scratch_directory: str,
     answer: WriterAnswer,
@@ -623,10 +624,7 @@ def run_non_native_poc_sandbox(
         shutil.rmtree(work_root)
     try:
         work_root.mkdir(parents=True)
-        for rel, data in accepted_files(ws_file.workspace, ws_file.workspace_manifest, work_root):
-            dest = work_root.joinpath(*PurePosixPath(rel).parts)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
+        copy_accepted(tree, work_root)
 
         source_name = source_file_name(answer, ws_file.language)
         repro_name, repro_text, _cmd = render_slim_reproducer(

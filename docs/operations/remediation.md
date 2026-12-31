@@ -40,7 +40,8 @@ work on a patch: patch application, workspace copies, compile and sandbox. An it
 the next one while it waits for its reviewer. The two workspace copies (baseline and patched) are written only
 for an item that is compiled, after its review, so at most two copies per worker are on disk at a time (up to two
 more while `execute_in_sandbox` replays a proof of concept). An item reserves room for all its copies at once, in the
-same place as [proof-of-concept generation](poc-generation.md), and waits while copies under way hold that room. If
+same place as [proof-of-concept generation](poc-generation.md), and waits while copies under way hold that room. Both
+copies are written from one read of each accepted file, on as many threads as described there. If
 they would not fit with no other copy present, `checks.build` is `unavailable` with the byte counts, the row ends as
 `static_checked` and the finished review stays. If only the sandbox copies do not fit, only that check is unavailable.
 
@@ -105,8 +106,12 @@ The shared build executor's default remains exit `0` only.
 The adapter retains bounded stdout/stderr and outcome receipts in the protected, host-only
 `assess/tasks/validate/<item>/compiler-execution/<container>/` directory, alongside rather than
 inside `scratch/`. The build-comparison artifact hash-binds each attempted phase's three files.
-Receipt storage is never mounted into the compiler. Both complete source manifests are still
-compared after compilation, including every `.appsec-*` file; there is no path-name exemption.
+Receipt storage is never mounted into the compiler. Every copied file is compared with its accepted
+hash while it is copied. Before compilation, both trees must have exactly the expected files with their
+expected sizes, and the patched files must have their expected hashes in both. After compilation, every
+file of both trees is hashed and compared with the accepted manifest, for the patched tree with the patch
+applied, including every `.appsec-*` file; there is no path-name exemption. This comes before every
+outcome, also when a compile failed, was unsafe or was unavailable, and once more after a sandbox replay.
 Scratch cleanup does not delete retained execution evidence.
 
 | Validation status | Meaning |

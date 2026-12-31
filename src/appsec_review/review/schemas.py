@@ -3,8 +3,8 @@
 ``review-package-view.schema.json`` covers the model-facing package view (``package_view.build_view``),
 ``review-package-manifest.schema.json`` the package manifest (``packages.assemble_packages`` and
 ``verify_package_manifest``) and ``review-package-unit-context.schema.json`` the unit context document a
-hunt package references once per unit (``packages.load_unit_context``). A document that violates its schema is an ``IntegrityError``: it blocks
-publication and is never converted into a gap.
+package references once per unit (checked where it is assembled; readers hold its bytes to their hash). A document that
+violates its schema is an ``IntegrityError``: it blocks publication and is never converted into a gap.
 """
 from __future__ import annotations
 

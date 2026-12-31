@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Any
 
 from appsec_review.indexing.store import open_shard
 from appsec_review.interchange import path_gap_records
 from appsec_review.reachability.store import short_name
 from appsec_review.retrieval.cfg_index import syntax_shards
+from appsec_review.review.cited_code import Cited, CitedCode, FileFunctions
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, SourceBlock, _File
@@ -34,6 +35,9 @@ _DETAIL_CHARS = 300
 _INDEXED_CHARACTERS = 131_072       # of a file's text (retrieval.index); a search doesn't see the rest
 
 
+_FILES_IN_MEMORY = 128              # whose functions are kept; what is cited comes back to the same files
+
+
 class AcceptedFunctionSources(AcceptedLookSources):
     """Verified lines by path. Safe to use from several threads.
 
@@ -45,6 +49,7 @@ class AcceptedFunctionSources(AcceptedLookSources):
                  memory_bytes: int | None = None) -> None:
         super().__init__(core, settings=FirstCheckSettings(), secret_paths=secret_paths, job_id=job_id,
                          memory_bytes=memory_bytes)
+        self._functions = lru_cache(maxsize=_FILES_IN_MEMORY)(self._read_functions)
 
     def block(self, path: str, first: int, last: int, *, name: str, limit: int, around: int | None = None
               ) -> SourceBlock | None:
@@ -100,13 +105,27 @@ class AcceptedFunctionSources(AcceptedLookSources):
 
     def function_range(self, path: str, line: int) -> tuple[int, int] | None:
         """First and last line of the function around the line, however long it is."""
+        found = self.function_span(path, line)
+        return found[1:] if found is not None else None
+
+    def function_span(self, path: str, line: int) -> tuple[str, int, int] | None:
+        """The same with the function's name, which is empty if the text shows none."""
         file = self._code_file(path.replace("\\", "/"), "")
         if file is None or not 1 <= line <= len(file.lines):
             return None
         found = spans.resolve(file.lines, line, file.path, file.sha256, max_lines=len(file.lines)).extent
         if found is None or found.truncated or not found.first <= line <= found.last:
             return None
-        return found.first, found.last
+        return found.name or "", found.first, found.last
+
+    def cited_code(self, path: str, first: int, last: int | None = None) -> Cited:
+        """The functions that a cited line, or a range of them, belongs to."""
+        functions = self._functions(path.replace("\\", "/"))
+        return functions.cited(first, last) if functions is not None else Cited((CitedCode(first, ()),))
+
+    def _read_functions(self, path: str) -> FileFunctions | None:
+        file = self._code_file(path, "")
+        return FileFunctions(file.path, file.lines, self.parsed(path, name="")) if file is not None else None
 
     def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
         """The files with the word, maybe as part of a longer one or in another case, and whether these are all."""

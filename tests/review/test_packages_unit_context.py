@@ -232,6 +232,34 @@ def test_verify_reads_a_unit_context_once_and_still_holds_every_package_to_its_o
         verify_package_manifest(manifest_path)
 
 
+def test_a_unit_context_is_held_to_its_schema_where_it_is_built_and_to_its_hash_by_every_reader(
+        fixture, tmp_path: Path, monkeypatch) -> None:
+    checked: list[str] = []
+    validate_document = packages.validate_schema
+    monkeypatch.setattr(packages, "validate_schema",
+                        lambda name, *rest: checked.append(name) or validate_document(name, *rest))
+    assembly = assemble_packages(accept_manifest(fixture.run_root))
+    assert assembly.unit_contexts and checked.count(packages.UNIT_CONTEXT_SCHEMA_FILE) >= len(assembly.unit_contexts)
+
+    checked.clear()
+    manifest_path = publish_packages(assembly, tmp_path / "assembly")
+    verify_package_manifest(manifest_path)
+    for package in _native_hunts(assembly):
+        path = manifest_path.parent / "packages" / f"{package.package_id}.json"
+        assert resolve_package_document(path) == package.resolved()
+    assert packages.MANIFEST_SCHEMA_FILE in checked and packages.UNIT_CONTEXT_SCHEMA_FILE not in checked
+
+    # A document of the wrong shape can't be built.
+    def refuse(name, document, what):
+        if name == packages.UNIT_CONTEXT_SCHEMA_FILE:
+            document = {**document, "not_in_the_schema": True}
+        validate_document(name, document, what)
+
+    monkeypatch.setattr(packages, "validate_schema", refuse)
+    with pytest.raises(IntegrityError, match="package unit context"):
+        assemble_packages(accept_manifest(fixture.run_root))
+
+
 # (c) ---------------------------------------------------------------------------------------------- view and labels
 
 

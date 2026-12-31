@@ -72,7 +72,8 @@ from appsec_review.storage import atomic_json, canonical_json
 from . import buildcheck, inputs as review_inputs, sandbox
 from .brief import Brief, BriefTooLarge, build_brief, build_non_native_brief
 from .buildctx import (
-    AcceptedBuilds, BuildUnit, CopyDoesNotFit, Headers, MissingBuild, WorkspaceSourceFile, copy_room, declarations,
+    AcceptedBuilds, AcceptedTree, BuildUnit, CopyDoesNotFit, Headers, MissingBuild, WorkspaceSourceFile, accepted_tree,
+    copy_room, declarations,
 )
 from .candidates import PocCandidate, parse_candidates
 from .package import describe, source_file_name, write_candidate
@@ -825,7 +826,7 @@ def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, serv
         base["gaps"] = lost_context
     scratch_root = unit.unit_root / "scratch"
     try:
-        with _workspace_copy(unit, candidate.claim_id, build, scratch_root / candidate.claim_id) as copied:
+        with _workspace_copy(unit, candidate.claim_id, builds.tree(build), scratch_root / candidate.claim_id) as copied:
             scratch = buildcheck.prepare(builds, build, scratch_root, name=candidate.claim_id, poc_text=text,
                                          settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
             copied()
@@ -892,10 +893,10 @@ def _sandbox_unavailable(settings: PocGenerationSettings, claim: str, reason: st
 
 
 @contextmanager
-def _workspace_copy(unit: UnitContext, claim: str, build: BuildUnit | WorkspaceSourceFile,
+def _workspace_copy(unit: UnitContext, claim: str, tree: AcceptedTree,
                     scratch: Path) -> Iterator[Callable[[], None]]:
-    """Room on the disk for one copy of ``build``'s workspace; ``scratch`` is removed before the room is given back."""
-    with copy_room(unit.job.metadata_root, scratch, build.workspace, build.workspace_manifest,
+    """Room on the disk for one copy of ``tree``; ``scratch`` is removed before the room is given back."""
+    with copy_room(unit.job.metadata_root, scratch, tree.total,
                    waits=lambda waiting: unit.job.events.write("WORKSPACE_COPY_WAITS_FOR_DISK", claim_id=claim, **waiting)) as copied:
         try:
             yield copied
@@ -959,10 +960,14 @@ def _compile_non_native_sandbox_candidate(
     else:
         scratch_parent = unit.unit_root / "sandbox-scratch"
         try:
-            with _workspace_copy(unit, claim, ws_file, scratch_parent / f"sandbox-{claim}"):
+            # Measured for every finding: the sandbox reports a changed file as unavailable, but a file that is
+            # missing or a link must fail the unit here.
+            tree = accepted_tree(ws_file.workspace, ws_file.workspace_manifest)
+            with _workspace_copy(unit, claim, tree, scratch_parent / f"sandbox-{claim}"):
                 sandbox_doc = sandbox.run_non_native_poc_sandbox(
                     sandbox_executor,
                     ws_file,
+                    tree=tree,
                     scratch_parent=scratch_parent,
                     scratch_directory=settings.build.scratch_directory,
                     answer=answer,
@@ -998,7 +1003,7 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
     source = read_bound_json(run_root, validated["source"])
     scratch_root = unit.unit_root / "scratch"
     try:
-        with _workspace_copy(unit, claim, build, scratch_root / claim) as copied:
+        with _workspace_copy(unit, claim, builds.tree(build), scratch_root / claim) as copied:
             scratch = buildcheck.prepare(builds, build, scratch_root, name=claim, poc_text=source["text"],
                                          settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
             copied()
@@ -1020,7 +1025,7 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
     if settings.execute_in_sandbox and outcome.status == COMPILE_VERIFIED:
         sandbox_ws = unit.unit_root / "sandbox-scratch" / claim
         try:
-            with _workspace_copy(unit, claim, build, sandbox_ws) as copied:
+            with _workspace_copy(unit, claim, builds.tree(build), sandbox_ws) as copied:
                 builds.materialize(
                     build,
                     sandbox_ws,

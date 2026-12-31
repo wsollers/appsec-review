@@ -239,7 +239,41 @@ An issue is only held as `missing_fact` if the program store itself is complete 
 - another build could reach the place, and its gaps don't name a fact;
 - a C++ database has no program store, and `allow_missing_reachability` lets the review go on.
 
-If an issue names several functions, it goes on if one of them is `reachable` or goes on as `unknown`.
+#### The places of an issue
+
+A finder can name the wrong function, or only a file. So an issue isn't judged only where its finder puts it. The gate
+does this in the same way for claims of the lanes, tool leads and propositions of the club:
+
+1. It asks about the finder's places first, on their own. The questions about them don't depend on the rating, so paid
+   answers stay usable.
+2. If input reaches one of them (`reachable` or `model_judged`), that decides.
+3. Otherwise it adds the functions around the lines that the severity rating cites, and around the exact source lines that
+   the claim cites as evidence, for a proposition the rest of the evidence that the club admitted. Each function counts
+   once. No line is taken from free text.
+
+[`cited_code.py`](../../src/appsec_review/review/cited_code.py) finds the functions of a cited line:
+
+- A lambda or a member of a local class is a place of its own, also inside the finder's function. The program store has it
+  as its own function too, and input can reach it although nothing calls the function around it.
+- A range counts in every function that it touches. If these are more than 10, only its first line is looked up, and the
+  rest of the range is one more place: `unknown`, with the reason `cited_range_too_long`.
+- If the parse of the file is in doubt at the line, the line isn't taken for one of the finder's function.
+- The name of a further place is only shown, and nothing is decided by it. It is empty if the text leaves a doubt about it.
+
+The best place decides: `reachable`, then `model_judged`, then `unknown`. An issue is held only if every one of its places
+is ruled out, and an answer counts only for the place it was asked about. So a further place can let an issue go on, but
+never holds one:
+
+- A cited line in no function is `unknown` with the reason `no_function_at_cited_line`. No model is asked about it.
+- The exception for a library that is known to be exploited holds at each place: if one of them is in no build, the lead
+  goes on, whatever was found at the others.
+- A model is asked about the further places only if the issue would be held without them and none of them is `unknown` for
+  that reason or for `cited_range_too_long`. In all other cases the gate only looks up whether the programs show a route
+  to them, which costs nothing.
+- A fault of the machine during the look-up stops the job. It never counts as a missing place.
+
+A cited line can be mere support for the rating, such as a caller. An issue can then go on although nothing reaches the
+fault itself. The gate accepts that, because it is worse to set a real defect aside.
 
 ### The club's propositions
 
@@ -283,9 +317,10 @@ evidence and the readers of its own, and one of them never decides about another
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
   one request can't hold them all, the parts with the evidence stay.
-- **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on. So
-  does one whose questions were still open when the club's time limit was over: no question starts after that, and the review
-  job asks them.
+- **Reachability** is checked at the places the claim is about and at the lines that its rating and its evidence cite
+  ([the places of an issue](#the-places-of-an-issue)). A claim without any place stays `unknown` and goes on. So does one
+  whose questions were still open when the club's time limit was over: no question starts after that, and the review job
+  asks them.
 - **A rating without source** never counts as low, because a rating below the setting has to name a line it was shown. Such a
   claim has no valid score and is held as `not_scored`.
 - **An open password or key** goes on without a valid score and is marked as unscored, as in the other lanes. The club has no
@@ -339,7 +374,11 @@ When the review is published, `merge_records` joins these rows into the output `
 
 - **`records.jsonl`** has one row per issue, sorted by `issue_id`: lane, package, tools, weaknesses, statement,
   places in the source, `rating`, `reachability`, `outcome`, `marks` and `proposals`. The issues that went on are
-  in it too.
+  in it too. `locations` are the finder's places. `places` lists every place that was judged, with its function, who named
+  it (`from`: `finder`, `rating` or `evidence`), its state, reasons and judgments. `places_note` says why no line of the rating
+  was judged, `finder_place_reachable` or `rating_cites_no_line`, and that a range was too long to follow,
+  `cited_range_too_long`. Both fields are missing in records that were written before
+  they existed, and if no place was judged. The club publishes them in `issue_decisions` too.
 - **`summary.json`** has the totals, and `reachability_limits` with what kept reachability from deciding. Reports count
   from this file and read the rows one at a time. `vetted_without_record` lists the supported or confirmed findings
   that the gate has no row for. They enter no attack chain. The later jobs still get them, marked `no_record`, and
