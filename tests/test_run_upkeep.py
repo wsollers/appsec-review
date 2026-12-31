@@ -35,6 +35,8 @@ REPOSITORY = f"{OWNER}/appsec-review-run-data"
 TOKEN = "token-of-the-archive-account"
 REPORT = "jobs/job_final_report_publication/default"
 FEED = "job_third_party_data_sync"
+# The script looks at every process of the machine, so tests that run at the same time must not name the same folder.
+FINISHED, LATER = f"finished-{os.getpid()}", f"later-{os.getpid()}"
 
 
 def load_script() -> ModuleType:
@@ -887,7 +889,7 @@ def look_later(world: World, monkeypatch: pytest.MonkeyPatch, hours: float) -> N
 def leftover(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
     """What pytest left in a checkout, from one process and from a worker, 25 hours ago."""
     checkout = world.projects / "appsec-review"
-    folder = checkout / "test/tmp/finished"
+    folder = checkout / "test/tmp" / FINISHED
     for name in ("test_a_case0/out", "graphs0", "team-handler-template", "popen-gw0/test_b0"):
         (folder / name).mkdir(parents=True)
     for name in ("test_a_case0/out/data", "team-handler-template.lock", "popen-gw0.host-pins.toml", "popen-gw0/test_b0/data"):
@@ -905,7 +907,7 @@ def leftover(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_old_test_output_is_deleted_only_with_apply(world: World, leftover: Path, capsys: pytest.CaptureFixture[str]) -> None:
     make_run(world)
     checkout, clone = leftover.parents[2], world.root / "home/trial/clone"
-    (leftover.parent / "finished.xml").write_text("the results of the tests")
+    (leftover.parent / f"{FINISHED}.xml").write_text("the results of the tests")
     elsewhere = world.root / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "data").write_bytes(b"x" * 1_000_000)
@@ -913,12 +915,12 @@ def test_old_test_output_is_deleted_only_with_apply(world: World, leftover: Path
     (leftover / "test_a_case0/input").symlink_to(elsewhere)
     clone.parent.mkdir(parents=True)
     shutil.copytree(checkout, clone, symlinks=True)
-    folders = {str(leftover), str(clone / "test/tmp/finished")}
+    folders = {str(leftover), str(clone / "test/tmp" / FINISHED)}
     before = tree(checkout), tree(clone), tree(elsewhere)
 
     assert world.run("tests") == 0
     shown = capsys.readouterr().out
-    assert re.search(r"would be deleted: 2, .*  appsec-review/test/tmp/finished .*  last change \d{4}-\d\d-\d\d\n", shown, re.S)
+    assert re.search(rf"would be deleted: 2, .*  appsec-review/test/tmp/{FINISHED} .*  last change \d{{4}}-\d\d-\d\d\n", shown, re.S)
     listed = {item["folder"]: item["bytes"] for item in world.result()["test_folders"]}
     assert listed.keys() == folders and 0 < listed[str(leftover)] < 1_000_000
     assert (tree(checkout), tree(clone), tree(elsewhere)) == before
@@ -926,8 +928,8 @@ def test_old_test_output_is_deleted_only_with_apply(world: World, leftover: Path
     assert world.run("tests", "--apply") == 0
     assert {item["folder"] for item in world.result()["test_folders"]} == folders
     for top, old in ((checkout, before[0]), (clone, before[1])):
-        assert tree(top) == {name: value for name, value in old.items() if not re.match(r"test/tmp/finished(/|$)", name)}
-        assert (top / "test/tmp/finished.xml").is_file()
+        assert tree(top) == {name: value for name, value in old.items() if not re.match(rf"test/tmp/{FINISHED}(/|$)", name)}
+        assert (top / f"test/tmp/{FINISHED}.xml").is_file()
     assert tree(elsewhere) == before[2]
     # Otherwise the hourly pass would switch WSL off again and again for a few small folders.
     assert not world.result()["compaction_due"]
@@ -955,21 +957,21 @@ def test_test_output_somebody_may_need_stays(world: World, leftover: Path, monke
     elif case == "young":
         look_later(world, monkeypatch, 23)
     elif case == "tracked":
-        subprocess.run(["git", "-C", str(checkout), "add", "-f", "test/tmp/finished/popen-gw0/test_b0/data"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "add", "-f", str(leftover / "popen-gw0/test_b0/data")], check=True)
     elif case == "not-ignored":
         (checkout / ".gitignore").unlink()
     elif case == "script":
-        (keep / "again.sh").write_text("pytest --basetemp=test/tmp/finished -q\n")
+        (keep / "again.sh").write_text(f"pytest --basetemp=test/tmp/{FINISHED} -q\n")
     elif case == "link":
         (keep / "input").symlink_to(leftover / "graphs0")
     elif case == "run":
         file = make_run(world, checkout="appsec-review-other") / "data/configuration/revisions/2/x.json"
         file.parent.mkdir(parents=True)
-        file.write_text('{"claims": "test/tmp/finished/test_b0/data"}')
+        file.write_text(json.dumps({"claims": f"test/tmp/{FINISHED}/test_b0/data"}))
     elif case == "working-folder":
         monkeypatch.chdir(leftover / "graphs0")
     elif case == "command":
-        process = subprocess.Popen([sys.executable, "-c", "input()", "--basetemp=test/tmp/finished"], stdin=subprocess.PIPE)
+        process = subprocess.Popen([sys.executable, "-c", "input()", f"--basetemp=test/tmp/{FINISHED}"], stdin=subprocess.PIPE)
     before = tree(checkout)
     try:
         with open(leftover / "test_a_case0/out/data" if case == "open" else os.devnull):
@@ -983,9 +985,9 @@ def test_test_output_somebody_may_need_stays(world: World, leftover: Path, monke
     assert not world.result()["test_folders"] and tree(checkout) == before
 
 
-@pytest.mark.parametrize("linked", ["test/tmp/finished", "test/tmp"])
+@pytest.mark.parametrize("linked", ["folder", "test/tmp"])
 def test_test_output_behind_a_link_stays(world: World, leftover: Path, linked: str) -> None:
-    place, elsewhere = leftover.parents[2] / linked, world.root / "elsewhere"
+    place, elsewhere = leftover if linked == "folder" else leftover.parent, world.root / "elsewhere"
     place.rename(elsewhere)
     place.symlink_to(elsewhere)
     before = tree(elsewhere)
@@ -1029,7 +1031,7 @@ def test_nothing_is_searched_while_something_is_running(world: World, monkeypatc
 @pytest.mark.parametrize(("case", "code"), [("hold", 3), ("error", 1), ("keep", 0)])
 def test_what_happens_between_two_deletions_is_respected(world: World, leftover: Path, monkeypatch: pytest.MonkeyPatch,
                                                          case: str, code: int) -> None:
-    second = leftover.with_name("later")
+    second = leftover.with_name(LATER)
     shutil.copytree(leftover, second, symlinks=True)
     for name in ("test_a_case", "graphs"):
         (second / f"{name}current").unlink()
