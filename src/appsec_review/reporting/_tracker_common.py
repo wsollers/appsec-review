@@ -546,6 +546,7 @@ class DownstreamDecisionSnapshot:
     club_by_prop: dict[str, ClubPreverifiedInfo] = field(default_factory=dict)
     club_blue_by_prop: dict[str, dict[str, Any]] = field(default_factory=dict)
     club_set_aside: dict[str, str] = field(default_factory=dict)    # the stage of a proposition that no verifier saw
+    club_same_claim: dict[str, str] = field(default_factory=dict)   # the proposition that is checked in its place
     #: The claim ID that the review gave a proposition. The club's own can belong to another claim, of a review lane.
     club_claim_ids: dict[str, str] = field(default_factory=dict)
     #: The lanes' claims about the place of a proposition: rows with ``claim_id`` and ``lanes``.
@@ -1582,6 +1583,8 @@ def collect_downstream_decisions(
             warrants_en = bool(pv_doc.get("warrants_enabled", False))
             snap.club_set_aside = {
                 str(row["proposition_id"]): f"{SAST_SET_ASIDE_PREFIX}{row['outcome']}" for row in pv_doc.get("set_aside") or ()}
+            snap.club_same_claim = {str(row["proposition_id"]): str(row["represented_by"])
+                                    for row in pv_doc.get("set_aside") or () if row.get("represented_by")}
             seen_cids: set[str] = set()
             for raw_item in sorted(pv_doc["items"], key=lambda x: int(x.get("idx", 0))):
                 if not isinstance(raw_item, Mapping):

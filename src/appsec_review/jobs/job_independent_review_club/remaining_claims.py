@@ -6,37 +6,15 @@ decides whether the lead is asked again, and what becomes of its answer.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from appsec_review.review.claim_repeats import SAME_WORDING, PlacedClaim
 from appsec_review.review.independent_club import LEAD_RECONCILIATION_OUTPUT_SCHEMA, LEAD_REMAINING_CLAIMS_OUTPUT_SCHEMA
 
 # The number that reconcile_readings.md and reconcile_remaining_claims.md give the lead.
 CLAIMS_PER_ANSWER = 12
-# Two wordings of one claim share from 30 % of their words; two claims about one place share up to 39 %.
-# Below this the lead says which it is.
-_SAME_WORDING = 0.4
-_WORD_RE = re.compile(r"[a-z0-9_]+")
-
-
-@dataclass(frozen=True, slots=True)
-class PlacedClaim:
-    """What identifies a claim of the lead: its identity and statement, the kind of fault, and the functions or sinks."""
-
-    key: tuple[str, str]
-    predicate: str
-    places: frozenset[str]
-
-    def likeness(self, other: PlacedClaim) -> float:
-        """1 for the same claim, 0 for another place or kind of fault, otherwise the share of common words."""
-        if self.key == other.key:
-            return 1.0
-        if self.predicate != other.predicate or not self.places & other.places:
-            return 0.0
-        mine, theirs = (set(_WORD_RE.findall(claim.key[1].lower())) for claim in (self, other))
-        return len(mine & theirs) / max(1, len(mine | theirs))
 
 
 def missing_claims(earlier: Sequence[PlacedClaim], latest: Sequence[PlacedClaim]) -> list[int]:
@@ -44,7 +22,7 @@ def missing_claims(earlier: Sequence[PlacedClaim], latest: Sequence[PlacedClaim]
     same = {claim.key for claim in latest}
     pairs = sorted(
         ((-old.likeness(new), i, j) for i, old in enumerate(earlier) for j, new in enumerate(latest)
-         if old.likeness(new) >= _SAME_WORDING))
+         if old.likeness(new) >= SAME_WORDING))
     found: dict[int, int] = {}
     for _likeness, i, j in pairs:
         if i not in found and j not in found.values():
@@ -68,7 +46,7 @@ def without_successor(gone: Sequence[PlacedClaim], new: Sequence[PlacedClaim]) -
 
 
 def is_repeated(claim: PlacedClaim, known: Sequence[PlacedClaim]) -> bool:
-    return any(claim.likeness(other) >= _SAME_WORDING for other in known)
+    return any(claim.likeness(other) >= SAME_WORDING for other in known)
 
 
 @dataclass(slots=True)

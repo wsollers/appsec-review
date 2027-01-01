@@ -1950,6 +1950,33 @@ def test_a_club_lead_that_the_review_job_set_aside_is_not_shown_as_sent_to_the_v
         claims[0]: "Unclear: no route found, not ruled out (missing fact)", claims[1]: "Unclear", claims[2]: "Unclear"}
 
 
+def test_a_club_lead_that_says_the_same_as_another_names_the_one_that_is_checked(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"
+    ids = [row["proposition_id"] for row in json.loads(path.read_text("utf-8"))["propositions"]]
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/preverified-propositions.json",
+        {"items": [], "all_board_entities": [], "warrants_enabled": False, "set_aside": [
+            {"idx": 0, "proposition_id": ids[0], "claim_id": claims[0], "outcome": "same_claim_as_another",
+             "label": "says the same", "represented_by": ids[1]}]})
+
+    leads, hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    rows = {row["claim_id"]: row for row in leads["leads"]}
+    assert rows[claims[0]]["represented_by"]["proposition_id"] == ids[1] and rows[claims[0]]["stands_for"] == []
+    assert [row["proposition_id"] for row in rows[claims[1]]["stands_for"]] == [ids[0]]
+    assert leads["summary"]["same_claim_as_another"] == 1
+    assert ("The issue gate set 0 of them aside, 1 more say the same as another one, the independent verifier got 2." in html)
+    assert html.count('class="same-claim"') == 2
+
+    bundle = extract_findings_bundle(run_root, trackers={"verifier_leads": leads, "hunt_and_blind": hunt})
+    assert {row["claim_id"]: row["triage_label"] for row in bundle["findings"]}[claims[0]] == (
+        "Unclear: not verified by itself, it says the same as another claim")
+
+
 def _link_first_two(run_root: Path) -> list[dict[str, Any]]:
     """Make the fixture's first two propositions statements about one place."""
     path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"
