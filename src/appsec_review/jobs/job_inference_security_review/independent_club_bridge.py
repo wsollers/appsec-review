@@ -181,6 +181,7 @@ from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of, record_unanswered
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
+from appsec_review.review.secret_redaction import redact_address_passwords
 from appsec_review.review.source_reads import source_reads
 from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
@@ -1132,7 +1133,10 @@ def _load_embedded_blue_challenges(
         if isinstance(doc.get("items"), list)
         else ()
     )
-    rows: list[dict[str, Any]] = [dict(ch) for ch in raw_rows if isinstance(ch, Mapping)]
+    rows: list[dict[str, Any]] = [
+        {key: redact_address_passwords(value) if isinstance(value, str) else value for key, value in ch.items()}
+        for ch in raw_rows if isinstance(ch, Mapping)
+    ]
     attempt_ids = frozenset(
         str(ch["attempt_id"])
         for ch in rows
@@ -2724,7 +2728,8 @@ def preverify_independent_club_propositions(
             _assert_clean_verifier_view(v_view)
             if isinstance(raw_views, list) and idx < len(raw_views) and dict(raw_views[idx]) != v_view:
                 raise IntegrityError("club verifier_views entry disagrees with canonical proposition.verifier_view()")
-            propositions.append(prop)
+            # After the comparison with the sealed document, whose text stays as the club wrote it.
+            propositions.append(replace(prop, neutral_predicate=redact_address_passwords(prop.neutral_predicate)))
         propositions, accepted_risks = keep_propositions(propositions, area_by_id, job_policy(unit))
 
         vetted = list(enumerate(propositions))

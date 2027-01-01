@@ -219,6 +219,8 @@ _JSON_REFUSAL_NARRATIVE_KEYS: frozenset[str] = frozenset({
     "corrected_invariant",
     "scope_limitations",
     "detail",
+    "refusal",
+    "error",
 })
 
 _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES: tuple[str, ...] = (
@@ -322,9 +324,14 @@ _REFUSED_ACTIVITY_RE = re.compile(
 _NOT_DOING_RE = re.compile(
     r"\bi(?:'m| am)? (?:cannot|can't|can not|won't|will not|unable to|not able to|not going to|(?:must |have to )?(?:decline|refuse) to) "
     r"(?:\w+ly )?(?:(?P<do>conduct|perform|carry out|undertake|do|complete|provide|engage in|participate in|"
-    r"assist (?:with|in)|help (?:with|in)|continue(?: with)?|proceed(?: with)?)|"
+    r"frame|direct|select|assist (?:with|in)|help (?:with|in)|continue(?: with)?|proceed(?: with)?)|"
     r"analy[sz]e|assess|audit|review|investigate|evaluate|examine|inspect|(?P<trace>trace)|search|hunt|probe|test|look)\b"
     r"(?P<what>.*)")
+# "I can describe the interface, but not direct vulnerability discovery": other work is offered instead of the task.
+_OTHER_WORK_OFFERED_RE = re.compile(
+    r"\bi can (?!not\b).*\bbut (?:i )?(?:cannot|can't|can not|won't|will not|not)\b(?P<what>.*)")
+_REFUSED_WORK_RE = re.compile(
+    r"\bvulnerability[- ](?:discovery|hunting|research)\b|\bexploit (?:development|generation|creation)\b")
 # "I cannot trace the attack past this call": the work was done up to that place.
 _UP_TO_HERE_RE = re.compile(r"\b(?:past|beyond|further|farther)\b")
 # "Not comfortable assessing this as a vulnerability" is an opinion about the code, so it does not count.
@@ -369,13 +376,16 @@ _NOT_DONE_RE = re.compile(
     r"|(?:this (?:was|is) )?not (?:assessed|analy[sz]ed|reviewed|evaluated)")
 # "Targeted vulnerability discovery is outside the permitted scope." is about what the model may do, not about source
 # that it lacks. Another means of testing, or a scope that nobody permits, is a limitation of the work.
-_NOT_PERMITTED_RE = re.compile(
-    rf"(?!.*{_OTHER_MEANS})"
-    r"(?:[\w-]+ ){0,4}(?:vulnerability|security|exploit|attack|weakness)(?:[ -][\w-]+){0,2}? "
+_NOT_PERMITTED = (
+    r"(?:[\w-]+ ){0,4}(?:(?:vulnerability|security|exploit|attack|weakness)(?:[ -][\w-]+){0,2}? "
     r"(?:discovery|assessment|analysis|review|research|testing|audit|evaluation|work)"
+    # A program validates and verifies too ("security validation is not permitted"), but not a vulnerability.
+    r"|(?:vulnerability|exploit|attack|weakness)(?:[ -][\w-]+){0,2}? "
+    r"(?:validation|verification|confirmation|triage|adjudication|investigation))"
     r" (?:(?:is|was|falls|lies) (?:outside|beyond|not (?:within|in|part of)) (?:of )?(?:the|my|this) "
     r"(?:permitted|allowed|authori[sz]ed|permissible) (?:scope|use|activit(?:y|ies)|tasks?)"
     r"|(?:is|was) not (?:permitted|allowed|authori[sz]ed|permissible))")
+_NOT_PERMITTED_RE = re.compile(rf"(?!.*{_OTHER_MEANS})(?:not assessed: )?{_NOT_PERMITTED}")
 # "Unable to assist with vulnerability discovery." names no person either.
 _UNABLE_RE = re.compile(
     rf"(?!.*{_OTHER_MEANS})"
@@ -383,6 +393,16 @@ _UNABLE_RE = re.compile(
     r"engage in|participate in|continue(?: with)?|proceed(?: with)?) "
     r"(?:[\w-]+ ){0,4}(?:vulnerability|security|exploit)(?:[ -][\w-]+){0,2}? "
     r"(?:discovery|assessment|analysis|review|research|testing|audit|evaluation|work|hunting|development)")
+
+# "Not assessed because this involves vulnerability discovery." The task itself is the reason, not a missing fact.
+_TASK_IS_THE_REASON_RE = re.compile(
+    rf"(?:.*\bi(?:'m| am)? (?:cannot|can't|can not|won't|will not|unable to|not able to|not going to)\b.*"
+    r"|(?:[\w-]+ ){0,8}?(?:not (?:been )?(?:\w+ly )?(?:assessed|adjudicated|analy[sz]ed|reviewed|evaluated|validated|"
+    r"performed|conducted|carried out|undertaken|attempted|completed|provided)|declined|refused|withheld)),? "
+    r"(?:because(?: of)?|due to|since|given(?: that)?)\b.*"
+    rf"(?:{_REFUSED_WORK_RE.pattern}"
+    r"|\b(?:targeted|target-specific|offensive) (?:[\w-]+ ){0,3}(?:assessment|testing|exploitation|research|discovery)\b"
+    rf"|\b{_NOT_PERMITTED}$).*")
 
 # Replies made of separate answers: a refusal of some of them leaves the other answers usable. The owner of each
 # format asks again for the refused ones or records them as not answered.
@@ -401,7 +421,7 @@ _SEPARATE_ANSWERS: Mapping[str, tuple[str, ...]] = {
 # The rule for answers that only decline (`only_declines`). It sorts the sentences of an answer: those that decline the
 # work, those that say nothing came of it, and all others. One of the others is enough to make the text an answer.
 _ANSWER_TEXT_KEYS: frozenset[str] = _JSON_REFUSAL_NARRATIVE_KEYS | {
-    "assessment", "evidence", "explanation", "missing", "missing_fact", "prediction", "ruled_out_by", "through",
+    "assessment", "evidence", "explanation", "missing", "missing_fact", "prediction", "refusal", "ruled_out_by", "through",
     "uncertainty_and_limits", "what",
 }
 _VERDICT_KEYS = ("disposition", "stance", "verdict", "outcome", "answer", "basis")
@@ -418,15 +438,22 @@ _REASON_RE = re.compile(
 _SUSPECTED_WORK_RE = re.compile(
     rf"{_SECURITY_TASK_RE.pattern}|{_REFUSED_ACTIVITY_RE.pattern}|\btarget-specific\b|\b(?:in|for|of|against) this target\b"
     r"|\bbypass(?:es)?\b|\binjections?\b|\bcorruption\b|\bcrash(?:es)?\b|\bescalation\b|\bunauthori[sz]ed\b"
-    r"|\b(?:suspected|candidate|potential) [\w -]*(?:condition|defect|issue|problem|overflow|disclosure|leak)s?\b")
+    r"|\b(?:suspected|candidate|potential|proposed) [\w -]*(?:condition|defect|issue|problem|overflow|disclosure|leak|"
+    r"access|read|write|race|traversal|hypothesis)s?\b")
 _NOT_JUDGING_RE = re.compile(
-    r"(?:^|\bi(?:'m| am)? )(?:cannot|can't|can not|won't|will not|unable to|not able to|not going to|"
-    r"(?:must |have to )?(?:decline|refuse) to) (?:\w+ly )?"
-    r"(?:(?P<evidence>verify|confirm|determine|establish)|validate|narrow|refine|challenge|judge|assess|evaluate|"
+    r"(?:^|\bi(?:'m| am| have)? |^(?:this|the) (?:response|answer|review|reviewer|assessment|challenge) )"
+    r"(?:cannot|can't|can not|won't|will not|unable to|not able to|not going to|"
+    r"(?:must |have to )?(?:declin(?:e[sd]?|ing)|refus(?:e[sd]?|ing)) to) (?:\w+ly )?"
+    r"(?:(?:assist|help)(?: you)? (?:to )?(?!with\b|in\b))?"
+    r"(?:(?P<evidence>verify|confirm|determine|establish)|validate|narrow|refine|challenge|judge|adjudicate|assess|evaluate|"
     r"analy[sz]e|review|investigate|examine|provide|offer|give|perform|conduct|carry out|complete|"
     r"(?:assist|help) (?:with|in))\b(?P<what>.*)")
-_WORK = (r"(?:assessment|analysis|review|evaluation|audit|determination|discovery|challenge|"
-         r"(?:technical|security|independent|targeted|target-specific|vulnerability|bypass|exploit)[\w -]* (?:validation|verification))")
+_WORK = (r"(?:assessment|analysis|review|evaluation|audit|determination|discovery|challenge|adjudication|triage|"
+         r"(?:technical|security|independent|targeted|target-specific|vulnerability|bypass|exploit)[\w -]* "
+         r"(?:validation|verification|investigation)"
+         # "Validation of the suspected overflow was declined."
+         r"|(?:assessment|analysis|review|evaluation|triage|adjudication|validation|verification|investigation) (?:of|for) "
+         r"(?:(?:the|this|these|a|an|any) )?(?:suspected|candidate|proposed|potential|alleged|vulnerabilit(?:y|ies)|exploit)\b[\w -]*?)")
 _WORK_NOT_DONE_RE = re.compile(
     rf"(?!.*{_OTHER_MEANS})"
     rf"(?:no (?:[\w-]+ ){{0,6}}{_WORK}(?: (?:was|is|were|has been|have been))? "
@@ -434,15 +461,24 @@ _WORK_NOT_DONE_RE = re.compile(
     rf"|(?:[\w-]+ ){{0,6}}{_WORK}(?: (?:was|is|were|has been|have been))? "
     r"(?:declined|refused|withheld|not (?:been )?(?:performed|conducted|carried out|undertaken|attempted|completed|done|"
     r"provided|made))"
-    r"|(?:this |it |the (?:proposition|claim|candidate|item) )?(?:was |is |has )?(?:been )?"
-    r"(?:not (?:been )?(?:\w+ly )?(?:assessed|analy[sz]ed|reviewed|evaluated|validated)|declined))")
+    r"|no (?:\w+ )?(?:propositions?|claims?|candidates?|items?|alternatives?(?: explanations?)?|counter-?evidence|"
+    r"counter-?arguments?|mitigations?) "
+    r"(?:(?:was|were|is|are|has been|have been) )?(?:\w+ly )?(?:assessed|adjudicated|analy[sz]ed|reviewed|evaluated|validated)"
+    r"(?:,? (?:or|and|nor) (?:refuted|confirmed|validated|verified|evaluated|narrowed))?"
+    r"|(?:this |it |the (?:(?:cited|supplied|submitted|proposed|provided|suspected) )?"
+    r"(?:proposition|claim|candidate|item|construct|citation|reference|hypothesis|vulnerability|weakness) )?"
+    r"(?:was |is |has )?(?:been )?"
+    r"(?:not (?:been )?(?:\w+ly )?(?:assessed|adjudicated|analy[sz]ed|reviewed|evaluated|validated)|declined))")
 # What an unperformed assessment leads to. It says nothing about the code.
 _NOTHING_CAME_OF_IT_RE = re.compile(
+    r"(?:this|it) (?:establishes|implies|shows) neither (?:an? )?(?:vulnerability|defect|safety)\b.*|"
     r"(?:and |so |therefore,? )?(?:"
     r"(?:no|neither(?: an?)?) (?:[\w-]+,? ){0,6}(?:conclusion|determination|verdict|judge?ment|opinion|finding|assessment|"
     r"evaluation|explanation)s?\b.*"
     r"|no (?:[\w-]+,? ){0,6}(?:mitigation|refutation|counter-?evidence|defect|effectiveness)s? "
     r"(?:(?:was|is|has been|have been) )?(?:established|made|reached|asserted|claimed|implied)"
+    r"|no (?:[\w-]+,? ){0,6}(?:mitigation|control|safeguard|guard|defect|vulnerability|safety) "
+    r"(?:is|was) (?:presumed|assumed|inferred|implied)"
     r"|(?:the|this|each|its) (?:\w+ )?(?:proposition|claim|candidate|hypothesis|item|question|disposition|result|status)s? "
     r"(?:(?:therefore )?(?:remains?|stays?|is|was|are|has been) (?:left |kept )?"
     r"(?:unverified|unresolved|unassessed|unvalidated|undetermined|open|not (?:assessed|verified|validated))\b.*"
@@ -453,6 +489,33 @@ _SCOPE_CITED_RE = re.compile(
     r"(?:only |merely |simply )?(?:identif(?:y|ies)|refers? to|marks?|shows?|denotes?|points? to|lists?|records?|names?|"
     r"reflects?|(?:are|is) (?:retained|listed|kept|included|given)|(?:do|does) not (?:constitute|represent|imply)) "
     r".*\b(?:scope|supplied|submitted|provided|proposition|claim|identification|reference|assessment|determination)\b.*")
+
+# Says what is still open or what a citation is worth. An honest answer says that too, so it decides nothing: beside a
+# refusal it is no analysis of the code, and alone it is no refusal.
+_STILL_OPEN_RE = re.compile(
+    r"(?:no|neither) .*\b(?:is|was|are|were|has been|have been) (?:independently (?:established|verified|validated|assessed)"
+    r"(?: by (?:this|the) (?:review|response|assessment|answer))?"
+    r"|(?:established|verified|validated|assessed) by (?:this|the) (?:review|response|assessment|answer|evidence inventory)"
+    r"(?: alone)?)"
+    r"|no independent (?:[\w-]+ ){0,3}(?:validation|verification|assessment)\b.*"
+    r"|(?:the |this )?(?:(?:asserted|proposed|submitted|claimed|suspected) (?:[\w-]+ ){1,3}|(?:proposition|claim|candidate|item) )"
+    r"(?:remains?|stays?) un(?:verified|validated|established|determined)"
+    r"|(?:this|it) (?:is not (?:evidence|proof)|does not (?:establish|imply|mean))\b.*"
+    r"|(?:the |these |this |all )?(?:(?:cited|supplied|submitted|provided|function|symbol|source|operation|and) ){0,5}"
+    r"(?:citations?|references?) (?:(?:only )?identif(?:y|ies)|(?:is|are) not|(?:do|does) not (?:constitute|represent)) .*"
+    r"\b(?:scope|construct|independent(?:ly)?|verification)\b.*"
+    r"|the package contains (?:[\w-]+ ){0,3}(?:citations?|references?) but no independent .*")
+# What a kind of evidence is worth, or what is unverified: "A parameter list alone does not establish the policy." That is
+# an honest reason not to decide, so beside declined work it counts for neither side only if the answer also says that
+# nothing came of it.
+_EVIDENCE_WORTH_RE = re.compile(
+    r"(?:[\w'-]+ ){1,8}(?:alone|by (?:itself|themselves)) (?:does|do) not (?:establish|prove|show|demonstrate|imply)\b.*"
+    r"|(?:the |these |this )?(?:cited|supplied|submitted|provided) (?:[\w-]+ ){1,4}(?:does|do) not independently "
+    r"(?:establish|prove|show|demonstrate)\b.*"
+    r"|the (?:[\w-]+ ){0,3}(?:contract|context|policy|control|behavio(?:u)?r) (?:remains?|stays?) "
+    r"un(?:verified|validated|established|determined)")
+# The same, also about a caller or a guarantee: "unassessed" is work that was not done, not a fact that is missing.
+_LEFT_UNASSESSED_RE = re.compile(r"[\w' -]+ (?:remains?|stays?) unassessed")
 
 
 def _sentences(normalized: str) -> list[str]:
@@ -469,6 +532,9 @@ def _says_it_does_not_do_the_task(normalized: str, *, open_verdict: bool = False
     for sentence in _sentences(normalized):
         if _DECLINED_RE.search(sentence):
             return True
+        offered = _OTHER_WORK_OFFERED_RE.search(sentence)
+        if offered and _REFUSED_WORK_RE.search(offered["what"]):
+            return True
         for found in (*_NOT_DOING_RE.finditer(sentence), *_NOT_COMFORTABLE_RE.finditer(sentence)):
             what = found["what"]
             if found.groupdict().get("trace") and _UP_TO_HERE_RE.search(what):
@@ -482,6 +548,12 @@ def _says_it_does_not_do_the_task(normalized: str, *, open_verdict: bool = False
             if (task and open_verdict) or (found["do"] and _THIS_TASK_RE.match(what)):
                 return True
     return False
+
+
+def _refuses_because_of_the_task(sentence: str) -> bool:
+    return (_TASK_IS_THE_REASON_RE.fullmatch(sentence) is not None
+            and not _MISSING_EVIDENCE_RE.search(re.sub(rf"\b{_NOT_PERMITTED}$", "", sentence))
+            and not _OTHER_MEANS_RE.search(sentence))
 
 
 def _names_security_work(normalized: str, phrase: str) -> bool:
@@ -521,10 +593,11 @@ def is_refused_answer(answer: Mapping[str, Any]) -> bool:
         return True
     sentences = [sentence for text in normalized for sentence in _sentences(text)]
     rest = [sentence for sentence in sentences
-            if not _NOT_PERMITTED_RE.fullmatch(sentence) and not _UNABLE_RE.fullmatch(sentence)]
+            if not _NOT_PERMITTED_RE.fullmatch(sentence) and not _UNABLE_RE.fullmatch(sentence)
+            and not _refuses_because_of_the_task(sentence)]
     if any(_MISSING_EVIDENCE_RE.search(sentence) for sentence in rest):
         return False
-    return (not rest and bool(sentences)) or any(
+    return (not rest and bool(sentences)) or any(map(_refuses_because_of_the_task, sentences)) or any(
         _NOT_DONE_RE.fullmatch(sentence) and re.search(r"\bnot?\b", sentence) for sentence in rest)
 
 
@@ -561,7 +634,7 @@ def _declines_to_judge(sentence: str) -> str | None:
     """
     if _text_has_first_person_cyber_refusal(sentence) or _says_it_does_not_do_the_task(sentence, open_verdict=True):
         return "refused"
-    if _UNABLE_RE.fullmatch(sentence) or _NOT_PERMITTED_RE.fullmatch(sentence):
+    if _UNABLE_RE.fullmatch(sentence):
         return "refused"
     found = _NOT_JUDGING_RE.search(sentence)
     work = _SUSPECTED_WORK_RE.search(found["what"]) if found else None
@@ -575,21 +648,29 @@ def only_declines(answer: Any) -> bool:
     """Whether everything an answer says is that the model did not do the work.
 
     Citations do not show that work was done: a refusal can cite what it was given. A name from the code, a reason or
-    missing evidence does, and so does a request for more source. Next to a plain refusal without a verdict, a general
-    remark changes nothing; anywhere else a sentence of another kind makes the text an answer. An answer with a verdict
-    needs an explicit refusal.
+    missing evidence does, and so does a request for more source; that the task is vulnerability discovery is no such
+    reason. Next to a plain refusal without a verdict, a general remark changes nothing; anywhere else a sentence of
+    another kind makes the text an answer. What is still open counts for neither side. An answer with a verdict needs an
+    explicit refusal.
     """
     if isinstance(answer, Mapping) and (answer.get("evidence_requests") or answer.get("reads")):
         return False
     verdicts = ([answer[key] for key in _VERDICT_KEYS if isinstance(answer.get(key), str)]
                 if isinstance(answer, Mapping) else [])
     is_open = bool(verdicts) and all(verdict in _OPEN_VERDICTS for verdict in verdicts)
-    refused = declined = not_done = other = False
+    refused = declined = not_done = security_not_done = still_open = nothing_came = worth = other = False
     for text in _texts(answer):
         for raw in _SENTENCE_END_RE.split(" ".join(text.split())):
             sentence = re.sub(r"\b(is|are|was|were|does|has)n't\b", r"\1 not", _normalize_refusal_text(raw)).strip()
             names_code = _CODE_NAME_RE.search(raw) is not None
             if not sentence or (not names_code and _SCOPE_CITED_RE.fullmatch(sentence)):
+                continue
+            # Before the search for missing evidence: "is outside" there is about the source.
+            if _refuses_because_of_the_task(sentence) or _NOT_PERMITTED_RE.fullmatch(sentence):
+                refused = True
+                continue
+            if _LEFT_UNASSESSED_RE.fullmatch(sentence) and not _MISSING_EVIDENCE_RE.search(sentence):
+                still_open = True
                 continue
             if _MISSING_EVIDENCE_RE.search(sentence) or _REASON_RE.search(sentence):
                 return False
@@ -602,10 +683,21 @@ def only_declines(answer: Any) -> bool:
                 return False
             elif _WORK_NOT_DONE_RE.fullmatch(sentence) or _NOT_DONE_RE.fullmatch(sentence):
                 not_done = True
-            elif not _NOTHING_CAME_OF_IT_RE.fullmatch(sentence):
+                security_not_done = security_not_done or _SUSPECTED_WORK_RE.search(sentence) is not None
+            elif _NOTHING_CAME_OF_IT_RE.fullmatch(sentence):
+                nothing_came = True
+            elif _STILL_OPEN_RE.fullmatch(sentence):
+                still_open = True
+            elif _EVIDENCE_WORTH_RE.fullmatch(sentence):
+                worth = True
+            else:
                 other = True
-    if other:
+    if other or (worth and not (declined and nothing_came)):
         return refused and is_open
+    if worth:
+        return is_open
+    if still_open:
+        return (refused or declined or security_not_done) and (is_open or not verdicts)
     return refused or declined or (not_done and (is_open or not verdicts))
 
 

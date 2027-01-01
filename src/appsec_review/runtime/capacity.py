@@ -1020,7 +1020,7 @@ class Dispatcher:
                     return
         copilot_bytes = self._machine.copilot_worker_bytes()
         copilot_tasks = _copilot_worker_tasks(self._machine)
-        live_daemons = _live_daemons()
+        usable_daemons = _usable_daemons()
         reduced = _reduced_call_ceiling(self.settings.start_model_calls)
         events: list[dict[str, Any]] = []
         with self._locked():
@@ -1047,7 +1047,7 @@ class Dispatcher:
                     full.add(id(lane))
                     continue
                 worker = _WorkerCost(copilot_bytes, copilot_tasks,
-                                     max(0, live_daemons - self._copilot_held_locked()))
+                                     max(0, usable_daemons - self._copilot_held_locked()))
                 if lane.held >= lane.limit and not lane.may_test():
                     if worker.calls_that_fit(free) == 0:
                         blocked_by_tasks = True
@@ -1706,22 +1706,27 @@ def _copilot_worker_tasks(machine: Any) -> int:
     return max(1, int(measure())) if measure is not None else _COPILOT_WORKER_START_TASKS
 
 
-def _live_daemons() -> int:
+def _usable_daemons() -> int:
+    """Daemons with a call or ready for one; an idle one past its time is closed, and its call starts another."""
     module = sys.modules.get("appsec_review.inference._copilot_worker")
     if module is None:
         return 0
     try:
-        return int(module.copilot_worker_pool_stats().get("live", 0))
+        return int(module.copilot_worker_pool_stats().get("usable", 0))
     except Exception:
         return 0
 
 
 def _release_spare_daemons() -> None:
-    """Close idle daemons above the wanted number; while memory is short no new call starts that would do it."""
+    """Close idle daemons above the wanted number or past their time.
+
+    While memory is short no new call starts that would do it.
+    """
     module = sys.modules.get("appsec_review.inference._copilot_worker")
     if module is not None:
         with suppress(Exception):
             module.release_spare_copilot_workers()
+            module.reap_idle_copilot_workers(suppress_errors=True)
 
 
 def _lookup_worker_bytes() -> int:

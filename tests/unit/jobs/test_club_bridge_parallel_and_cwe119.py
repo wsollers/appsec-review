@@ -657,6 +657,41 @@ def test_parallel_club_bridge_verifiers_match_serial_bytes_and_preserve_canonica
     assert res_parallel.counts["disputed_by_blue_verified"] == 1
 
 
+@pytest.mark.usefixtures("lookups_in_process")
+def test_password_in_a_sealed_club_claim_reaches_no_request_and_no_report(tmp_path: Path) -> None:
+    statement = "assemble_stream sends the frame to ftp://winter:tea-at-noon@files.example/in without a length check."
+    fx = _build_fixture_in_dir(
+        tmp_path / "login",
+        shared_target_root=tmp_path / "src",
+        propositions=[_make_proposition("prop-0", "login", cwe_id="CWE-120",
+                                        security_predicate=SecurityPredicate.MEMORY_CORRUPTION, statement=statement)],
+        verifier_workers=1,
+    )
+    club = fx["run_root"] / "jobs" / CLUB_JOB_ID
+    sealed = {path: path.read_bytes() for path in club.rglob("verifier-handoffs.json")}
+    assert sealed and all(b"tea-at-noon" in text for text in sealed.values())
+    asked: list[str] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        asked.append(json.dumps(req.task_input))
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "unresolved", "why": "Not shown.",
+            "per_predicate": {},
+        }}, input_tokens=80, output_tokens=40)
+
+    result = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"],
+    )
+    assert result is not None
+    hidden = "ftp://winter:<redacted:11 chars>@files.example/in"
+    report = (fx["run_root"] / result.report_ref["path"]).read_text(encoding="utf-8")
+    assert asked and all(hidden in text for text in asked) and hidden in report
+    written = [path for path in fx["run_root"].rglob("*") if path.is_file() and path not in sealed]
+    assert not [path for path in written if b"tea-at-noon" in path.read_bytes()]
+    assert {path: path.read_bytes() for path in sealed} == sealed
+
+
 @pytest.mark.parametrize(
     ("raw_cwe", "raw_pred", "neutral_predicate", "expected_cwe", "expected_pred"),
     [

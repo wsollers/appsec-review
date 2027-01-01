@@ -25,6 +25,7 @@ from appsec_review.reporting.suite._common import (
     read_json_ro,
 )
 from appsec_review.review.secret_redaction import (
+    redact_address_passwords,
     redact_arguments_for_people,
     redact_diff_for_people,
     redact_source_for_display,
@@ -3526,7 +3527,7 @@ def _read_isr_bundle(
             "judge_verdict": jv_v,
             "judge_rationale": jv_r,
             "judge_disagrees": jv_d,
-            "red_statement": red_by_claim.get(cid, ""),
+            "red_statement": redact_address_passwords(red_by_claim.get(cid, "")),
             "evidence_preview": ev_preview,
             "attack_chains": claim_chains,
         }
@@ -3547,7 +3548,7 @@ def _read_isr_bundle(
             pkg["judge_verdict"] = jv_v
             pkg["judge_rationale"] = jv_r
             pkg["judge_disagrees"] = jv_d
-            pkg["red_statement"] = red_by_claim.get(cid, "")
+            pkg["red_statement"] = redact_address_passwords(red_by_claim.get(cid, ""))
             pkg["evidence_preview"] = ev_preview
             pkg["attack_chains"] = claim_chains
 

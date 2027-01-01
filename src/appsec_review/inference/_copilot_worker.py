@@ -47,6 +47,8 @@ _EXIT_WAIT_SECONDS = 0.5
 _CATALOG_TTL_SECONDS = 300
 _IDLE_TTL_SECONDS = 180.0
 _SUSTAINED_SLOT_WAIT_EVICT_SECONDS = 2.0
+_IDLE_CHECK_SECONDS = 5.0
+_PARALLEL_CLOSES = 16
 
 MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_MAX_COPILOT_DAEMONS"
 GLOBAL_MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"
@@ -1323,20 +1325,41 @@ def _close_workers(
     deadline: float,
     *,
     suppress_errors: bool = False,
+    closed: Callable[[], None] | None = None,
 ) -> None:
-    first_error: BaseException | None = None
-    for item in workers:
+    """Close these workers side by side; ``closed`` is called as each one is gone."""
+    remaining = deque(workers)
+    errors: list[BaseException] = []
+
+    def close_next() -> None:
+        while True:
+            try:
+                item = remaining.popleft()
+            except IndexError:
+                return
+            try:
+                item.close(max(deadline, time.monotonic() + min(1.0, float(_CLEANUP_SECONDS))))
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                if closed is not None:
+                    closed()
+
+    helpers: list[threading.Thread] = []
+    for _ in range(min(len(remaining), _PARALLEL_CLOSES) - 1):
+        helper = threading.Thread(target=close_next, name="copilot-close", daemon=True)
         try:
-            item.close(max(deadline, time.monotonic() + min(1.0, float(_CLEANUP_SECONDS))))
-        except BaseException as exc:
-            if suppress_errors:
-                continue
-            if first_error is None:
-                first_error = exc
-            else:
-                first_error.add_note(f"Additional pooled Copilot teardown failure ({type(exc).__name__}): {exc}")
-    if first_error is not None:
-        raise first_error
+            helper.start()
+        except RuntimeError:  # At the thread limit this thread closes the rest alone.
+            break
+        helpers.append(helper)
+    close_next()
+    for helper in helpers:
+        helper.join()
+    if errors and not suppress_errors:
+        for exc in errors[1:]:
+            errors[0].add_note(f"Additional pooled Copilot teardown failure ({type(exc).__name__}): {exc}")
+        raise errors[0]
 
 
 @dataclass(slots=True)
@@ -1360,7 +1383,59 @@ class _CopilotWorkerPool:
         self._idle: deque[_IdleWorkerEntry] = deque()
         self._checked_out: set[_Worker] = set()
         self._checked_out_leases: dict[int, _GlobalSlotLease] = {}
+        self._closing = 0
+        self._idle_watch: threading.Thread | None = None
+        self._stop_watch = threading.Event()
         self._closed = False
+
+    def _retire_locked(self, workers: Sequence[_Worker]) -> None:
+        """Count workers taken out of the pool as running processes until ``_close_retired`` has closed them."""
+        self._closing += len(workers)
+
+    def _close_retired(self, workers: Sequence[_Worker], deadline: float, *, suppress_errors: bool = False) -> None:
+        def closed() -> None:
+            with self._cond:
+                self._closing -= 1
+                self._cond.notify_all()
+
+        _close_workers(workers, deadline, suppress_errors=suppress_errors, closed=closed)
+
+    def _wait_for_room(self, cap: int, deadline: float) -> None:
+        """Start no new process while ones that are still closing would put the pool over its limit."""
+        from appsec_review.runtime import execution_safety as safety
+
+        while True:
+            safety.check_running()
+            with self._cond:
+                if not self._closing or len(self._checked_out) + len(self._idle) + self._closing <= cap:
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ModelTimeout("Copilot call timed out")
+                self._cond.wait(timeout=min(0.05, remaining))
+
+    def _watch_idle_locked(self) -> None:
+        """Close idle workers on time even when no further call starts or ends."""
+        if self._idle_watch is not None and self._idle_watch.is_alive():
+            return
+        watch = threading.Thread(target=self._close_idle_on_time, name="copilot-idle-watch", daemon=True)
+        try:
+            watch.start()
+        except RuntimeError:  # At the thread limit the next call that ends tries again.
+            return
+        self._idle_watch = watch
+
+    def _close_idle_on_time(self) -> None:
+        while not self._stop_watch.wait(_IDLE_CHECK_SECONDS):
+            try:
+                self.follow_dispatcher()
+                self.reap_idle(suppress_errors=True)
+            except Exception:  # A bad setting is reported by the next call, not by this thread.
+                pass
+            with self._lock:
+                if not self._idle:
+                    self._idle_watch = None
+                    return
 
     def set_max_daemons(self, max_daemons: int, *, suppress_errors: bool = True) -> None:
         if type(max_daemons) is not int or max_daemons < 1:
@@ -1372,9 +1447,10 @@ class _CopilotWorkerPool:
             self.max_daemons = max_daemons
             while self._idle and (len(self._checked_out) + len(self._idle)) > max_daemons:
                 evicted.append(self._idle.popleft().worker)
+            self._retire_locked(evicted)
             self._cond.notify_all()
         if evicted:
-            _close_workers(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
+            self._close_retired(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
 
     def follow_dispatcher(self) -> None:
         """Take the size wanted now, unless a number is configured, and close the idle daemons above it."""
@@ -1433,8 +1509,9 @@ class _CopilotWorkerPool:
         with self._lock:
             while len(self._idle) > max(0, max_keep):
                 evicted.append(self._idle.popleft().worker)
+            self._retire_locked(evicted)
         if evicted:
-            _close_workers(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
+            self._close_retired(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
         return len(evicted)
 
     def _on_global_slot_wait(self, waited_seconds: float, *, sustained_evicted: list[bool]) -> None:
@@ -1492,6 +1569,7 @@ class _CopilotWorkerPool:
         chosen: _Worker | None = None
         lease: _GlobalSlotLease | None = None
         to_close: list[_Worker] = []
+        starts_process = False
         try:
             idle_ttl = _idle_ttl_seconds()
             sustained_evicted = [False]
@@ -1536,16 +1614,20 @@ class _CopilotWorkerPool:
                     while self._idle and (len(self._checked_out) + len(self._idle)) >= effective_cap:
                         to_close.append(self._idle.popleft().worker)
                     chosen = _Worker()
+                    starts_process = True
                     self._checked_out.add(chosen)
                 if lease is not None and lease.contended:
                     while len(self._idle) > MAX_CONTENDED_IDLE_COPILOT_DAEMONS:
                         to_close.append(self._idle.popleft().worker)
                 if lease is not None:
                     self._checked_out_leases[id(chosen)] = lease
+                self._retire_locked(to_close)
                 self._cond.notify_all()
 
             if to_close:
-                _close_workers(to_close, time.monotonic() + _CLEANUP_SECONDS)
+                self._close_retired(to_close, time.monotonic() + _CLEANUP_SECONDS)
+            if starts_process:
+                self._wait_for_room(effective_cap, deadline)
             return chosen
         except BaseException:
             if chosen is not None:
@@ -1630,12 +1712,14 @@ class _CopilotWorkerPool:
                     ):
                         to_close.append(self._idle.popleft().worker)
                     self._idle.append(_IdleWorkerEntry(worker=worker, signature=signature, returned_at=idle_now))
+                    self._watch_idle_locked()
                 else:
                     while len(self._idle) > max_idle_keep:
                         to_close.append(self._idle.popleft().worker)
                     to_close.append(worker)
+                self._retire_locked(to_close)
             if to_close:
-                _close_workers(to_close, cleanup_deadline)
+                self._close_retired(to_close, cleanup_deadline)
         finally:
             if lease is not None:
                 lease.release()
@@ -1651,28 +1735,43 @@ class _CopilotWorkerPool:
                 idle_ttl=idle_ttl,
                 cat_now=_catalog_clock(),
             )
+            self._retire_locked(expired)
         if expired:
-            _close_workers(expired, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
+            self._close_retired(expired, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
         return len(expired)
 
     def mark_closing(self) -> None:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
+        self._stop_watch.set()
 
     def shutdown(self, deadline: float, *, suppress_errors: bool = False) -> int:
         with self._cond:
             self._closed = True
             drained = [entry.worker for entry in self._idle]
             self._idle.clear()
+            self._retire_locked(drained)
             self._cond.notify_all()
+        self._stop_watch.set()
         if drained:
-            _close_workers(drained, deadline, suppress_errors=suppress_errors)
+            self._close_retired(drained, deadline, suppress_errors=suppress_errors)
+        with self._cond:
+            while self._closing and (remaining := deadline - time.monotonic()) > 0:
+                self._cond.wait(timeout=remaining)
         return len(drained)
 
     def stats(self) -> dict[str, int]:
+        try:
+            idle_ttl = _idle_ttl_seconds()
+        except ExecutionContractError:
+            idle_ttl = float(_IDLE_TTL_SECONDS)
         with self._lock:
             idle_count = len(self._idle)
+            idle_now = _idle_clock()
+            usable_idle = sum(not self._is_entry_expired_locked(entry, idle_now=idle_now, idle_ttl=idle_ttl)
+                              for entry in self._idle)
+            closing = self._closing
             checked_out = len(self._checked_out)
             global_checked_out = len(self._checked_out_leases)
             waiting = len(self._waiters)
@@ -1684,6 +1783,8 @@ class _CopilotWorkerPool:
             "global_checked_out": global_checked_out,
             "idle": idle_count,
             "live": checked_out + idle_count,
+            "usable": checked_out + usable_idle,
+            "closing": closing,
             "waiting": waiting,
             "last_queue_delay_ms": last_queue_delay_ms,
         }
@@ -1742,6 +1843,8 @@ def copilot_worker_pool_stats() -> dict[str, int]:
             "global_checked_out": 0,
             "idle": 0,
             "live": 0,
+            "usable": 0,
+            "closing": 0,
             "waiting": 0,
             "last_queue_delay_ms": 0,
         }
