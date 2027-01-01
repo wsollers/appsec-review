@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/club-lead-remaining-claims/1",
+  "title": "Claims that the Team Lead's earlier answers on an area leave out",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "summary",
+    "propositions",
+    "earlier_claims"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/club-lead-remaining-claims/1"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "propositions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "neutral_predicate",
+          "security_predicate",
+          "cwe_id",
+          "affected_entities",
+          "citations",
+          "lead_position"
+        ],
+        "properties": {
+          "neutral_predicate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "security_predicate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cwe_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 32
+          },
+          "affected_entities": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 128
+            }
+          },
+          "citations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 128
+            }
+          },
+          "lead_position": {
+            "enum": [
+              "agrees_narrowed",
+              "disagrees_proceed",
+              "unresolved_preserved"
+            ]
+          }
+        }
+      }
+    },
+    "earlier_claims": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "index",
+          "decision",
+          "merged_into",
+          "reason"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "decision": {
+            "enum": [
+              "keep",
+              "merged",
+              "withdrawn"
+            ]
+          },
+          "merged_into": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      }
+    }
+  }
+}

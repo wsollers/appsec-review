@@ -191,7 +191,9 @@ Blue's word and the summary of the answer as the reason, unless a later answer m
 other words mean the same fault can't be told, so they are always a new claim, published without a challenge unless Blue is
 asked again: that takes another bounce and an answer that changes more than the words of the area's claims (entities, CWE,
 predicate or citations). The number is in the accounting and the claims are in the leads tracker.
-A withdrawal is a decision and not a gap, so it doesn't make the job incomplete.
+A withdrawal is a decision and not a gap, so it doesn't make the job incomplete. With `remaining_claim_rounds` the Lead can also
+withdraw a claim with a reason of its own, and one that an answer drops without a word mostly stays
+([claims that an answer leaves out](../operations/job_independent_review_club.md#claims-that-an-answer-leaves-out)).
 
 A file that is too large for one turn is cut, between functions where possible, and each part is a
 board item of its own ([`area_slices.py`](../../src/appsec_review/jobs/job_independent_review_club/area_slices.py)). Any evidence or clarification surfaced through post-seal `team_inbox` or
