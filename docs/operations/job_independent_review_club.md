@@ -768,7 +768,8 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    `out/verifier_handoffs/` preserving lead/blue disagreements and `proposition.verifier_view()`
    projections. A challenge stays with its claim when the Lead's answer to it changes the order or drops claims.
    `club_blue_challenge_without_claim` in `gaps.jsonl` counts the challenges whose claim the answer doesn't have any more, so
-   the job ends as `completed_with_gaps` then.
+   the job ends as `completed_with_gaps` then. A claim that Blue only declined to check has a
+   [gap of its own](independent-review-club.md#refused-challenges).
 
 ### `publication`
 
