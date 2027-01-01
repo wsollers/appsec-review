@@ -211,6 +211,11 @@ class PackageAssemblySettings:
     # Of it, the functions called before a lead's line that are shown with it: bytes together (0: none), lines of one.
     max_view_setup_bytes: int = 0
     max_view_setup_lines: int = 80
+    # Of it, the nearest callers of a lead's function with the source around each call: bytes together (0: none), lines of
+    # one caller, and how many callers.
+    max_view_caller_bytes: int = 0
+    max_view_caller_lines: int = 60
+    max_view_callers: int = 6
     max_operation_records: CountLimit = 2000
     max_behavior_artifact_bytes: CountLimit = 32 * 1024 * 1024
     # Lane A leads of one defect site share a package (review.packages.cluster_leads); 0 keeps one lead per package.
@@ -727,6 +732,9 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     if not settings.packages.max_view_setup_bytes:          # as before it was added, for reviews that have none
         for name in ("max_view_setup_bytes", "max_view_setup_lines"):
             del document["packages"][name]
+    if not settings.packages.max_view_caller_bytes:         # likewise
+        for name in ("max_view_caller_bytes", "max_view_caller_lines", "max_view_callers"):
+            del document["packages"][name]
     if settings.ranking.model_check == RankWeights().model_check:
         document["ranking"].pop("model_check", None)       # added later: older reviews keep their identity
     if not settings.scoring.assume_real:
@@ -1054,6 +1062,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         "slice_strategies", "max_slice_lines", "max_slice_lines_per_function"},
         {"max_operation_records", "max_behavior_artifact_bytes", "lead_cluster_lines",
          "max_view_setup_bytes", "max_view_setup_lines",
+         "max_view_caller_bytes", "max_view_caller_lines", "max_view_callers",
          "max_leads_per_package", "max_operations_per_hunt_package"})
     slice_strategies = packages_value["slice_strategies"]
     if not isinstance(slice_strategies, list):
@@ -1082,6 +1091,11 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                   256 * 1024),
         max_view_setup_lines=_int(packages_value.get("max_view_setup_lines", 80), f"{field}.max_view_setup_lines", 1,
                                   1_000),
+        max_view_caller_bytes=_int(packages_value.get("max_view_caller_bytes", 0), f"{field}.max_view_caller_bytes", 0,
+                                   256 * 1024),
+        max_view_caller_lines=_int(packages_value.get("max_view_caller_lines", 60), f"{field}.max_view_caller_lines", 5,
+                                   400),
+        max_view_callers=_int(packages_value.get("max_view_callers", 6), f"{field}.max_view_callers", 1, 40),
         max_operation_records=parse_count_limit(packages_value.get("max_operation_records", 2000),
                                    f"{field}.max_operation_records", 1, 100_000),
         max_behavior_artifact_bytes=parse_count_limit(packages_value.get("max_behavior_artifact_bytes", 32 * 1024 * 1024),

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/review-package-view.schema.json",
-  "title": "Review package view (package-view/11; reads /4 to /10)",
+  "title": "Review package view (package-view/11, with callers /12; reads /4 to /10)",
   "description": "The labelled, budgeted, model-facing view of a stored review package (review/package_view.py, review-protocol-v2.md section 4). Built at cell time and never stored as an identity; build_view validates every view against this schema. Persona and stack profile are routing fields the caller sets per cell.",
   "type": "object",
   "additionalProperties": false,
@@ -14,7 +14,8 @@
     "rule": {"enum": ["appsec-review/package-view/4", "appsec-review/package-view/5",
                       "appsec-review/package-view/6", "appsec-review/package-view/7",
                       "appsec-review/package-view/8", "appsec-review/package-view/9",
-                      "appsec-review/package-view/10", "appsec-review/package-view/11"]},
+                      "appsec-review/package-view/10", "appsec-review/package-view/11",
+                      "appsec-review/package-view/12"]},
     "protocol": {"const": "review-protocol/2"},
     "kind": {"type": ["string", "null"]},
     "lane": {"type": ["string", "null"]},
@@ -275,14 +276,14 @@
       }
     },
     "source_row": {
-      "description": "A span of accepted source text. A slice row shows only the dataflow slice's lines, with elision markers, and maps each shown line to its reasons. A unit row is one of the source windows a hunt package is assigned. A called row is a function that the lead's function calls at or before the lead's line.",
+      "description": "A span of accepted source text. A slice row shows only the dataflow slice's lines, with elision markers, and maps each shown line to its reasons. A unit row is one of the source windows a hunt package is assigned. A called row is a function that the lead's function calls at or before the lead's line. A caller row is source around a call of the lead's function.",
       "type": "object",
       "additionalProperties": false,
       "required": ["label", "ref", "role", "path", "lines", "file_sha256", "truncated", "text"],
       "properties": {
         "label": {"type": "string", "pattern": "^S[1-9][0-9]*$"},
         "ref": {"type": "string", "minLength": 1},
-        "role": {"type": "string", "pattern": "^(function|slice|cited_source|member|unit|type:.+|called:.+)$"},
+        "role": {"type": "string", "pattern": "^(function|slice|cited_source|member|unit|type:.+|called:.+|caller:.+)$"},
         "path": {"type": "string", "minLength": 1},
         "lines": {"type": "string", "pattern": "^[1-9][0-9]*-[1-9][0-9]*$"},
         "file_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$"},
@@ -301,6 +302,24 @@
             "line": {"type": ["integer", "null"], "minimum": 1},
             "why": {"type": "string"},
             "resolved": {"type": "string"}
+          }
+        },
+        "calls": {
+          "description": "Of a caller row: the function it calls, the line of the call (null when only the caller is known), how the call is known, whether that establishes it, whether the place registers or stores the function instead of calling it, and whether the analysed build has it.",
+          "type": "object", "additionalProperties": false,
+          "required": ["function", "line", "how", "established", "registration", "in_analysed_build"],
+          "properties": {
+            "function": {"type": "string", "minLength": 1},
+            "line": {"type": ["integer", "null"], "minimum": 1},
+            "how": {"type": "string"},
+            "established": {"type": "boolean"},
+            "registration": {"type": "boolean"},
+            "in_analysed_build": {"type": "boolean"},
+            "outside_input_reaches_the_caller": {"const": true},
+            "on_recorded_route": {"const": true},
+            "through": {"description": "Functions between, in the order they run: the line calls the first, the last calls the lead's function.", "type": "array", "items": {"type": "string"}},
+            "within": {"description": "The function that a calling lambda is in.", "type": "string"},
+            "other_lines": {"description": "Further calls that the row shows.", "type": "array", "items": {"type": "integer", "minimum": 1}}
           }
         }
       },

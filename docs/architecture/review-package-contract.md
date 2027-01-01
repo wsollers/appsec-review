@@ -320,7 +320,7 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/11`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/11`, or `/12` with callers; `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`
@@ -339,6 +339,8 @@ verifier cells. The view:
   graph, and otherwise from the class, the receiver's type and the arguments in the source index. Such a source row has the
   role `called:<name>` and `called` with the line of the call, the reason it is shown and how the call was resolved. When
   several definitions remain, none is shown: a material gap names the candidates. What was cut or left out for size is a gap too;
+- in a lead package, and only when `max_view_caller_bytes` is not 0, shows the nearest callers of the lead's function
+  (`review/view_callers.py`) as the last source rows: see [Callers in the view](#callers-in-the-view);
 - shows inline only the coverage gaps that bear on the package (its partition or unit, or naming its paths,
   function, build unit, a lead or a sink: `package-gap-view/1`). Every other gap stays in the stored package and is
   written once to a hash-referenced `gaps.jsonl` listed under `files` with its count and SHA-256, reachable with
@@ -360,7 +362,8 @@ artifact lead without a source path out of source rendering, and adds the scope'
 terms; `/4` renders dataflow-bounded leads as slice lines and adds the slice summary (paths, lines, omitted lines,
 strategy states) to the neighborhood summary; `/8` adds `omitted_rows.jsonl`, the context entries of a cut
 finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name; `/10` drops the
-candidate trust boundaries before a hunt's leads and says beside every threat model check that it is a place to look.
+candidate trust boundaries before a hunt's leads and says beside every threat model check that it is a place to look;
+`/12` is `/11` with callers, and only a lead's view for which they were asked has it.
 
 **Nothing that is cut is out of reach.** A package or view may show the start of a list; its gap then names a route
 that brings the rest, to the end: `expand` for the `.jsonl` files, `query_code_graph` for callers, callees, flows,
@@ -390,6 +393,35 @@ The view bounds live next to the package bounds:
 | `max_view_type_declarations` | type declarations embedded in a view | 0–32 |
 | `max_view_setup_bytes` | source of the functions called at or before the lead's line, per view; 0 shows none | 0–262144 |
 | `max_view_setup_lines` | longest excerpt of one of these functions | 1–1000 |
+
+| `max_view_caller_bytes` | source around the calls of the lead's function, per view; 0, the default, shows none | 0?262144 |
+| `max_view_caller_lines` | longest excerpt of one caller | 5?400 |
+| `max_view_callers` | callers shown per view | 1?40 |
+
+### Callers in the view
+
+Whether a lead is real often depends on what the callers pass: which size, which checks before the call, which lock.
+With `max_view_caller_bytes` above 0, a lead's view ends its source rows with the nearest callers. Each has the role
+`caller:<name>` and `calls`: the function called, the line of the call, how the call is known, and whether it is
+established, in the analysed build, on a recorded route or reached by outside input.
+
+- **Which callers.** The calls in the program stores come first, then those in the code graph. Only when neither has a
+  call is the source searched for the name; such a caller is never called established. Direct calls stand before calls
+  through other functions, then places that register or store the function, then weak guesses. Within each of these, a
+  caller with a new call text stands before one that repeats it, and both before another call in the same caller. Then
+  callers on a recorded route or reached by outside input stand first, and then those in the analysed build.
+- **What is shown.** A short caller is shown whole. Of a long one: its head, the statement with the call, the lines right
+  before it, lines further up that give or check a value of the call or take a lock, and a few lines after it.
+  Left-out lines are marked. Secrets are hidden and the file hash is given as in other source rows, and a reviewer may
+  cite the lines.
+- **What is missing.** A material gap says how many calls are known, how many are shown and why the others are not. When
+  none is found it says "no caller found in the analysed code; calls through pointers, tables or message registration
+  may be missing". That never proves that nobody calls the function.
+- **Full view.** Callers add to the view within `max_view_bytes` and go first, the last one first, before any other row
+  is taken out. Only the short gap that says so stays, and it alone may take the room of another row.
+
+The hash of a cell's task covers its view, so an answer to a view without callers is never used for one with them. With
+the setting at 0, every view and the settings identity are what they were before it existed.
 
 ## Assembly and admission gates
 
