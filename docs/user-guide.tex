@@ -253,9 +253,9 @@
 \vspace{7mm}
 
 \noindent
-\statcard{69}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
+\statcard{71}{Registered semantic jobs\\(51 enabled in review graph)}{evidence-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 base, 11 build, 36 tool)}{result-accent}\hfill
-\statcard{31}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
+\statcard{32}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
 \statcard{18}{Shipped model profiles\\(4 Claude CLI, 14 Copilot SDK)}{feedback-accent}
 
 \vspace{8mm}
@@ -330,7 +330,7 @@ Companion documents: \code{docs/developer-guide.pdf} (repository engineering ref
     \rowcolor{panel} \textbf{\color{brand}Goal} & \textbf{\color{brand}Start Here} & \textbf{\color{brand}Key Topics Covered} \\
     \midrule
     Understand the platform \& guarantees & Sec.\ \ref{sec:problem}--\ref{sec:arch} & Six architectural invariants, 6-stage pipeline, immutable run store, three-cohort AI review \\
-    Check language \& analyzer coverage & Sec.\ \ref{sec:tooling} & 51 enabled container images, 19 analyzer families, 14 ecosystems, 31 bounded retrieval tools \\
+    Check language \& analyzer coverage & Sec.\ \ref{sec:tooling} & 51 enabled container images, 19 analyzer families, 14 ecosystems, 32 bounded retrieval tools \\
     Pick a runtime model profile & Sec.\ \ref{sec:profiles} & All 18 profiles, tri-family \code{copilot-prod-neon} / \code{hybrid} routing, \code{ship\_blocking} distinctness \\
     Set up a host for the first time & Sec.\ \ref{sec:day1} & Linux/WSL2 \code{ext4} custody, auth isolation, image build/pin/sign, feed sync, Dagster bootstrap \\
     Launch, monitor, or recover a review & Sec.\ \ref{sec:day2} & Target prep, Dagster \& CLI launch, live dashboard, source freeze, topological job restart \\
@@ -408,10 +408,10 @@ Engineering and security teams face two opposite failure modes when reviewing la
 
 \subsection{Registered Job Inventory and Dispatch Boundaries}
 
-The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{69 semantic jobs} across three dispatch classes:
+The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{71 semantic jobs} across three dispatch classes:
 
 \begin{itemize}
-  \item \textbf{\code{review\_graph} (67 jobs; 50 enabled by default, 17 opt-in):} Projected directly from each job's Python \code{Artifact} \code{PRODUCES}/\code{CONSUMES} declarations and \code{schedule\_after} barriers into the composite \code{wave1\_review} DAG (\code{src/appsec\_review/orchestration/topology.py}), including asynchronous baseline \code{job\_lean\_formalization} and forked post-review \code{job\_lean\_finding\_verification}, and \code{job\_source\_only\_judgment}. Two legacy C/C++ graph producers---\code{job\_cpg\_analysis} (Joern CPG) and \code{job\_svf\_alias\_analysis} (SVF pointer-alias sets)---ship with \code{enabled = false} because universal \code{job\_tree\_sitter\_ast} CFGs and \code{job\_code\_graph\_index} Alternate CPG synthesis cover the default graph; both remain available for opt-in seeded C/C++ runs. Note that \code{job\_cbmc\_analysis} also ships disabled by default (\code{settings.enabled = false}) and opts in via \code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}. \code{job\_results\_repository\_push}, also off by default, sends the finished reports to a repository you configure (\code{docs/operations/job\_results\_repository\_push.md}). \code{job\_memory\_introspection}, also off by default, maps the memory operations and allocators of C and C++ code (\code{docs/operations/job\_memory\_introspection.md}).
+  \item \textbf{\code{review\_graph} (69 jobs; 51 enabled by default, 18 opt-in):} Projected directly from each job's Python \code{Artifact} \code{PRODUCES}/\code{CONSUMES} declarations and \code{schedule\_after} barriers into the composite \code{wave1\_review} DAG (\code{src/appsec\_review/orchestration/topology.py}), including asynchronous baseline \code{job\_lean\_formalization} and forked post-review \code{job\_lean\_finding\_verification}, and \code{job\_source\_only\_judgment}. Two legacy C/C++ graph producers---\code{job\_cpg\_analysis} (Joern CPG) and \code{job\_svf\_alias\_analysis} (SVF pointer-alias sets)---ship with \code{enabled = false} because universal \code{job\_tree\_sitter\_ast} CFGs and \code{job\_code\_graph\_index} Alternate CPG synthesis cover the default graph; both remain available for opt-in seeded C/C++ runs. Note that \code{job\_cbmc\_analysis} also ships disabled by default (\code{settings.enabled = false}) and opts in via \code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}. \code{job\_results\_repository\_push}, also off by default, sends the finished reports to a repository you configure (\code{docs/operations/job\_results\_repository\_push.md}). \code{job\_memory\_introspection}, also off by default, maps the memory operations and allocators of C and C++ code (\code{docs/operations/job\_memory\_introspection.md}). \code{job\_linked\_binary\_index}, also off by default, reads the binaries that a Windows build script linked, for calls through pointers (\code{docs/operations/job\_linked\_binary\_index.md}).
   \item \textbf{\code{internal\_transaction} (1 job):} \code{job\_build\_iteration} executes bounded internal build-probe iterations on behalf of project build discovery rather than as a standalone top-level review node.
   \item \textbf{\code{maintenance} (1 job):} \code{job\_third\_party\_data\_sync} refreshes offline NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype, and \code{cve-bin-tool} snapshots (nightly at \code{00:00 UTC} under Dagster or on demand via \code{appsec-review run job\_third\_party\_data\_sync --trigger manual}).
 \end{itemize}
@@ -425,7 +425,7 @@ In Dagster (\code{src/appsec\_review/orchestration/dagster/adapter.py}), the sam
     \toprule
     \rowcolor{panel} \textbf{\color{brand}Composite Dagster Job} & \textbf{\color{brand}Scope} & \textbf{\color{brand}When to Use} \\
     \midrule
-    \code{wave1\_review} & All 50 enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
+    \code{wave1\_review} & All 51 enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
     \code{wave1\_collection} & Deterministic collection prefix ending at \code{job\_review\_data\_indexing} (\code{collection\_only}) & Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without AI inference or post-review reporting \\
     \code{project\_build\_review} & Gates + intake, catalog, build-env, planning, project/language builds, artifact \& debug-symbol indexing, artifact security & Validating target build capture and binary artifact extraction before launching a full review \\
     \code{ci\_configuration\_review} & Gates + intake, catalog, and \code{job\_ci\_configuration\_analysis} & Fast standalone CI/CD workflow and pipeline posture review \\
@@ -683,6 +683,7 @@ missing and unknown describe metadata only, not proof or source equivalence.
   \textbf{Binary Decompilation \& Hardening} & \code{tool-ghidra}, \code{tool-blint}, \code{tool-cve-bin-tool} & \code{job\_binary\_evidence\_indexing}, \code{job\_evidence\_collection}, \code{job\_artifact\_security\_analysis} & Enabled & Headless Ghidra pseudo-C \& function tables (\code{binary\_functions}), ELF/PE/Mach-O hardening checks (PIE, RELRO, NX, canaries), offline binary CVE matching \\
   \textbf{Universal AST, CFG \& Alternate CPG} & \code{tool-tree-sitter} + internal synthesis & \code{job\_tree\_sitter\_ast}, \code{job\_code\_graph\_index} & Enabled & Multi-language ASTs, intra-procedural \code{tree-sitter-cfg/1}, and cross-procedural \code{alternate-cpg/1} slices \\
   \textbf{Legacy C/C++ Joern CPG \& SVF} & \code{tool-joern}, \code{tool-svf} & \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis} & \textbf{Disabled} (\code{manual}) & Seeded \code{c2cpg} exports and LLVM-bitcode SVF pointer-alias sets; opt-in (default covered by Tree-sitter + CodeQL + Alternate CPG) \\
+  \textbf{C++ Program Reachability \& Input Routes} & CodeQL databases & \code{job\_program\_reachability}, \code{job\_input\_route\_index} & Enabled & Program store of each C++ CodeQL database, and where outside input enters each C++ program and how it gets to each function (\code{query\_input\_routes}); opt-in \code{job\_linked\_binary\_index} \\
   \textbf{CodeQL Relational \& Taint} & Local CodeQL source/runner images & \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index} & Enabled & SARIF security \& CERT observations (\code{codeql\_observations}) + custom QL call/dataflow/guard graph exports (\code{codeql\_graph\_export}). Analysis covers 9 languages, graph export 8 (all but GitHub Actions) \\
   \textbf{JVM, Go, PHP, Mobile \& Shell} & \code{tool-pmd}, \code{spotbugs}, \code{gosec}, \code{phpcs}, \code{phpstan}, \code{psalm}, \code{mobsfscan}, \code{shellcheck} & \code{job\_evidence\_collection} & Enabled & Ecosystem-specific static defect, taint, type-safety, mobile manifest, and shell-script observations \\
   \textbf{CI/CD, Containers \& IaC} & \code{tool-actionlint}, \code{zizmor}, \code{hadolint}, \code{checkov}, \code{trivy} + CI parsers & \code{job\_ci\_configuration\_analysis}, \code{job\_evidence\_collection}, \code{job\_build\_environment\_analysis} & Enabled & GitHub Actions / Azure Pipelines / GitLab CI privilege \& injection flaws (\code{ci\_findings}), Dockerfile lint, Terraform/K8s/CloudFormation misconfigurations \\
@@ -730,9 +731,9 @@ missing and unknown describe metadata only, not proof or source equivalence.
 \end{longtable}}
 
 \clearpage
-\subsection{Bounded Worker and MCP Retrieval Surface (31 Tools)}
+\subsection{Bounded Worker and MCP Retrieval Surface (32 Tools)}
 
-Model cells (in-process via \code{CellCapability}) and external MCP clients (via \code{appsec-review-mcp}) query the accepted run index through \textbf{31 bounded, injection-safe retrieval tools} (\code{src/appsec\_review/mcp/schema.py}):
+Model cells (in-process via \code{CellCapability}) and external MCP clients (via \code{appsec-review-mcp}) query the accepted run index through \textbf{32 bounded, injection-safe retrieval tools} (\code{src/appsec\_review/mcp/schema.py}):
 
 \begin{table}[!ht]
   \centering
@@ -742,12 +743,12 @@ Model cells (in-process via \code{CellCapability}) and external MCP clients (via
     \rowcolor{panel} \textbf{\color{brand}Retrieval Category} & \textbf{\color{brand}Tool Identifiers} \\
     \midrule
     \textbf{Core Evidence \& Source (7)} & \code{search}, \code{find}, \code{read\_excerpt} (SHA-256 verified windows), \code{trace}, \code{resolve\_evidence}, \code{coverage}, \code{query\_dataset\_inventory} \\
-    \textbf{Syntax, CFG, CPG \& CodeQL (10)} & \code{query\_syntax}, \code{query\_cfg\_function}, \code{query\_guard\_dominators}, \code{query\_cpg\_slice}, \code{query\_call\_paths}, \code{query\_code\_graph}, \code{list\_codeql\_databases}, \code{query\_codeql\_neighborhood}, \code{query\_codeql}, \code{query\_precomputed} \\
+    \textbf{Syntax, CFG, CPG \& CodeQL (11)} & \code{query\_syntax}, \code{query\_cfg\_function}, \code{query\_guard\_dominators}, \code{query\_cpg\_slice}, \code{query\_call\_paths}, \code{query\_code\_graph}, \code{list\_codeql\_databases}, \code{query\_codeql\_neighborhood}, \code{query\_codeql}, \code{query\_input\_routes}, \code{query\_precomputed} \\
     \textbf{Scanners, Symbols, Binaries \& SCA (7)} & \code{query\_observations}, \code{query\_debug\_symbols}, \code{query\_artifacts}, \code{query\_build\_security}, \code{query\_ci\_configuration}, \code{query\_sca\_reachability}, \code{query\_sanitizer\_readiness} \\
     \textbf{Posture, Boundaries \& Context (7)} & \code{query\_threat\_boundaries}, \code{query\_owasp\_workbench}, \code{query\_owasp\_gaps}, \code{query\_doc\_drift}, \code{query\_change\_context}, \code{query\_hotspots}, \code{query\_engineering\_signals} \\
     \bottomrule
   \end{tabularx}
-  \caption{All 31 read-only retrieval tools exposed to workers and \code{appsec-review-mcp}.}
+  \caption{All 32 read-only retrieval tools exposed to workers and \code{appsec-review-mcp}.}
   \label{tab:retrieval-tools}
 \end{table}
 
@@ -991,7 +992,7 @@ appsec-review export-github --run-id <RUN_ID> --repo owner/repo --pr 42 --diff-f
     Operational \& model metrics & \code{appsec-review metrics --run-id <RUN\_ID>} & Token, turn, latency, and completion counters \\
     Cell spend \& failures & \code{python scripts/cell-outcomes.py --run runs/<RUN\_ID>} & Per-role/per-package attempts, tool errors, wall time \\
     Finding \& Club inspector & \code{python -m appsec\_review.observability.findings independent-club --run runs/<RUN\_ID>} & Subcommands: \code{snapshot}, \code{scorecard}, \code{crash-ingest}, \code{audit-sample}, \code{decision-audit}, \code{bounded-club}, \code{independent-club} \\
-    External MCP server & \code{appsec-review-mcp} & Exposes 31 read-only tools over stdio \\
+    External MCP server & \code{appsec-review-mcp} & Exposes 32 read-only tools over stdio \\
     Stop an active review & \code{scripts/review-stop-id.sh <DAGSTER\_OR\_APP\_RUN\_ID>} & Requests \code{SAFE\_TERMINATE} (\code{--now} for immediate cancel) \\
     \bottomrule
   \end{tabularx}

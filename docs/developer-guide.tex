@@ -231,8 +231,8 @@
 \vspace{7mm}
 
 \noindent
-\statcard{69}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
-\statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
+\statcard{71}{Registered semantic jobs\\(51 enabled in review graph)}{evidence-accent}\hfill
+\statcard{32}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 bases, 11 build, 36 tools)}{response-accent}\hfill
 \statcard{17}{Runtime worker skills\\(43 registered roles)}{feedback-accent}
 
@@ -332,15 +332,15 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
 
 \subsection{Registered Jobs and Pipeline Stages}
 
-The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{69 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
+The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{71 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
 
 \begin{itemize}
-  \item \textbf{67 \code{review\_graph} jobs:} 50 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 17 that are off by default: the C/C++ graph analyzers \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} and \code{job\_esbmc\_analysis} (opt in via \code{--cbmc} and \code{--esbmc}), \code{job\_library\_reachability}, \code{job\_results\_repository\_push} (pushes the finished reports to a configured repository), \code{job\_memory\_introspection} (maps the memory operations and allocators of C and C++ code), and the ten jobs that model the target's code in Lean and decide findings with it, which need the Lean fleet.
+  \item \textbf{69 \code{review\_graph} jobs:} 51 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 18 that are off by default: the C/C++ graph analyzers \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} and \code{job\_esbmc\_analysis} (opt in via \code{--cbmc} and \code{--esbmc}), \code{job\_library\_reachability}, \code{job\_results\_repository\_push} (pushes the finished reports to a configured repository), \code{job\_memory\_introspection} (maps the memory operations and allocators of C and C++ code), \code{job\_linked\_binary\_index} (reads the binaries that a Windows build script linked, for calls through pointers), and the ten jobs that model the target's code in Lean and decide findings with it, which need the Lean fleet.
   \item \textbf{1 \code{internal\_transaction} job:} \code{job\_build\_iteration}, invoked as a bounded transaction inside \code{job\_project\_build} to execute iterative compile-fix attempts inside a selected build environment container.
   \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
 \end{itemize}
 
-The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 50-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
+The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 51-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
 
 \begin{table}[htbp]
   \centering
@@ -351,13 +351,13 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     \midrule
     1 & Acquire & \code{job\_model\_connectivity}, \code{job\_image\_pin\_verification}, \code{job\_target\_acquisition}, \code{job\_review\_intake}, \code{job\_target\_catalog}, \code{job\_source\_history\_analysis}, \code{job\_change\_context\_analysis}. Verifies models, image pins, target digests, and change context. \\
     2 & Understand \& Build & \code{job\_build\_environment\_analysis}, \code{job\_target\_analysis\_plan}, \code{job\_tree\_sitter\_ast}, \code{job\_project\_build} (calling internal \code{job\_build\_iteration}), \code{job\_language\_build}, \code{job\_artifact\_indexing}, \code{job\_debug\_symbol\_indexing}, \code{job\_test\_coverage}, \code{job\_profile\_data}, \code{job\_post\_build\_security\_assessment}. \\
-    3 & Analyze \& Formalize & \code{job\_lean\_formalization} (async Python SHA-256 excerpt check, \code{coverage.md} parser, offline \code{tool-lean} \code{lake build} + \code{leanchecker} + \code{\#print axioms}), \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence}, \code{job\_ci\_configuration\_analysis}, \code{job\_artifact\_security\_analysis}, \code{job\_cpp\_compiled\_analysis}, \code{job\_clang\_static\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_sanitizer\_build}, \code{job\_cpp\_symbol\_index}, \code{job\_binary\_evidence\_indexing}, \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index}, plus opt-in \code{job\_cbmc\_analysis}, \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}. \\
+    3 & Analyze \& Formalize & \code{job\_lean\_formalization} (async Python SHA-256 excerpt check, \code{coverage.md} parser, offline \code{tool-lean} \code{lake build} + \code{leanchecker} + \code{\#print axioms}), \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence}, \code{job\_ci\_configuration\_analysis}, \code{job\_artifact\_security\_analysis}, \code{job\_cpp\_compiled\_analysis}, \code{job\_clang\_static\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_sanitizer\_build}, \code{job\_cpp\_symbol\_index}, \code{job\_binary\_evidence\_indexing}, \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index}, \code{job\_program\_reachability}, \code{job\_input\_route\_index}, plus opt-in \code{job\_cbmc\_analysis}, \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis} and \code{job\_linked\_binary\_index}. \\
     4 & Index \& Posture & \code{job\_owasp\_control\_assessment} (dynamic worker batching), \code{job\_security\_tagging}, \code{job\_review\_prioritization}, \code{job\_threat\_model\_generation}, \code{job\_threat\_model\_report}, \code{job\_review\_data\_indexing}, \code{job\_review\_package\_assembly}, \code{job\_document\_issue\_analysis}. Materializes sealed SQLite/FTS5 shards and posture views. \\
     5 & AI Review \& Forked Lean Check & SAST-blind \code{job\_independent\_review\_club} alongside \code{job\_inference\_security\_review} (streaming \code{CooperatingStagePipeline} + \code{AtomicMaildirSpool}, Lane A, multi-area Lane B Hunt units, Blue falsification, R6 blind \code{independent\_verifier}, and R5 adjudication), forking into \code{job\_lean\_finding\_verification} (\code{tool-lean} \code{COUNTEREXAMPLE\_CHECKED} witnesses \& \code{SOURCE\_PROPERTY\_PROVEN} vs.\ \code{MODEL\_PROVEN} proofs). \\
     6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation} $\parallel$ \code{job\_source\_only\_judgment} (one blind verdict per finding from its text and the source alone; recorded only), then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication} (with \code{suite/truth\_audit.py} HTML parity gate), \code{job\_detailed\_finding\_report}, \code{job\_openvex\_export}, and opt-in \code{job\_results\_repository\_push}. \\
     \bottomrule
   \end{tabularx}
-  \caption{Six pipeline stages across the 67 \code{review\_graph} jobs.}
+  \caption{Six pipeline stages across the 69 \code{review\_graph} jobs.}
   \label{tab:pipeline-stages}
 \end{table}
 
@@ -426,7 +426,7 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     \draw[arr] (s1.east) -- (s2.west);
     \draw[arr] (s2.east) -- (s3.west);
     \draw[arr] (s3.south) -- ++(0, -0.35) -| (s4.north);
-    \draw[arr] (s4.east) -- node[above, align=center, font=\fontsize{6.5}{7.5}\selectfont\color{evidence-accent}, inner sep=1.5pt]{31 RO\\tools} (s5.west);
+    \draw[arr] (s4.east) -- node[above, align=center, font=\fontsize{6.5}{7.5}\selectfont\color{evidence-accent}, inner sep=1.5pt]{32 RO\\tools} (s5.west);
     \draw[arr] (s5.east) -- (s6.west);
 
     \draw[sarr] (s4.south) -- (s4.south |- store.north);
@@ -636,7 +636,7 @@ Key top-level sections in \code{appsec-review.toml}:
   \item \code{[timeouts]} and \code{[capacity]}: Shared time limits for quick and detailed model calls, and the parallel work and memory a host allows. Host-local values go into \code{data/local-exclusions.toml}; \code{scripts/host-limits.sh} shows and changes them.
   \item \code{[risk\_exceptions]} (only in \code{data/local-exclusions.toml}): Rules and findings that the reports leave out because your team has accepted them (\code{docs/operations/risk-exceptions.md}).
   \item \code{[signing]}: Image launch enforcement (\code{image\_enforcement = "disabled"} by default, or \code{"required"}), trust anchor directories, and statement stores.
-  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 69 registered jobs (off by default: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_library\_reachability}, \code{job\_results\_repository\_push}, \code{job\_memory\_introspection}, and the ten jobs that decide findings with Lean models (\code{job\_lean\_claim\_intake} to \code{job\_lean\_coverage\_indexing} and \code{job\_lean\_history}), which need the Lean fleet).
+  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 71 registered jobs (off by default: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_library\_reachability}, \code{job\_results\_repository\_push}, \code{job\_memory\_introspection}, \code{job\_linked\_binary\_index}, and the ten jobs that decide findings with Lean models (\code{job\_lean\_claim\_intake} to \code{job\_lean\_coverage\_indexing} and \code{job\_lean\_history}), which need the Lean fleet).
 \end{itemize}
 
 \paragraph{Incremental Lean metadata.}
@@ -824,11 +824,11 @@ Downstream jobs never inspect unsealed \code{attempt\_*} directories directly an
 \section{Retrieval Surfaces and Runtime Guidance}
 \label{sec:retrieval-guidance}
 
-\subsection{\code{RetrievalCore} and the 31 Read-Only Retrieval Tools}
+\subsection{\code{RetrievalCore} and the 32 Read-Only Retrieval Tools}
 
 Review workers never scan target trees on disk or invoke shell commands during inference. Stage 4 (\code{job\_review\_data\_indexing}) materializes bounded, sealed SQLite/FTS5 index shards (\code{appsec-\allowbreak review/\allowbreak retrieval-\allowbreak index/2}) and a shard manifest (\code{appsec-\allowbreak review/\allowbreak retrieval-\allowbreak manifest/2}). \code{RetrievalCore} (\code{src/\allowbreak appsec\_review/\allowbreak retrieval/\allowbreak core.py}) opens every shard strictly read-only (\code{?mode=ro\&immutable=1}) and enforces byte and row caps so every retrieved item retains source path, line bounds, and resolving artifact hashes.
 
-All \textbf{31 read-only tools} are declared in \code{src/appsec\_review/mcp/schema.py} and exposed identically in-process through \code{CellCapability} and over MCP stdio via \code{appsec-review-mcp} (\code{RetrievalMcpAdapter}):
+All \textbf{32 read-only tools} are declared in \code{src/appsec\_review/mcp/schema.py} and exposed identically in-process through \code{CellCapability} and over MCP stdio via \code{appsec-review-mcp} (\code{RetrievalMcpAdapter}):
 
 \begin{table}[htbp]
   \centering
@@ -838,12 +838,12 @@ All \textbf{31 read-only tools} are declared in \code{src/appsec\_review/mcp/sch
     \rowcolor{panel} \textbf{\color{brand}Tool Group} & \textbf{\color{brand}Count} & \textbf{\color{brand}Tool Names (\code{src/appsec\_review/mcp/schema.py})} \\
     \midrule
     Core Evidence \& Identity & 7 & \code{search}, \code{find}, \code{read\_excerpt}, \code{trace}, \code{resolve\_evidence}, \code{coverage}, \code{query\_dataset\_inventory} \\
-    Syntax, Graph, CFG/CPG \& CodeQL & 10 & \code{query\_syntax}, \code{query\_code\_graph}, \code{query\_codeql}, \code{list\_codeql\_databases}, \code{query\_codeql\_neighborhood}, \code{query\_cfg\_function}, \code{query\_guard\_dominators}, \code{query\_cpg\_slice}, \code{query\_call\_paths}, \code{query\_precomputed} \\
+    Syntax, Graph, CFG/CPG \& CodeQL & 11 & \code{query\_syntax}, \code{query\_code\_graph}, \code{query\_codeql}, \code{list\_codeql\_databases}, \code{query\_codeql\_neighborhood}, \code{query\_cfg\_function}, \code{query\_guard\_dominators}, \code{query\_cpg\_slice}, \code{query\_call\_paths}, \code{query\_input\_routes}, \code{query\_precomputed} \\
     Observations, Binaries, Build \& SCA & 7 & \code{query\_observations}, \code{query\_artifacts}, \code{query\_build\_security}, \code{query\_debug\_symbols}, \code{query\_sca\_reachability}, \code{query\_sanitizer\_readiness}, \code{query\_ci\_configuration} \\
     Threat, OWASP, Context \& Hotspots & 7 & \code{query\_threat\_boundaries}, \code{query\_owasp\_workbench}, \code{query\_owasp\_gaps}, \code{query\_change\_context}, \code{query\_hotspots}, \code{query\_doc\_drift}, \code{query\_engineering\_signals} \\
     \bottomrule
   \end{tabularx}
-  \caption{Summary of the 31 read-only retrieval tools exposed to review workers.}
+  \caption{Summary of the 32 read-only retrieval tools exposed to review workers.}
   \label{tab:mcp-tools}
 \end{table}
 

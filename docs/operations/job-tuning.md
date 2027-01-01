@@ -8,7 +8,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # All-job operational tuning
 
-All 70 registered jobs are listed below. Sixty-seven have at least one setting of their own that may
+All 71 registered jobs are listed below. Sixty-eight have at least one setting of their own that may
 change between two attempts of a run; `job_build_iteration`, `job_image_pin_verification` and
 `job_target_acquisition` have none. The count covers only settings that carry the job's own id. Shared
 settings (for example `[timeouts]`, `[capacity]`, `[turn_limits]`, `[orchestration]`, `[target_acquisition]`

@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **70 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **71 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (68 jobs; 50 enabled by default, 18 opt-in):** Projected directly from
+- **`review_graph` (69 jobs; 51 enabled by default, 18 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -130,7 +130,7 @@ In Dagster (`src/appsec_review/orchestration/dagster/adapter.py`), the same cont
 
 | Composite Dagster Job | Scope | When to Use |
 | --- | --- | --- |
-| `wave1_review` | All 50 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
+| `wave1_review` | All 51 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
 | `wave1_collection` | Deterministic collection prefix ending at `job_review_data_indexing` (`collection_only`) | Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without running multi-agent inference review or post-review reporting |
 | `project_build_review` | Gates + intake, catalog, build-env, planning, project/language builds, artifact & debug-symbol indexing, artifact security | Validating target build capture and binary artifact extraction before a full review |
 | `ci_configuration_review` | Gates + intake, catalog, and `job_ci_configuration_analysis` | Fast standalone CI/CD workflow and pipeline posture review |
@@ -537,10 +537,10 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 | **CI/CD, Docker, IaC & Shell** | Static environment & workflow parsers | Actionlint, Zizmor, Hadolint, Checkov, Trivy, ShellCheck | `actions` (GitHub Actions) | Workflow & privilege hierarchy graph | Pipeline secret/permission blast-radius findings | Manual/static review |
 | **Prebuilt Third-Party Binaries** | Pre-run `appsec-review binary-decompile` ([guide](operations/binary-decompilation.md)) | — | — | Ghidra function & call tables | `tool-ghidra` pseudo-C, `tool-blint`, `tool-cve-bin-tool`, DWARF/PDB | Binary-evidence citation anchors (`binary-evidence` skill) |
 
-### Bounded Worker & MCP Retrieval Surface (31 Tools)
+### Bounded Worker & MCP Retrieval Surface (32 Tools)
 
 Model cells (in-process via `CellCapability`) and external MCP clients (via `appsec-review-mcp`)
-query the accepted run index through **31 bounded, injection-safe retrieval tools**
+query the accepted run index through **32 bounded, injection-safe retrieval tools**
 (`src/appsec_review/mcp/schema.py`):
 
 - **Core Evidence & Source:** `search`, `find`, `read_excerpt` (SHA-256 verified windows), `trace`,
@@ -823,7 +823,7 @@ whose answers you want to keep
 | Operational & model metrics | `appsec-review metrics --run-id <RUN_ID>` | Token, turn, latency, and completion counters from run telemetry |
 | Cell spend & failure breakdown | `python scripts/cell-outcomes.py --run runs/<RUN_ID>` | Per-role/per-package inference cell attempts, tool errors, and model wall time |
 | Finding & Club CLI inspector | `python -m appsec_review.observability.findings independent-club --run runs/<RUN_ID>` | Subcommands: `snapshot`, `scorecard`, `crash-ingest`, `audit-sample`, `decision-audit`, `bounded-club`, `independent-club` |
-| External MCP retrieval server | `appsec-review-mcp` | Exposes the 31 read-only retrieval tools over stdio to MCP clients ([guide](operations/retrieval-mcp.md)) |
+| External MCP retrieval server | `appsec-review-mcp` | Exposes the 32 read-only retrieval tools over stdio to MCP clients ([guide](operations/retrieval-mcp.md)) |
 | Stop an active review cleanly | `scripts/review-stop-id.sh <DAGSTER_OR_APP_RUN_ID>` | Requests `SAFE_TERMINATE` (`--now` for immediate cancel) |
 
 ### Deploying Code Changes and the Active-Run Source Freeze

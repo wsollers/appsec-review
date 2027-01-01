@@ -8,7 +8,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Job consumer read-path inventory
 
-This is a navigation inventory of principal read families across all 70 registered jobs, not a
+This is a navigation inventory of principal read families across all 71 registered jobs, not a
 second runtime registry. First-class Python `Artifact` declarations in
 [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py) and
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`PRODUCES` /
@@ -125,7 +125,7 @@ real `JobRunner`, `JobContext`, and `builtin_registry().validate_contracts()`:
 
 - Import/build-time registry validation (`runtime/registry.py`) proves every `Artifact` in every
   job's `CONSUMES` is an exact member of `producer.produces`, every artifact name is unique within
-  its producer, and the resulting 70-job dependency graph is acyclic.
+  its producer, and the resulting 71-job dependency graph is acyclic.
 - `JobContext` unit tests verify that undeclared `Artifact` reads fail immediately with `ValueError`,
   in-progress or failed `attempt_<NNNN>` directories without a `current` symlink are invisible to
   downstream `inputs()` / `sqlite_inputs()` / `dir_inputs()`, and `seal_tree` marks published files

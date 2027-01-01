@@ -143,8 +143,8 @@ written; that doesn't stop the job.
 
 ## 3. Global call-site and boundary coverage matrix
 
-All **17 model-calling jobs** (out of 70 registered jobs; `job_model_connectivity` performs
-catalog/availability checks without structured task generation, and the remaining 52 jobs are
+All **17 model-calling jobs** (out of 71 registered jobs; `job_model_connectivity` performs
+catalog/availability checks without structured task generation, and the remaining 53 jobs are
 deterministic) plus schema-validated publication boundaries are wired to the shared contract,
 input verifier, and 3-attempt remediation engine:
 

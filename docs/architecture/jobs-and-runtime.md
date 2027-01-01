@@ -175,10 +175,10 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers **70** jobs, matching the 70 `[jobs.<job_id>]` tables in
+`runtime/registry.py` registers **71** jobs, matching the 71 `[jobs.<job_id>]` tables in
 `appsec-review.toml` and `ARTIFACTS_BY_JOB` in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
-job is named from that table's `name`. Sixty-eight are `REVIEW_GRAPH` jobs, while
+job is named from that table's `name`. Sixty-nine are `REVIEW_GRAPH` jobs, while
 `job_build_iteration` (`INTERNAL_TRANSACTION`) and `job_third_party_data_sync`
 (`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns 18
 review-graph jobs off: `job_cbmc_analysis`, `job_esbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_analysis`,

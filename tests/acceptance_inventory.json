@@ -577,7 +577,7 @@
       "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis",
       "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate",
       "job_final_report_publication", "job_image_pin_verification", "job_independent_review_club",
-      "job_inference_security_review", "job_language_build", "job_lean_claim_intake", "job_lean_correspondence",
+      "job_inference_security_review", "job_input_route_index", "job_language_build", "job_lean_claim_intake", "job_lean_correspondence",
       "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification",
       "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze",
       "job_lean_round_record", "job_lean_statement_check", "job_library_reachability", "job_linked_binary_index",
@@ -594,7 +594,7 @@
       "coverage", "find", "list_codeql_databases", "query_artifacts", "query_build_security", "query_call_paths",
       "query_cfg_function", "query_change_context", "query_ci_configuration", "query_code_graph", "query_codeql",
       "query_codeql_neighborhood", "query_cpg_slice", "query_dataset_inventory", "query_debug_symbols",
-      "query_doc_drift", "query_engineering_signals", "query_guard_dominators", "query_hotspots",
+      "query_doc_drift", "query_engineering_signals", "query_guard_dominators", "query_hotspots", "query_input_routes",
       "query_observations", "query_owasp_gaps", "query_owasp_workbench", "query_precomputed",
       "query_sanitizer_readiness", "query_sca_reachability", "query_syntax", "query_threat_boundaries",
       "read_excerpt", "resolve_evidence", "search", "trace"

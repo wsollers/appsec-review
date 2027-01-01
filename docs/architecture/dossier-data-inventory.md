@@ -37,8 +37,9 @@ standalone OpenVEX integration over completed main `c47e3fea`. Operative OpenVEX
 rows are reconciled at `74d93127`, containing landed main `83e67b23`; historical evidence below
 retains its original source attribution.
 The inventory at that source contained **50 registered/configured
-jobs, 201 dataset kinds, 31 public retrieval tools, 19 logical SQLite indexes and 16 allowed
-query sets (10 produced, 6 pending)**. This is a catalog of implemented input surfaces,
+jobs and 201 dataset kinds**. The current source declares
+**32 public retrieval tools, 19 logical SQLite indexes and 16 allowed query sets (10 produced,
+6 pending)**. This is a catalog of implemented input surfaces,
 **not** evidence that a particular run produced them. Chain, remediation and dossier producers,
 central wiring, process metrics, immutable PoC `/2`, gate/report `/2` and chain/base isolation now
 exist. The owner verified the seeded PDF sample and historical native all-lane semantics with
