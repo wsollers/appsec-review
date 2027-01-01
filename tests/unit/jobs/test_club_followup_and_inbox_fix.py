@@ -474,6 +474,10 @@ def test_in_area_settled_followups_do_not_consume_quota_and_multi_area_depth1_di
     assert fup_counts[FollowupResolution.DISPATCHED_DEPTH1.value] == 2
     assert fup_counts[FollowupResolution.DENIED_OUT_OF_SCOPE.value] == 1
     assert fup_counts[FollowupResolution.DENIED_DEPTH_LIMIT.value] == 1
+    refused_gaps = [gap["reason"] for gap in result.producer_gaps if "club_followups_refused" in gap["reason"]]
+    assert len(refused_gaps) == 1
+    assert refused_gaps[0].startswith("area:gateway: club_followups_refused: 2 of the lead's follow-ups in reconcile_readings")
+    assert "1 denied_depth_limit, 1 denied_out_of_scope" in refused_gaps[0]
 
     denied_quota_recs = [
         r for r in result.followup_records if r.resolution is FollowupResolution.DENIED_OUT_OF_SCOPE

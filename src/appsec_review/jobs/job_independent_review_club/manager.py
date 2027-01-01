@@ -290,6 +290,9 @@ _BLUE_PERSONAS: tuple[str, ...] = (
     "authentication_session",
 )
 
+_REFUSED_FOLLOWUPS = frozenset({
+    FollowupResolution.DENIED_DEPTH_LIMIT, FollowupResolution.DENIED_EXPIRED, FollowupResolution.DENIED_OUT_OF_SCOPE})
+
 _SUPPLIER_TO_DISSECTION_FAMILY: Mapping[str, str] = {
     "job_tree_sitter_ast": "ast_syntax",
     "job_code_graph_index": "code_graph",
@@ -6461,6 +6464,13 @@ class ClubManager:
             named = ", ".join(f"{taken} of {received} {part}" for part, (received, taken) in sorted(cuts.items()))
             self._add_claim_gap(area, f"club_answer_cut: of the answer in {phase_name} only {named} were taken")
 
+    def _report_refused_followups(self, area: ComponentBoardItem, phase_name: str, refused: Counter[str]) -> None:
+        if refused:
+            named = ", ".join(f"{count} {name}" for name, count in sorted(refused.items()))
+            self._add_claim_gap(area, (
+                f"club_followups_refused: {refused.total()} of the lead's follow-ups in {phase_name} weren't looked up "
+                f"({named}); the follow-up ledger has their questions"))
+
     def _name_missing_evidence(self, team: TeamRegistration, area: ComponentBoardItem, answer: Mapping[str, Any]) -> None:
         if answer["outcome"] == "unresolved_missing_evidence":
             self._add_gap(producer_gap(
@@ -9235,6 +9245,7 @@ class ClubManager:
         # 3. Autonomous depth-1 cross-scope follow-up resolution.
         raw_followups = list(current_rec.get("followup_requests", ()))
         dispatched_fups: list[tuple[int, AutonomousFollowupRecord, list[dict[str, Any]]]] = []
+        refused_fups: Counter[str] = Counter()
         followup_citations: list[str] = []
         followup_source_paths: list[str] = []
         for f_idx, f_req in enumerate(raw_followups):
@@ -9254,6 +9265,8 @@ class ClubManager:
             with self._lock:
                 self._followups.append(f_rec)
                 rec_pos = len(self._followups) - 1
+            if f_rec.resolution in _REFUSED_FOLLOWUPS:
+                refused_fups[f_rec.resolution.value] += 1
             if f_rec.resolution is FollowupResolution.DISPATCHED_DEPTH1:
                 dispatched_fups.append((rec_pos, f_rec, f_rows))
                 followup_citations.extend(f_rec.resolved_citations)
@@ -9370,6 +9383,9 @@ class ClubManager:
                     )
                     with self._lock:
                         self._followups.append(denied_rec)
+                    refused_fups[denied_rec.resolution.value] += 1
+
+        self._report_refused_followups(area, "reconcile_readings", refused_fups)
 
         rec_outcome_kind = str(current_rec["outcome"])
         props_list = list(current_rec.get("propositions", ()))
@@ -9668,6 +9684,7 @@ class ClubManager:
         new_cites: list[str] = []
         new_paths: list[str] = []
         dispatched_any = False
+        refused: Counter[str] = Counter()
         for idx, raw_req in enumerate(requests):
             if not isinstance(raw_req, Mapping):
                 continue
@@ -9702,6 +9719,8 @@ class ClubManager:
             )
             with self._lock:
                 self._followups.append(f_rec)
+            if f_rec.resolution in _REFUSED_FOLLOWUPS:
+                refused[f_rec.resolution.value] += 1
             if f_rec.resolution is FollowupResolution.DISPATCHED_DEPTH1:
                 dispatched_any = True
                 new_cites.extend(f_rec.resolved_citations)
@@ -9720,6 +9739,7 @@ class ClubManager:
                     fpath = floc.get("path")
                     if isinstance(fpath, str) and fpath:
                         new_paths.append(fpath)
+        self._report_refused_followups(state.area, "a rework answer", refused)
         if dispatched_any:
             state.followup_depth_used = max(1, state.followup_depth_used)
         if new_cites:

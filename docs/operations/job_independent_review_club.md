@@ -955,6 +955,7 @@ These gaps, with counts, are recorded with and without the setting:
 | `club_remaining_claims_failed` | The call failed. The claims it was about stay |
 | `club_answer_cut` | An answer had more than is taken: 16 claims, 8 follow-ups or 8 questions of a lead, or the text and citations of an observation |
 | `club_questions_not_sent` | Questions to other teams over the configured number, or in a later answer than the first |
+| `club_followups_refused` | Follow-ups of the lead that weren't looked up: over the depth limit, out of scope or after the deadline |
 
 The lead's other requests don't change, nor do those of the reviewers and of Blue about the first claims. So it can be turned on
 [for a stopped run](#quick-look-at-the-areas-over-the-limit) like the quick look, and only the new calls are paid.
