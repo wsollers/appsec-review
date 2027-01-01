@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from appsec_review.reporting import target_classes
 from appsec_review.reporting.target_classes import Row, lines, main
 from tests.unit.job_owasp_control_assessment.support import accepted_fixture
 from tests.unit.job_security_tagging.test_collation import CLI_MAIN, HTTP_LOGIN
@@ -54,6 +55,23 @@ def test_the_source_can_be_somewhere_else_than_the_run_recorded(tmp_path, capsys
     assert "door/main.c:11 opens a listening or bound socket" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         main(["--run", str(fixture.run_root), "--target", str(recorded)])
+
+
+def test_new_components_are_read_from_the_sealed_catalog(tmp_path, capsys, monkeypatch) -> None:
+    text = "#include <sys/socket.h>\nint serve(int s) {\n  return listen(s, 5);\n}\n"
+    (tmp_path / "source/tool").mkdir(parents=True)
+    (tmp_path / "source/tool/serve.cpp").write_bytes(text.encode())
+    (tmp_path / "run").mkdir()
+    record = {"path": "tool/serve.cpp", "sha256": hashlib.sha256(text.encode()).hexdigest(), "size_bytes": len(text),
+              "language": "C++", "disposition": "FIRST_PARTY", "generated": False}
+    catalog = {"files": (record,), "components": ({"component_id": "component:0001", "root": "app", "manifest": "app/package.json",
+                                                   "manifest_sha256": "a" * 64},), "source_fingerprint": "s"}
+    monkeypatch.setattr(target_classes, "load_accepted_catalog", lambda run: catalog)
+    assert main(["--run", str(tmp_path / "run"), "--target", str(tmp_path / "source"), "--new-components"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "1 components in the run, 1 more from listening source without a project file", "* component:0002  tool",
+        "      tool/serve.cpp:3 listens, accepts or receives datagrams"]
+    assert list((tmp_path / "run").iterdir()) == []
 
 
 def test_the_text_counts_the_changes_and_marks_them() -> None:

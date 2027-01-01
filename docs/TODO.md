@@ -573,7 +573,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5328 | [Close the open points of the search for checks far from the claimed code](#t-5328-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
 | T-5329 | [Finish the job that confirms C and C++ findings with Lean](#t-5329-finish-the-job-that-confirms-c-and-c-findings-with-lean) | native | open |
 | T-5330 | [Find network services whose listener the code readers cannot see](#t-5330-find-network-services-whose-listener-the-code-readers-cannot-see) | review | open |
-| T-5331 | [Give programs without a project file a component](#t-5331-give-programs-without-a-project-file-a-component) | pipeline | open |
+| T-5331 | [Give programs without a project file a component](#t-5331-give-programs-without-a-project-file-a-component) | pipeline | done (2027-01-01, `src/appsec_review/jobs/job_target_catalog/source_components.py`) |
+| T-5332 | [Name the code that no component owns](#t-5332-name-the-code-that-no-component-owns) | pipeline | open |
 
 ## Active entries
 
@@ -7504,12 +7505,21 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5331 — Give programs without a project file a component
 
-- **State:** open
+- **State:** done (2027-01-01, `src/appsec_review/jobs/job_target_catalog/source_components.py`)
 - **Area:** pipeline
 - **Why:** The repository topology makes components from build and project files. A program whose project file is generated, and so is not in the source, gets none. Its files belong to nobody, and no OWASP question is asked about them. The control assessment names such files only when they listen on the network.
-- **Scope:** Make a component of a folder that has a program start (`main` or similar) and no build file of its own or above it, marked as found without one. Name the files that still belong to no component, with their number per folder.
-- **Done when:** a fixture tool with a program start and no project file is a component with its own questions, and a folder of headers without a build file is named as belonging to none.
-- **Refs:** T-5313, T-5330, `src/appsec_review/owasp_workbench/listening_calls.py`
+- **Scope:** Done for C and C++ programs that listen on the network: the target catalog makes a component of the folder of the program, marked as found in source, at most 20 per run. The scope was narrowed to these on purpose; T-5332 has the programs that do not listen and the count of files without a component.
+- **Done when:** a fixture server with a program start and no project file is a component with its own questions, and shared socket code that a component uses is not.
+- **Refs:** T-5313, T-5330, T-5332, `src/appsec_review/owasp_workbench/listening_calls.py`
+
+### T-5332 — Name the code that no component owns
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** Files below no component are reviewed by nobody as part of a program. T-5331 gives listening C and C++ programs a component. Programs that only read files or connect out, listening programs in other languages, and shared folders without a project file still have none, and only the listening files among them are named.
+- **Scope:** Name the first-party files that belong to no component, with their number per folder. Decide whether a program start without a listening socket is enough for a component; every new one costs its own questions.
+- **Done when:** a fixture folder of headers without a build file is named as belonging to no component with its number of files, and the decision about programs that do not listen is recorded.
+- **Refs:** T-5331, `src/appsec_review/jobs/job_target_catalog/source_components.py`
 
 ## Legacy backlog
 

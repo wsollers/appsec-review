@@ -3,6 +3,7 @@
 Reads the sealed tagging records, source and graph of the run, writes nothing and calls no model. "Before" are the
 recorded classes with the classes that linked programs hand down. "After" derives the classes again from the same
 recorded facts and adds what linked libraries, calls of listening code and message handlers show.
+``--new-components`` names instead the components that a fresh run of the same source would get in addition.
 """
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from appsec_review.jobs.job_security_tagging.producers import (
     TAG_INDEX, AcceptedIndexes, read_project_sources, resolve_scope,
 )
 from appsec_review.jobs.job_security_tagging.taxonomy import load_capability_rules, load_vocabulary
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
+from appsec_review.jobs.job_target_catalog.source_components import SourceComponents, source_components
 from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 from appsec_review.observability.events import PipelineLog
 from appsec_review.owasp_workbench.engine import build_applicability, classify_components, select_profiles
@@ -37,6 +40,7 @@ from appsec_review.owasp_workbench.linked_classes import (
 from appsec_review.owasp_workbench.question_sets import question_sets
 from appsec_review.owasp_workbench.standards import load_catalogs
 from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
+from appsec_review.retrieval.source_resolution import read_source_bytes
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.review.scope import accept_manifest
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -213,15 +217,40 @@ def lines(rows: Sequence[Row]) -> Iterator[str]:
         yield from (f"      {item}" for item in row.why)
 
 
+def new_components(run: Path, target: Path | None = None) -> tuple[int, SourceComponents]:
+    """How many components the run has, and those that today's rules find in its source in addition."""
+    catalog = load_accepted_catalog(run)
+    root = target or Path(AcceptedIndexes(run).manifest["target_root"])
+    return len(catalog["components"]), source_components(
+        catalog["files"], catalog["components"], root=root, read=lambda path, sha256: read_source_bytes(
+            run, root, target_snapshot=catalog["source_fingerprint"], path=path, sha256=sha256))
+
+
+def new_lines(known: int, found: SourceComponents) -> Iterator[str]:
+    records = found.records(known)
+    yield f"{known} components in the run, {len(records)} more from listening source without a project file"
+    for record, facts in zip(records, found.roots.values(), strict=True):
+        yield f"* {record['component_id']}  {record['root']}"
+        yield from (f"      {fact}" for fact in facts)
+    yield from (f"stays without a component, code that others call: {path}" for path in found.shared)
+    yield from (f"stays without a component, in the top folder: {path}" for path in found.top)
+    yield from (f"stays without a component: {gap}" for gap in found.gaps)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="compare-target-classes", description=__doc__)
     parser.add_argument("--run", type=run_folder, required=True, help="run directory, e.g. runs/2026-11-15-0005")
     parser.add_argument("--json", action="store_true", help="print one JSON list instead of text")
     parser.add_argument("--target", type=Path, help="folder with the reviewed source, if it is not where the run recorded "
                         "it, e.g. outside the container that made the run")
+    parser.add_argument("--new-components", action="store_true", help="print only the components that a fresh run of this "
+                        "source would get in addition; as text")
     options = parser.parse_args(argv)
     if options.target is not None and not options.target.is_dir():
         parser.error(f"--target is not a folder: {options.target}")
+    if options.new_components:
+        print("\n".join(new_lines(*new_components(options.run.resolve(), options.target and options.target.resolve()))))
+        return 0
     rows, limitations = compare(options.run.resolve(), options.target and options.target.resolve())
     print(json.dumps([{name: getattr(row, name) for name in Row.__slots__} for row in rows], indent=2)
           if options.json else "\n".join(lines(rows)))

@@ -413,6 +413,7 @@ class EvidenceResolver:
         self._known_ids: dict[str, tuple[Any, dict[str, Any]]] = {}
         self._listing: tuple[Any, ProjectListing] | None = None
         self._path_owners: dict[str, _PathOwners] = {}
+        self._without_project: frozenset[str] = frozenset()
         self._first_party: tuple[Any, frozenset[str]] | None = None
         self._priorities: tuple[dict[str, int], bool] | None = None
         self.metrics = {"attempts": 0, "denials": 0, "truncations": 0, "missing": 0}
@@ -553,13 +554,15 @@ class EvidenceResolver:
             known = {item.component_id for item in components}
             shards = tuple(shard for (name, _), shard in self.shards.items()
                            if name == "components" and shard["producer"]["job"] == "job_target_catalog")
-            manifests = []
+            manifests, folders = [], set()
             for row in self.scope.store.entities(shards, kinds=("component",), limit=None):
                 payload = row["payload"]
                 component_id, manifest, sha256 = (payload.get(key) for key in (
                     "component_id", "manifest", "manifest_sha256"))
                 if component_id in known and isinstance(manifest, str) and isinstance(sha256, str):
                     manifests.append((component_id, normalize_relative_path(manifest), sha256))
+                elif manifest is None:
+                    folders.add(component_id)
             identities = {source.path: source.identity for source in self.scope.source_files}
 
             def read(path: str, sha256: str | None) -> bytes:
@@ -570,14 +573,15 @@ class EvidenceResolver:
                                          native=None, limit=_MAX_MANIFEST_BYTES)
 
             self._listing = (components, project_listing(manifests, identities, read))
-            self._path_owners = {}
+            self._path_owners, self._without_project = {}, frozenset(folders)
         return self._listing[1]
 
     def path_owners(self, path: str | None) -> _PathOwners:
         """Return the components whose project lists ``path``, else those with the closest root.
 
         A listing outranks the folder of a project that also states its own sources. A closest folder
-        whose manifest states none (CMake, SDK-style, package managers) keeps its claim beside it.
+        whose manifest states none (CMake, SDK-style, package managers) keeps its claim beside it; a component
+        without a manifest is only a folder and has no claim to a listed file.
         """
         if path is None:
             return _PathOwners()
@@ -586,6 +590,8 @@ class EvidenceResolver:
         if found is None:
             folder = tuple(item.component_id for item in self._owners(path, self.scope.components))
             listed = listing.owners.get(normalize_relative_path(path), ())
+            if listed:
+                folder = tuple(item for item in folder if item not in self._without_project)
             owned = {*listed, *(item for item in folder if item not in listing.explicit)} if listed else folder
             found = self._path_owners[path] = _PathOwners(tuple(sorted(owned)) if listed else folder, folder)
         return found

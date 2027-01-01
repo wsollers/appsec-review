@@ -526,7 +526,9 @@ upwards.
   socket class, and deriving from it says nothing.
 - Test code, sockets of this machine and lines that every reviewed build switched off do not count. A file that the
   builds leave out counts only when they compile nothing of its component. A socket bound to the loopback address counts.
-- Files that listen but belong to no component are named in a limitation, because nobody is asked about them.
+- Files that listen but belong to no component are named in a limitation, because nobody is asked about them. The
+  target catalog makes a component of a listening program without a project file, so what is left is shared code that
+  no component owns, a file in the top folder, or a program beyond the bound of 20.
 
 A component without any class has a `class_gap` with the reason, and the published gaps list the components per reason:
 it is empty (no fault), it has only build code or only code of other origin, no reader supports its language or finds
@@ -536,6 +538,7 @@ there is no evidence. Its `detail` names the tags, the line or the kinds of file
 `scripts/compare-target-classes.py --run runs/<run-id> [--target <folder>] [--json]` derives the classes of a
 finished run again and prints each component before and after, with the number of applicable controls. It reads the run,
 writes nothing and calls no model. `--target` names the folder with the source when it is not where the run recorded it.
+`--new-components` prints instead the components that a fresh run of the same source would get in addition.
 
 ### Shared limits of the priority and graph context
 

@@ -78,6 +78,15 @@ def test_folder_owner_that_does_not_state_every_source_keeps_its_claim(product, 
     assert owners(boundary, "lib/x.py") == ("a", "lib")
 
 
+def test_a_component_without_a_project_file_has_no_claim_to_a_listed_file(product):
+    boundary = product({"a/a.vcxproj": project("../lib/x.py"), "lib/main.txt": "", "lib/x.py": SQL, "lib/y.py": SQL},
+                       {"a": "a/a.vcxproj", "lib": "lib/main.txt"})
+    row = next(row for row in boundary.rows if row["identity"] == "component-lib")
+    row["payload"].update(manifest=None, manifest_sha256=None)
+    assert owners(boundary, "lib/x.py") == ("a",)
+    assert owners(boundary, "lib/y.py") == ("lib",)
+
+
 def test_case_differences_match_once_and_ambiguous_or_escaping_entries_do_not(product):
     boundary = product({"a/a.vcxproj": project(r"..\LIB\Net.PY", "../lib/TWIN.py", "../../lib/out.py", "../lib/twin.py"),
                         "lib/net.py": SQL, "lib/Twin.py": SQL, "lib/twin.py": SQL, "lib/out.py": SQL},
