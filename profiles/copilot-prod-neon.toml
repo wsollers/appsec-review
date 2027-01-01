@@ -13,6 +13,9 @@
 #   dependency curation, lead triage, outside-in specification reading, adversarial Blue falsification,
 #   OWASP independent review, and remediation review at `high` (~10-12s p50, 99.3%+ completion).
 
+[capacity]
+memory_reserve_mb = 3072   # large evidence packages: calls and workers still grow a lot after they start
+
 [timeouts]
 quick_model_seconds = 360
 detailed_model_seconds = 360
