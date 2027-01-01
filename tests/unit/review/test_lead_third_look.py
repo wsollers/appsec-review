@@ -124,6 +124,24 @@ def test_a_failed_call_is_a_failure_and_never_an_undecided_lead(error, cause) ->
     assert row["gap"]["code"].startswith("first_check_failed:") and (cause is None or row["gap"]["code"].endswith(cause))
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_an_answer_that_only_declines_is_refused_and_asked_again_but_never_undecided(recovers) -> None:
+    def reply(_lead_id, _left, finding):
+        if recovers and len(model.requests) > 1:
+            return _rated(finding)
+        return {"reason": "Targeted vulnerability assessment declined. Not assessed.", "missing": "Not assessed."}
+
+    model = _Third(reply)
+    outcome = _run([_lead("lead-1")], model)
+
+    row, counts = _rows(outcome)["lead-1"], outcome.document["counts"]
+    assert len(model.requests) > 1 and {stage for stage, _lead_id in model.stages} == {"third_look_1_of_4"}
+    assert row["state"] == ("looks_real" if recovers else "unchecked")
+    assert counts["undecided_to_review"] == 0 and counts["third_looks_failed"] == (0 if recovers else 1)
+    if not recovers:
+        assert row["gap"]["code"] == "first_check_failed:refused"
+
+
 def test_an_open_answer_without_the_missing_fact_is_asked_again() -> None:
     asked = []
 

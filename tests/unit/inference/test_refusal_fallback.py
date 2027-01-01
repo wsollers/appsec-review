@@ -17,7 +17,7 @@ from appsec_review.inference.errors import (
 )
 from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
 from appsec_review.inference.refusal_fallback import (
-    fallback_request, refusal_fallback_of, resolve_refusal_fallback_models, with_refusals,
+    answered_by_author, fallback_request, independent_first, refusal_fallback_of, resolve_refusal_fallback_models, with_refusals,
 )
 from appsec_review.inference.request import FixedTextRequest, ModelRequest, ModelResult, plan_prompt
 from appsec_review.observability.events import PipelineLog
@@ -119,6 +119,17 @@ def test_the_next_model_gets_the_same_fixed_text_and_message() -> None:
         assert sent.fixed_text == first.fixed_text and replace(sent, model=OPUS) == first
         assert recording.request_key(sent) != recording.request_key(first)
         assert plan_prompt(sent) == plan_prompt(first)
+
+
+def test_the_author_of_a_checked_claim_is_asked_last_and_named_when_it_answers() -> None:
+    listed = ("claude-opus-5.5", "gemini-helium", "gemini-4-neon")
+    assert independent_first(listed, ["Claude-Opus-5-5"]) == (*listed[1:], listed[0])
+    assert independent_first(listed, []) == listed
+    assert independent_first((), ["gemini-helium"]) == ()
+    answered = SimpleNamespace(refusal_fallback={"refused_models": [OPUS], "answered_model": "claude-opus-5.5"})
+    assert answered_by_author(answered, ["claude-opus-5-5"]) == "claude-opus-5.5"
+    assert answered_by_author(answered, ["gemini-helium"]) is None
+    assert answered_by_author(SimpleNamespace(), ["gemini-helium"]) is None
 
 
 def test_when_every_model_refuses_the_error_names_them_all_and_is_final(tmp_path: Path) -> None:

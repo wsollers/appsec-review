@@ -42,8 +42,15 @@ from appsec_review.debug_symbols.inlining import (
 from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
-from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception
-from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER, unanswered_refusal
+from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception, only_declines
+from appsec_review.inference.refusal_fallback import (
+    FALLBACK_PROVIDER,
+    answered_by_author,
+    independent_first,
+    refusal_fallback_of,
+    resolve_refusal_fallback_models,
+    unanswered_refusal,
+)
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError, is_system_fault
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
@@ -5586,6 +5593,8 @@ class _AssignmentOutcome:
     failure_gap: dict[str, Any] | None = None
     # A model of the refusal fallback's provider refused and no other model answered.
     refused: bool = False
+    # Which models refused before this answer, as ``run_cell`` reports it.
+    refusal_fallback: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -5620,6 +5629,9 @@ class _AreaChallengeState:
     issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
     # What the Lead's answers to a challenge don't claim any more, by proposition id.
     withdrawn: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The claims that Embedded Blue really answered in any round, and those a model other than the author answered.
+    challenged: set[tuple[str, str]] = field(default_factory=set)
+    challenged_by_another: set[tuple[str, str]] = field(default_factory=set)
     # The claims that the Lead's further answers brought. They go through the challenge after the others, in calls of
     # their own, so the requests about the others don't depend on them. ``part`` marks their state.
     later: _AreaChallengeState | None = None
@@ -5630,6 +5642,12 @@ class _AreaChallengeState:
     @property
     def key_suffix(self) -> str:
         return f"|{self.part}" if self.part else ""
+
+    def authors(self) -> tuple[str, ...]:
+        """The models that wrote the area's propositions."""
+        return tuple(dict.fromkeys(
+            found.actor_record.model for found in self.origin_outcomes
+            if found.actor_record is not None and "propositions" in (found.payload or {})))
 
 
 def _claim_made(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
@@ -6750,6 +6768,7 @@ class ClubManager:
         rescue_follows: bool = False,
         rescue_for: str | None = None,
         preclaimed_lease: AssignmentLease | None = None,
+        authors: Sequence[str] = (),
     ) -> _AssignmentOutcome:
         model_cfg = (
             model_cfg_override
@@ -7287,6 +7306,8 @@ class ClubManager:
                         not self._store.is_expired() and self._store.effective_worker_timeout() > 0
                     ),
                     refused_reply=_is_refused_reconcile_turn if task in _LEAD_ANSWER_TASKS else None,
+                    refusal_models=independent_first(
+                        resolve_refusal_fallback_models(run_root=self._run_root), authors) if authors else None,
                     execution_context=CallContext(
                         self._run_root,
                         self._run_id,
@@ -7384,6 +7405,7 @@ class ClubManager:
                         receipt_sha256=receipt_sha,
                         seen_identities=frozenset(seen_ids),
                         returned_before_cutoff=True,
+                        refusal_fallback=refusal_fallback_of(outcome),
                     )
 
                 if auto_finalize_lifecycle is not None:
@@ -7417,6 +7439,7 @@ class ClubManager:
                     receipt_sha256=receipt_sha,
                     seen_identities=frozenset(seen_ids),
                     returned_before_cutoff=False,
+                    refusal_fallback=refusal_fallback_of(outcome),
                 )
 
             root_exc = caught_exc if caught_exc is not None else (last_exc[-1] if last_exc else None)
@@ -9738,6 +9761,25 @@ class ClubManager:
         state.latest_blue_by_idx = {
             new: state.latest_blue_by_idx[old] for new, old in enumerate(admitted) if old in state.latest_blue_by_idx}
 
+    def _name_unchallenged(self, state: _AreaChallengeState, propositions: Sequence[Mapping[str, Any]]) -> None:
+        """A gap for the published claims that Embedded Blue never answered, and one for those only their author's model did."""
+        rows = list(zip(self._proposition_ids(state.area, propositions), map(self._claim, propositions)))
+        unanswered = [prop_id for prop_id, claim in rows if claim not in state.challenged]
+        own = [prop_id for prop_id, claim in rows if claim in state.challenged - state.challenged_by_another]
+        area_id = state.area.area_id
+        for name, found, text in (
+            ("club_claims_not_challenged", unanswered, "have no real answer from Embedded Blue in any round"),
+            ("club_challenge_not_independent", own, "were only challenged by the model that wrote them, after a refusal"),
+        ):
+            if found:
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    f"{name}: {len(found)} of {len(rows)} claims on {area_id} {text}: {', '.join(found)}",
+                    unit_id=self._unit_id,
+                    scope_id=area_id,
+                    retryable=False,
+                ))
+
     def _finalize_area_settlement(
         self,
         state: _AreaChallengeState,
@@ -9844,6 +9886,7 @@ class ClubManager:
                 self._issue_records.update(
                     (prop.proposition_id, record) for prop, record in zip(normalized_props, records))
 
+        self._name_unchallenged(state, challenged)
         if state.later is not None:
             self._submit_challenge(state.later, handle)
             return
@@ -9989,6 +10032,7 @@ class ClubManager:
             }))
 
         prop_ids = self._proposition_ids(state.area, props_list)
+        authors = state.authors()
         blue_schema_doc = self._schemas.documents.get("blue-challenge.schema.json", {})
         schema_max_items = int(
             ((blue_schema_doc.get("properties") or {}).get("challenges") or {}).get("maxItems") or 16
@@ -10018,39 +10062,40 @@ class ClubManager:
                 "proposition": batch_props[0],
             }
 
-        blue_outcomes: list[_AssignmentOutcome] = []
-        if len(batches) == 1:
-            batch0 = batches[0]
-            batch0_ids = {pidx: prop_ids[pidx] for pidx in batch0}
-            single_out = self._execute_assignment(
+        def _ask_blue(indices: tuple[int, ...], logical_key: str) -> _AssignmentOutcome:
+            return self._execute_assignment(
                 token=team.blue,
                 team_id=team.team_id,
                 role=Role.CLUB_BLUE_CHALLENGER,
                 persona=blue_persona,
                 area=area,
-                logical_key=blue_logical_key,
+                logical_key=logical_key,
                 phase_name=blue_phase_name,
                 task=TASK_BLUE_CHALLENGE,
                 round_num=bounce_index,
-                task_input=_build_blue_batch_input(batch0),
+                task_input=_build_blue_batch_input(indices),
                 output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
                 expander=_make_blue_expander(
                     self._schemas,
                     len(props_list),
-                    single_proposition_index=batch0[0] if len(batch0) == 1 else None,
-                    allowed_indices=batch0,
-                    proposition_ids_by_index=batch0_ids,
+                    single_proposition_index=indices[0] if len(indices) == 1 else None,
+                    allowed_indices=indices,
+                    proposition_ids_by_index={pidx: prop_ids[pidx] for pidx in indices},
                 ),
                 extra_entities=tuple(sorted({
                     *state.rec_extra_entities,
-                    *(c for pidx in batch0 for c in _prop_cites_for(props_list[pidx])),
+                    *(c for pidx in indices for c in _prop_cites_for(props_list[pidx])),
                 })),
                 extra_source_paths=state.extra_source_paths,
                 auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
                 max_turns_override=1,
                 max_queries_override=0,
+                authors=authors,
             )
-            blue_outcomes.append(single_out)
+
+        blue_outcomes: list[_AssignmentOutcome] = []
+        if len(batches) == 1:
+            blue_outcomes.append(_ask_blue(batches[0], blue_logical_key))
         else:
             batch_specs: list[tuple[str, str, Future[_AssignmentOutcome]]] = []
             for batch_idx in range(len(batches)):
@@ -10089,6 +10134,7 @@ class ClubManager:
                             max_turns_override=1,
                             max_queries_override=0,
                             preclaimed_lease=claimed_lease,
+                            authors=authors,
                         )
 
                     return _exec_batch
@@ -10142,6 +10188,19 @@ class ClubManager:
                         if not f_obj.done():
                             f_obj.set_result(res_b)
             blue_outcomes = [fut_b.result() for _asg, _k, fut_b in batch_specs]
+
+        # An answer can decline some claims and challenge others. Those it declined are asked about once more, on their own.
+        declined = [
+            int(ch["proposition_index"]) for found in blue_outcomes
+            if found.succeeded and not found.returned_before_cutoff
+            for ch in (found.payload or {}).get("challenges", ()) if only_declines(ch)
+        ]
+        if declined:
+            batches = [tuple(pidx for pidx in batch if pidx not in declined) for batch in batches]
+            for start in range(0, len(declined), batch_size):
+                again = tuple(declined[start:start + batch_size])
+                batches.append(again)
+                blue_outcomes.append(_ask_blue(again, f"{blue_logical_key}|declined{start // batch_size}"))
 
         state.origin_outcomes.extend(blue_outcomes)
 
@@ -10197,6 +10256,12 @@ class ClubManager:
             if blue_outcome.succeeded and blue_outcome.payload is not None:
                 for ch in blue_outcome.payload.get("challenges", ()):
                     pidx = int(ch["proposition_index"])
+                    if only_declines(ch):
+                        continue
+                    claim = self._claim(props_list[pidx])
+                    state.challenged.add(claim)
+                    if answered_by_author(blue_outcome, authors) is None:
+                        state.challenged_by_another.add(claim)
                     _record_blue_challenge(
                         pidx,
                         disp=BlueChallengeDisposition(str(ch["disposition"])),

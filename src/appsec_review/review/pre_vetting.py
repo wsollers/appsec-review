@@ -32,6 +32,7 @@ import time
 from typing import Any
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
+from appsec_review.inference.cyber_filter import only_declines
 from appsec_review.observability.events import PipelineLog
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
@@ -357,7 +358,8 @@ def read_answers(kind: _Kind, proposal: Any, entries: Sequence[_Entry], *, schem
         else:
             item = items[named.index(label)]
             if sound or not schemas.errors(kind.schema_name, {"schema": kind.schema, "items": [item]}, limit=1):
-                read = kind.read(item, entry, sources, vetting)
+                read = ("the item holds no assessment" if only_declines(item)
+                        else kind.read(item, entry, sources, vetting))
                 reason = " ".join(str(item["reason"]).split())
                 if isinstance(read, str) or not reason:
                     entry.problem = read if isinstance(read, str) else "reason is empty"

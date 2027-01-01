@@ -82,7 +82,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, 
 
 from appsec_review.config.limits import ALL
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
-from appsec_review.inference.cyber_filter import CYBER_FILTER_CODES
+from appsec_review.inference.cyber_filter import CYBER_FILTER_CODES, only_declines
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
@@ -414,6 +414,10 @@ def read_items(proposal: Any, wanted: Sequence[str],
             continue
         if not sound and schemas.errors(schema_name, {"schema": schema, "items": [item]}, limit=1):
             problems[lead_id] = "invalid_item"
+            continue
+        if only_declines(item):
+            problems[lead_id] = "refused"
+            errors.append(f"no assessment for lead {_short(lead_id, 80)}")
             continue
         reason = " ".join(str(item["reason"]).split())
         answer, error = accept(lead_id, item)

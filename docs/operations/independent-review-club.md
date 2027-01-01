@@ -199,6 +199,22 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | `verifier_handoff_places` | `int` | How many places those statements are about. A place is a function with one weakness type and predicate, and it can have [several statements](../architecture/filtered-issue-stream.md#the-clubs-propositions). Compare numbers of faults by this one, not by the number of statements |
 | `missing_sources_by_kind` | `map[str, int]` | Count of absent non-SAST dissection inputs by source kind across board items |
 
+### Refused challenges
+
+A model can decline a challenge and still send a valid answer: `unresolved`, with citations, but no word about the code.
+That isn't a challenge.
+
+- If it declined all claims of a call, the call counts as refused. The
+  [next model](model-profiles.md#when-a-copilot-model-refuses) answers, and a model that wrote the claims comes last.
+- If it declined only some, the others are kept. Those it declined are asked about once more, in a call of their own.
+- `club_claims_not_challenged` in `gaps.jsonl` lists, for each area, the published claims without a real challenge in any
+  round. They still go to the verifier. Their record says `unresolved` and that the batch failed or left the claim out, and
+  `blue_dispositions` counts it. Don't read it as Blue's opinion.
+- `club_challenge_not_independent` lists the claims that, after a refusal, only the model that wrote them has challenged.
+
+Either gap makes the job end as `completed_with_gaps`. When the job is restarted in the same run, a stored answer that only
+declines is [asked again](recovery-repair.md#reusing-paid-answers-after-a-restart), and so is what the Lead said after it.
+
 ### 2. Execution metrics (`appsec-review/independent-club-metrics/1`) and sanitized timeline (`appsec-review/independent-club-timeline/1`)
 
 | Record / surface | Key fields | Interpretation rule |

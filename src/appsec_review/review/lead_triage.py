@@ -45,7 +45,7 @@ import threading
 from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 from uuid import uuid4
 
-from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal, only_declines
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded,
     PromptLimitExceeded, ProviderError, is_system_fault, shows_machine_fault,
@@ -1233,6 +1233,12 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                 backoff_seconds=backoff_seconds, response_remediation_attempts=response_remediation_attempts,
                 run_root=shared.run_root if shared is not None else None)
             limits.end(begun, gap)
+            refused = [entry for entry, item in zip(sub_group, items or ()) if only_declines(item)]
+            if refused and items is not None:
+                # The other findings keep their answer. A request with only these goes to another model if refused again.
+                kept = [(entry, item) for entry, item in zip(sub_group, items) if entry not in refused]
+                sub_group, items = [entry for entry, _ in kept], [item for _, item in kept]
+                sub_queue.insert(0, (f"{sub_id}-r", None, refused))
             over_cap_failed = items is None and bool(
                 attempts and ("over_cap" in attempts[-1] or attempts[-1].get("error") == "input_byte_bound")
             )

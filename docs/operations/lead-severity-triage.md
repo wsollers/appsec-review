@@ -290,7 +290,7 @@ A lead with a lower severity is held either way. The gaps of the job give both n
 `counts.undecided_to_review` and `counts.undecided_held`. Leads that are known to be exploited or about an open password or key go on as
 before. With `[vetting] reachable_only`, an undecided lead that goes on is still checked for a route from untrusted input.
 
-A call that failed or was refused is never "undecided". It is asked again or goes to the other model. After that the lead is
+A call that failed or was refused is never "undecided", and an answer that only declines the work counts as refused. It is asked again or goes to the other model. After that the lead is
 `unchecked` with the cause, and a restart asks about it again. `third_look = false` turns this look off. Then a lead that two
 looks left open is held without a rating.
 

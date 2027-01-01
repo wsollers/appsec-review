@@ -29,7 +29,9 @@ from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
-from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER, resolve_refusal_fallback_models
+from appsec_review.inference.refusal_fallback import (
+    FALLBACK_PROVIDER, independent_first, resolve_refusal_fallback_models,
+)
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DISSECTION_ENTITY_PREFIXES,
@@ -3286,8 +3288,11 @@ def preverify_independent_club_propositions(
                         req_log.append(json.dumps(asdict(req), sort_keys=True, default=str).encode("utf-8"))
                         return infer(req, timeout_seconds=timeout_seconds)
 
-                    stand_ins: dict[str, Any] = {} if verifier is None else {"refusal_models": stand_ins_for(
-                        slots, verifier, resolve_refusal_fallback_models(run_root=run_root))}
+                    stand_ins = resolve_refusal_fallback_models(run_root=run_root)
+                    if verifier is not None:
+                        stand_ins = stand_ins_for(slots, verifier, stand_ins)
+                    authors = [actor.model for actor in _select_club_origin_red_actors(
+                        prop.origin_actor_records, blue_attempt_ids=blue_attempt_ids)]
                     eff_remediation = (
                         0
                         if attempts_cap <= 1 or not retry.retry_on_invalid_output
@@ -3324,7 +3329,7 @@ def preverify_independent_club_propositions(
                             call_task_id,
                             package_id=active_spec.package_id,
                         ),
-                        **stand_ins,
+                        refusal_models=independent_first(stand_ins, authors),
                     )
 
                 def _executed_model_from_outcome(cell_out: CellOutcome, default_spec: CellSpec) -> tuple[str, str]:

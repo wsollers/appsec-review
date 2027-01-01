@@ -61,7 +61,9 @@ from appsec_review.jobs.job_security_tagging.taxonomy import FACET_NAMESPACES
 from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
 from appsec_review.inference.errors import ExecutionContractError, is_system_fault
 from appsec_review.inference.execution import CallContext
-from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
+from appsec_review.inference.refusal_fallback import (
+    answered_by_author, independent_first, resolve_refusal_fallback_models,
+)
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.usage import Usage
 from appsec_review.machine_faults import raise_machine_fault
@@ -1279,6 +1281,7 @@ class _Cell:
     profile_override: ModelProfileSettings | None = None
     verifier_slot: str | None = None     # which of several configured verifiers this cell is; None with one
     checks: ValueChecks | None = None    # verifier cells: the checks elsewhere that its request shows or names
+    authors: tuple[str, ...] = ()        # refuters and verifiers: the models that wrote the claim
     _cell_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1316,10 +1319,15 @@ def _review_workers(ctx: Any) -> int:
     return max(1, int(teams.blue_per_team) + int(teams.verifier_per_team) * max(1, len(_verifier_slots(ctx))))
 
 
+def _models(actors: Sequence[ActorRecord]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(actor.model for actor in actors))
+
+
 def _verifier_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *,
                     origin_red_actors: Sequence[ActorRecord], **request: Any) -> tuple[_Cell, ...]:
     """One blind cell per configured verifier; all of them get the same request in their own conversation."""
     slots = _verifier_slots(ctx)
+    request["authors"] = _models(origin_red_actors)
     if not slots:
         return (_cell(ctx, work, routing, role=Role.INDEPENDENT_VERIFIER, task=VERIFIER_TASK, kind="verifier",
                       origin_red_actors=origin_red_actors, **request),)
@@ -1719,7 +1727,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
           strategy: str | None = None, view: PackageView | None = None,
           side_map: Mapping[str, str] | None = None, extra_entities: Sequence[str] = (),
           origin_red_actors: Sequence[ActorRecord] | None = None,
-          verifier_slot: str | None = None, checks: ValueChecks | None = None) -> _Cell:
+          verifier_slot: str | None = None, checks: ValueChecks | None = None, authors: tuple[str, ...] = ()) -> _Cell:
     invocation = None
     expand: Expander
     schema_errors = ctx.schemas.errors
@@ -1842,6 +1850,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         profile_override=profile,
         verifier_slot=verifier_slot,
         checks=checks,
+        authors=authors,
     )
     if role == Role.HYPOTHESIS_HUNTER:
         cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
@@ -2228,6 +2237,10 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
             eff_fallback_model = None
         stand_ins["refusal_models"] = stand_ins_for(
             slots, cell.verifier_slot, resolve_refusal_fallback_models(run_root=ctx.run_root))
+    if cell.authors:
+        models = stand_ins.get("refusal_models")
+        stand_ins["refusal_models"] = independent_first(
+            resolve_refusal_fallback_models(run_root=ctx.run_root) if models is None else models, cell.authors)
     dispatches = 0
 
     def ask() -> CellOutcome:
@@ -4126,18 +4139,20 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
         # The blue refuter is opt-in (review protocol v3, D8): with ``teams.blue_per_team`` 0 no blue cell is built
         # and the verifier alone answers the claim; the judge, when enabled, then sees no blue side.
         blues: tuple[_Cell, ...] = ()
+        origin_red_actors = tuple(_actor(c) for c in group["cells"])
+        authors = _models(origin_red_actors)
         if teams.blue_per_team > 0:
             blues = (
                 _cell(ctx, work, routing, role=Role.BLUE_TEAM_REFUTER, persona=group["persona"],
-                      task=BlueTask.CONTROL.value, kind="blue", claim=claim, view=claim_view,
+                      task=BlueTask.CONTROL.value, kind="blue", claim=claim, view=claim_view, authors=authors,
                       task_input={**blue_input, "task": BlueTask.CONTROL.value}),
                 _cell(ctx, work, routing, role=Role.BLUE_TEAM_REFUTER, persona=group["persona"],
-                      task=BlueTask.REACHABILITY.value, kind="blue", claim=claim, view=claim_view,
+                      task=BlueTask.REACHABILITY.value, kind="blue", claim=claim, view=claim_view, authors=authors,
                       task_input={**blue_input, "task": BlueTask.REACHABILITY.value}),
             )
         verifiers = _verifier_cells(ctx, work, routing, persona=group["persona"], claim=claim,
                                     **_verifier_source(ctx, work, claim, claim_view).request(claim_view, verifier_input),
-                                    origin_red_actors=tuple(_actor(c) for c in group["cells"]))
+                                    origin_red_actors=origin_red_actors)
         reviews.append((group, blues, verifiers))
     workers = _review_workers(ctx)
     with _borrow_or_create_pool(
@@ -4672,6 +4687,14 @@ def _actor(cell: _Cell) -> ActorRecord:
                        model=answered or cell.spec.model, conversation_id=cell.cell_id)
 
 
+def _dependent_challenges(claim_id: str, blues: Sequence[_Cell]) -> list[Gap]:
+    """A gap for each refuter whose refused question was answered by the model that wrote the claim."""
+    return [make_gap(GapClass.INDEPENDENCE_GAP, claim_id,
+                     f"blue_challenge_not_independent:{cell.spec.task}:{model} wrote the claim and answered for the "
+                     "refuter, whose model refused")
+            for cell in blues if (model := answered_by_author(cell.outcome, cell.authors)) is not None]
+
+
 def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ...], verifier: _Cell,
             result: TeamResult, *, scope: WarrantScope | None = None, peers: tuple[_Cell, ...] = ()) -> None:
     """Record the refuters' and verifiers' answers to one claim; ``peers`` are its other verifiers."""
@@ -4680,6 +4703,7 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
     verifiers = (verifier, *peers)
     for cell in (*blues, *verifiers):
         _record(result, cell)
+    result.gaps.extend(_dependent_challenges(claim.claim_id, blues))
     for cell in blues:
         if cell.record.status is CellStatus.SUCCEEDED and cell.outcome.result is not None:
             found, failed = _relations(ctx, cell, claim.claim_id, cell.outcome.result.get("proposed_relations", ()),
@@ -7867,6 +7891,7 @@ def _on_streaming_verify_refute_inner(
                     persona=persona,
                     task=BlueTask.CONTROL.value,
                     kind="blue",
+                    authors=_models(origin_red_actors),
                     claim=claim,
                     view=claim_view,
                     task_input={**blue_input, "task": BlueTask.CONTROL.value},
@@ -7879,6 +7904,7 @@ def _on_streaming_verify_refute_inner(
                     persona=persona,
                     task=BlueTask.REACHABILITY.value,
                     kind="blue",
+                    authors=_models(origin_red_actors),
                     claim=claim,
                     view=claim_view,
                     task_input={**blue_input, "task": BlueTask.REACHABILITY.value},
@@ -7985,7 +8011,7 @@ def _on_streaming_verify_refute_inner(
             for warrants in (blue_warrants, *(check.warrants for check in checked)):
                 cs.all_warrants.update(warrants)
                 result.warrants.update(warrants)
-            result.gaps.extend(blue_failed_all)
+            result.gaps.extend((*blue_failed_all, *_dependent_challenges(claim_id, blues)))
             for check in checked:
                 result.gaps.extend(check.failed)
             for req in (*blue_reqs, *(req for check in checked for req in check.requests)):
