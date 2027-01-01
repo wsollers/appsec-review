@@ -223,6 +223,8 @@ def test_artifact_osv_mounts_only_the_lockfile_ecosystem_with_the_configured_mem
     runner._osv_ecosystems = {"PyPI": tmp_path / "PyPI.zip", "npm": tmp_path / "npm.zip"}
 
     class Recording:
+        runner = None
+
         def execute(self, request):
             requests.append(request)
             raw = request.scratch_root / "raw"

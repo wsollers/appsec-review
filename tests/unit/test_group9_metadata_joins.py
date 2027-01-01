@@ -489,9 +489,14 @@ def test_source_history_multi_source_inventory_oracle_and_work_bound(tmp_path: P
     )
     monkeypatch.setattr(history_job, "discover_sources", lambda **_k: deepcopy(no_dot))
     out2 = resolve_h(mk_ctx("no_dot"))
-    assert {sid: v["inputs"]["files"] for sid, v in out2["by_source"].items()} == ref_owned(
-        no_dot, files[:10]
-    )
+    # Files outside every nested repository are kept under "." and counted as a gap.
+    owned = ref_owned(no_dot, files[:10])
+    outside = [f for f in files[:10] if not any(f in rows for rows in owned.values())]
+    assert outside
+    assert {sid: v["inputs"]["files"] for sid, v in out2["by_source"].items()} == {**owned, ".": outside}
+    assert ".:history_paths_unowned" in out2["gaps"]
+    assert (out2["coverage"]["unowned_file_count"], out2["coverage"]["inventoried_file_count"]) == (
+        len(outside), 10)
     assert cnt["root"] + cnt["path"] <= 2500
 
 

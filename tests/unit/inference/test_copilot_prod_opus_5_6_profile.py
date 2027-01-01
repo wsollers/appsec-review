@@ -518,7 +518,8 @@ def test_lean_candidate_modeled_first_ordering_and_excerpt_windows(tmp_path: Pat
 
     # End-to-end job test: max_candidates=2 selects modeled (confirmed, then supported) ahead of
     # alphabetically earlier unmodeled claims, and passes lines 198-209 in source_excerpts!
-    runner = make_job_runner(tmp_path, {"max_candidates": 2, "max_excerpt_lines": 120, "workers": 1})
+    runner = make_job_runner(tmp_path, {"max_candidates": 2, "max_excerpt_lines": 120, "workers": 1,
+                                        "formulation_workers": 1})      # one at a time: the order of the calls is checked
     run_id, run_root = runner.runs.create(datetime(2026, 12, 21, tzinfo=timezone.utc))
 
     # Build a real source retrieval shard containing 240-line app/src/game_services.cpp

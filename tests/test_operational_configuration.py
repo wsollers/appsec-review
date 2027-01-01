@@ -535,7 +535,7 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     assert loaded.job("job_review_package_assembly").settings["max_entry_points_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_findings_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_guards_per_package"] == 500
-    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 200000
+    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 500000
     assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 100000
     assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 32768
 

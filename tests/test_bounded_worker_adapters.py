@@ -386,7 +386,7 @@ def test_poc_remediation_and_native_multi_call_deadlines_scale_with_max_calls(tm
     expected_poc_calls = poc_settings.max_attempts * poc_settings.writer.max_turns
     assert captured == [
         ("poc", expected_poc_calls * poc_settings.writer.timeout_seconds, expected_poc_calls, None, None),
-        ("remediation", 3 * 180, 3, None, None),
+        ("remediation", 3 * 2 * 180, 3 * 2, None, None),  # two provider attempts per turn
         ("native", 3 * 90, 3, None, None),
     ]
 
@@ -464,7 +464,10 @@ def test_token_overrun_is_bounded_but_actual_spend_is_retained(tmp_path, monkeyp
     from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts import NativeInferenceError
     from appsec_review.inference.errors import ExecutionLimit
     invoke, final = _adapter(name, tmp_path, monkeypatch)
-    script = Script(ModelResult(final, input_tokens=1_000_000, output_tokens=2))
+    overrun = ModelResult(final, input_tokens=1_000_000, output_tokens=2)
+    # Planning asks once more with a smaller request; every other adapter stops.
+    script = Script(overrun, ModelResult(final, input_tokens=3, output_tokens=2)) if name == "planning" \
+        else Script(overrun)
     if name == "native":
         with pytest.raises(NativeInferenceError):
             invoke(script)
@@ -473,13 +476,17 @@ def test_token_overrun_is_bounded_but_actual_spend_is_retained(tmp_path, monkeyp
             invoke(script)
     else:
         invoke(script)
-    assert len(script.calls) == 1
-    receipt, = _receipts(tmp_path)
-    assert receipt["failure_code"] == "model_token_cap"
+    assert len(script.calls) == (2 if name == "planning" else 1)
+    receipts = _receipts(tmp_path)
+    assert len(receipts) == len(script.calls)
+    receipt, = [item for item in receipts if item["failure_code"] == "model_token_cap"]
     assert receipt["usage"]["input_tokens"] == 1_000_000
     events, _ = PipelineLog(tmp_path).read()
-    completed, = [item for item in events if item["event_type"] == "MODEL_CALL_COMPLETED"]
-    assert completed["details"]["input_tokens"] == 1_000_000
+    completed = [item for item in events if item["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert [item["details"]["input_tokens"] for item in completed] == [1_000_000, 3][:len(script.calls)]
+    if name == "planning":
+        first, second = (len(canonical_json(asdict(request))) for request, _ in script.calls)
+        assert second < first
 
 
 def test_owasp_roles_keep_separate_blind_contexts_and_memos(tmp_path):
@@ -501,9 +508,9 @@ def test_owasp_no_evidence_stays_unknown_with_independent_usage_and_blind_inputs
     args = _owasp(tmp_path)
     package = {
         "row_id": "row", "package_id": "package", "component": {"component_id": "component"},
-        "control": {}, "evidence_references": [], "proof_obligations": [{
+        "control": {"id": "V1.2.5"}, "evidence_references": [], "proof_obligations": [{
             "obligation_id": "obligation", "subject_id": "subject", "supported": True,
-            "evidence_mode": "static_source"}],
+            "evidence_mode": "static_source", "evidence_ids": []}],
     }
     marker = "worker-only missing evidence explanation"
     calls = []

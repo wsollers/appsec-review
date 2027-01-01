@@ -592,7 +592,7 @@ def test_w4_gemini_high_reviewer_packs_3_obligations_per_part_and_preserves_halv
         )
 
     assert inv["status"] == "succeeded"
-    assert sorted(dispatched_part_sizes) == [2, 4]
+    assert sorted(dispatched_part_sizes) == [3, 3]  # one row over the limit of 4 is cut into even parts
     assert [
         ob["obligation_id"]
         for row in inv["proposal"]["results"]

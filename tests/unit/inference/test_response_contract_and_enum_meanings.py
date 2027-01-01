@@ -263,5 +263,6 @@ def test_layout_dfd_svg_diagram_is_deterministic_and_up_to_date() -> None:
     rendered = mod.render()
     assert svg_path.is_file()
     assert svg_path.read_text(encoding="utf-8") == rendered
-    assert "LLM_RESPONSE_REMEDIATION_STARTED" in rendered
-    assert "response_remediation_attempts = 3" in rendered
+    for outcome in ("STARTED", "SUCCEEDED", "EXHAUSTED"):
+        assert f"Logs REMEDIATION_{outcome}" in rendered
+    assert "Remediation loop (3 attempts by default)" in rendered

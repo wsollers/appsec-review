@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -776,6 +777,7 @@ def test_scanner_identity_records_feed_use_without_running_a_container(tmp_path,
     runner = ContainerScannerRunner.__new__(ContainerScannerRunner)
     runner.repository_root = tmp_path
     runner.run_root = consumer.run_root
+    runner._lock = threading.RLock()
     runner._identities, runner._feeds = {}, {}
     runner.catalog = SimpleNamespace(tool=lambda tool: SimpleNamespace(version="0.119.0", manifest_path=manifest))
     runner.executor = SimpleNamespace(resolve_image=lambda tool: IMAGE_ID)

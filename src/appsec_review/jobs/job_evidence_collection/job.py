@@ -1622,6 +1622,9 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
                 missing_source_ids = _resolve_external_endpoints(
                     upstream_paths, (("observations", candidate_source_ids, shard_id),),
                 )
+        except RetrievalGap:
+            # Without an accepted index no source file is known, so no link to one could be resolved.
+            missing_source_ids = set(candidate_source_ids)
         except (ValueError, KeyError, OSError):
             missing_source_ids = set()
     for record in evidence.get("records", []):

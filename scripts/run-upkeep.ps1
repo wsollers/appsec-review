@@ -6,6 +6,7 @@ Archives finished review runs, frees their space and compacts the WSL disk.
 Without switches it only shows what it would do. With -Apply it
 - stores each finished run as zip files in the private archive repository, compares the uploaded copy
   with the original and then deletes the original (reports and job records stay),
+- deletes old output of tests in test/tmp of the checkouts, without archiving it,
 - removes temporary Docker images nothing refers to,
 - stops the Dagster stack, Docker and WSL, compacts the WSL disk and starts everything again,
 - checks that a review could start and writes a receipt.
@@ -13,7 +14,7 @@ The last three happen only when they are needed. It refuses while the machine is
 placed a hold, and deletes or stops something only after nothing was running for -QuietMinutes.
 If a pass was cut off, only the next one with -Apply or -Compact starts what is still off, and never during a review.
 With -Compact it only stops everything, compacts the WSL disk and starts what was running before. It then
-archives nothing and deletes no run and no image, even together with -Apply.
+archives nothing and deletes no run, test folder or image, even together with -Apply.
 No administrator rights are needed.
 See docs/operations/run-archive-and-disk-upkeep.md.
 .EXAMPLE
@@ -374,8 +375,9 @@ function Invoke-Pass {
     $started = [DateTime]::UtcNow
     $receipt = [ordered]@{
         started_at = $started.ToString('o'); finished_at = $null; host = $env:COMPUTERNAME; distro = $Disk.Distro
-        repository = $Repository; archived = @(); images = @(); disk = $Disk.Path; disk_before_bytes = $null
-        disk_after_bytes = $null; disk_freed_bytes = 0; wsl_disk_readable = $null; review_could_start = $null; problems = @()
+        repository = $Repository; archived = @(); test_folders = @(); images = @(); disk = $Disk.Path
+        disk_before_bytes = $null; disk_after_bytes = $null; disk_freed_bytes = 0; wsl_disk_readable = $null
+        review_could_start = $null; problems = @()
     }
     $first = $null
     $outcome = if (Test-Path -LiteralPath (Get-RestartMarker)) { Invoke-Repair $receipt } else { 'done' }
@@ -392,7 +394,15 @@ function Invoke-Pass {
             $receipt.archived = @($first.Result.archived)
             $receipt.problems += @($first.Result.failed | ForEach-Object { "$($_.run): $($_.error)" })
         } elseif ($first.Code -notin 0, 3) { $receipt.problems += "archive: $($first.Last)" }
-        if ($first.Code -eq 3) { $outcome = 'refused' }
+        if ($first.Code -eq 3) { $outcome = 'refused' } elseif ($first.Result) {
+            $tests = Invoke-Upkeep @('tests', '--apply', '--quiet-minutes', "$QuietMinutes")
+            if ($tests.Result) {
+                $first = $tests         # it knows how much space is used now
+                $receipt.test_folders = @($tests.Result.test_folders)
+                $receipt.problems += @($tests.Result.failed | ForEach-Object { "$($_.folder): $($_.error)" })
+            } elseif ($tests.Code -notin 0, 3) { $receipt.problems += "test folders: $($tests.Last)" }
+            if ($tests.Code -eq 3) { $outcome = 'refused' }
+        }
     }
 
     if ($outcome -eq 'done' -and $first.Result) {
@@ -414,12 +424,13 @@ function Invoke-Pass {
     $receipt.finished_at = [DateTime]::UtcNow.ToString('o')
     $receipt.outcome = if ($receipt.problems) { 'failed' } else { $outcome }
     $receipt.refused_because = @(if ($outcome -eq 'refused') { $Refusal })
-    $changed = $receipt.archived -or $receipt.images -or $null -ne $receipt.review_could_start
+    $changed = $receipt.archived -or $receipt.test_folders -or $receipt.images -or $null -ne $receipt.review_could_start
     $name = if ($changed) { 'receipt-{0:yyyyMMdd-HHmmss}.json' -f $started } else { 'last-check.json' }
     Write-Json (Join-Path $StateFolder $name) $receipt
     foreach ($problem in $receipt.problems) { Write-Step "PROBLEM: $problem" }
-    Write-Step ("{0}: {1} runs archived, {2} images removed, {3} freed on the drive. Receipt: {4}" -f $receipt.outcome,
-        @($receipt.archived).Count, @($receipt.images | Where-Object { $_ -and -not $_.PSObject.Properties['error'] }).Count,
+    Write-Step ("{0}: {1} runs archived, {2} test folders deleted, {3} images removed, {4} freed on the drive. Receipt: {5}" -f
+        $receipt.outcome, @($receipt.archived).Count, @($receipt.test_folders).Count,
+        @($receipt.images | Where-Object { $_ -and -not $_.PSObject.Properties['error'] }).Count,
         (Format-GiB $receipt.disk_freed_bytes), (Join-Path $StateFolder $name))
     @{ done = 0; failed = 1; refused = 3 }[$receipt.outcome]
 }
@@ -427,13 +438,14 @@ function Invoke-Pass {
 function Show-Plan {
     $archive = Invoke-Upkeep (@('archive', '--repository', $Repository) + $Selection)
     if ($archive.Code -ne 0) { return $archive.Code }
+    $tests = Invoke-Upkeep @('tests')
     $images = Invoke-Upkeep (@('images') + $Selection)
     $room = Get-Room $archive.Result
     Write-Step "WSL disk $($Disk.Path): $(Format-GiB $room.Size), of which $(Format-GiB $room.Empty) empty; $(Format-GiB $room.Free) free on its drive"
     $reason = if ($room.Reason) { $room.Reason } elseif ($archive.Result.outstanding) { 'runs would be deleted' } else { '' }
     Write-Step $(if ($reason) { "It would be compacted, because $reason." } else { 'It needs no compaction.' })
     Write-Step 'Nothing was changed. Run again with -Apply to do this.'
-    $images.Code
+    [Math]::Max($tests.Code, $images.Code)
 }
 
 function Register-Upkeep {

@@ -81,8 +81,10 @@ def test_a_run_cannot_change_its_compiler_target(tmp_path, monkeypatch) -> None:
     from appsec_review.runtime.resume import ResumePlanner
 
     monkeypatch.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
-    clang = load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target="clang")
-    msvc = load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target="msvc")
+    clang, msvc = (
+        replace(config, runtime=replace(config.runtime, runs_dir=tmp_path / "runs"))
+        for config in (load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target=target)
+                       for target in ("clang", "msvc")))
     run_root = msvc.runtime.runs_dir / "2026-10-28-0001"
     run_root.mkdir(parents=True, exist_ok=True)
     job = Job("job_project_build", "fixture", lambda _: {}, units=(Unit("work.only", lambda _: {}),))
@@ -176,12 +178,12 @@ def test_cli_resume_restores_frozen_target_before_constructing_the_graph(tmp_pat
         config = real_load(path, **kwargs)
         return replace(config, runtime=replace(config.runtime, runs_dir=tmp_path))
 
-    def graph(config, jobs):
+    def graph(config, jobs, *, dependencies):
+        assert {job.job_id for job in jobs} == set(dependencies)
         selected.append(config.compiler_target)
         return SimpleNamespace(plan=lambda *_args, **_kwargs: [])
 
     monkeypatch.setattr(cli, "load_config", load)
-    monkeypatch.setattr(cli, "active_job_ids", lambda *_args: ())
     monkeypatch.setattr(cli, "GraphRunner", graph)
     monkeypatch.setattr(cli, "source_fingerprint", lambda *_args: "test-source")
     assert cli.main(["--config", str(ROOT / "appsec-review.toml"),

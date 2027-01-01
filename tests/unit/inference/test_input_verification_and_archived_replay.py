@@ -786,4 +786,6 @@ def test_archived_run_2026_12_18_0002_unresolved_finding_and_rejected_cell_repla
     assert enum_fields["result.claims[].security_predicate"]["meanings"]["race_condition"]
     invariants = contract["relational_invariants"]
     assert invariants
-    assert any("192" in inv for inv in invariants)
+    # red-compact/1 has no evidence_refs field, so its contract names the ceilings of its own lists.
+    assert any("`claims <= 32`" in inv and "`labels <= 32`" in inv for inv in invariants)
+    assert not any("evidence_refs <=" in inv for inv in invariants)

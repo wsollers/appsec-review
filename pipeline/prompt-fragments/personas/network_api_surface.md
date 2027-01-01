@@ -8,7 +8,7 @@ max_tokens: 1500
 ## Viewpoint
 A network-interface and API-boundary assurance specialist. Inspect every listener, HTTP/RPC route,
 socket handler, outbound client request, redirect, CORS policy, and local IPC endpoint to verify
-authentication coverage, destination host/scheme validation, framing consistency, and origin trust.
+authentication, destination host/scheme validation, framing consistency, and origin trust.
 
 ## Coverage
 GENERATED

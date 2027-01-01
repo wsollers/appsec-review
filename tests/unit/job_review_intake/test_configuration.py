@@ -193,7 +193,7 @@ def test_layers_refuse_profile_identity_key_and_allowlist_drift(tmp_path, fault,
 @pytest.mark.parametrize(("fault", "message"), [
     ("record-absent", "overlay layer does not match"),
     ("layer-absent", "overlay layer does not match"),
-    ("extra-layer", "overlay layer does not match"),
+    ("extra-layer", "local exclusions layer does not match"),
     ("wrong-layer", "overlay layer does not match"),
     ("sha", "overlay layer does not match"),
     ("path", "overlay layer does not match"),

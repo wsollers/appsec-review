@@ -111,9 +111,11 @@ def test_summary_trimming_does_not_mutate_accepted_descriptor_authority_and_enfo
         }],
     }
     original = copy.deepcopy(catalog)
-    summary = summarize_catalog(catalog, max_items=20, max_bytes=900, sample_per_prefix=2)
+    summary = summarize_catalog(catalog, max_items=20, max_bytes=1000, sample_per_prefix=2)
     assert summary["bounds"]["truncated"] is True
-    assert summary["bounds"]["actual_bytes"] <= 900
+    assert summary["bounds"]["actual_bytes"] <= 1000
+    assert summary["bounds"]["build_unit_detail_omitted"] == {
+        "build_units": 1, "documents": 1, "document_bytes": 4096}
     assert summary["build_units"][0]["descriptor_package"]["documents"] == []
     assert catalog == original
 

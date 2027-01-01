@@ -116,9 +116,12 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
     source_sha = manifest.get("source_sha256")
     if manifest.get("resolved_sha256") != expected or not isinstance(source_sha, str):
         raise ValueError("configuration snapshot hash mismatch")
+    # Outside the try: a missing file is not a wrong hash.
+    _regular_file(resolved_path)
+    _regular_file(source_path)
     try:
-        verified_digest(run_root, _regular_file(resolved_path), expected)
-        verified_digest(run_root, _regular_file(source_path), source_sha)
+        verified_digest(run_root, resolved_path, expected)
+        verified_digest(run_root, source_path, source_sha)
     except ValueError as exc:
         raise ValueError("configuration snapshot hash mismatch") from exc
     document = _document(resolved_path)
@@ -129,13 +132,14 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
         layer_sha = layer.get("sha256")
         if not isinstance(layer_sha, str):
             raise ValueError("configuration source-layer hash mismatch")
+        layer_path = _regular_file(safe_path(run_root, relative + "/" + filename))
         try:
-            verified_digest(run_root, _regular_file(safe_path(run_root, relative + "/" + filename)), layer_sha)
+            verified_digest(run_root, layer_path, layer_sha)
         except ValueError as exc:
             raise ValueError("configuration source-layer hash mismatch") from exc
         import tomllib
         key = "configuration_" + filename.removesuffix(".toml")
-        source_document = tomllib.loads(safe_path(run_root, relative + "/" + filename).read_text(encoding="utf-8"))
+        source_document = tomllib.loads(layer_path.read_text(encoding="utf-8"))
         if source_document != document.get(key, {}).get("document"):
             raise ValueError("source layer differs from its recorded resolved provenance")
     host_pins = document.get("configuration_host_pins")
@@ -143,8 +147,9 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
         pins_sha = host_pins.get("sha256")
         if not isinstance(pins_sha, str):
             raise ValueError("configuration host-pins hash mismatch")
+        pins_path = _regular_file(safe_path(run_root, relative + "/host-pins.toml"))
         try:
-            verified_digest(run_root, _regular_file(safe_path(run_root, relative + "/host-pins.toml")), pins_sha)
+            verified_digest(run_root, pins_path, pins_sha)
         except ValueError as exc:
             raise ValueError("configuration host-pins hash mismatch") from exc
     if "sources" not in manifest:

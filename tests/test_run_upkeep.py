@@ -16,7 +16,8 @@ import stat
 import subprocess
 import sys
 import threading
-from types import ModuleType
+import time
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 import zipfile
@@ -34,6 +35,8 @@ REPOSITORY = f"{OWNER}/appsec-review-run-data"
 TOKEN = "token-of-the-archive-account"
 REPORT = "jobs/job_final_report_publication/default"
 FEED = "job_third_party_data_sync"
+# The script looks at every process of the machine, so tests that run at the same time must not name the same folder.
+FINISHED, LATER = f"finished-{os.getpid()}", f"later-{os.getpid()}"
 
 
 def load_script() -> ModuleType:
@@ -744,6 +747,48 @@ def test_a_mistyped_run_does_not_go_unnoticed(world: World, option: str, capsys:
     assert tree(world.projects) == before and not world.github.releases
 
 
+@pytest.mark.parametrize("listed", ["both", "none", "no-file"])
+def test_with_only_nothing_else_goes(world: World, leftover: Path, listed: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """What was approved by name goes if it still may; what became ready since then stays."""
+    run, later, needed = (make_run(world, f"2026-01-02-000{number}") for number in (1, 2, 3))
+    (needed / "KEEP").write_text("a trial reads it")
+    folder = leftover.with_name(LATER)
+    shutil.copytree(leftover, folder, symlinks=True)
+    for name in ("test_a_case", "graphs"):
+        (folder / f"{name}current").unlink()
+        (folder / f"{name}current").symlink_to(folder / f"{name}0")
+    approved = world.root / "approved"
+    before = tree(world.projects)
+    if listed != "no-file":
+        approved.write_text("# approved on Monday\n" + "".join(f"{name}  # yes\n" for name in (
+            f"appsec-review/{run.name}", f"appsec-review/{needed.name}", "appsec-review/2025-12-31-0001", leftover)
+            if listed == "both"))
+    options = ("--only", str(approved))
+    if listed == "no-file":
+        assert world.run("archive", *options, "--apply") == world.run("tests", *options, "--apply") == 1
+        assert tree(world.projects) == before and str(approved) in capsys.readouterr().err
+        return
+
+    assert world.run("archive", *options) == world.run("tests", *options) == 0
+    assert tree(world.projects) == before
+    shown = capsys.readouterr().out
+    assert re.search(rf"{later.name} .*it could go, but the file of --only", shown)
+    assert re.search(rf"/{LATER} .*it could go, but the file of --only", shown)
+
+    assert world.run("archive", *options, "--apply") == 0
+    archived = [item["run"] for item in world.result()["archived"]]
+    assert world.run("tests", *options, "--apply") == 0
+    deleted = [item["folder"] for item in world.result()["test_folders"]]
+    assert (archived, deleted) == (([f"appsec-review/{run.name}"], [str(leftover)]) if listed == "both" else ([], []))
+    gone = (str(run.relative_to(world.projects)), str(leftover.relative_to(world.projects))) if listed == "both" else ()
+    after = tree(world.projects)
+    assert {name: value for name, value in after.items() if not name.startswith(gone)} == {
+        name: value for name, value in before.items() if not name.startswith(gone)}
+    shown = capsys.readouterr().out
+    assert (f"{needed.name} stays: KEEP: a trial reads it" in shown) == (listed == "both")
+    assert ("there is nothing to delete: appsec-review/2025-12-31-0001" in shown) == (listed == "both")
+
+
 def test_a_partial_run_is_archived_only_when_it_is_named(world: World) -> None:
     make_run(world, "2026-01-02-0001", report=None, job=FEED, graph=[FEED])
     make_run(world, "2026-01-02-0002", report=None, job=FEED, graph=[FEED, "job_project_build"])
@@ -877,6 +922,182 @@ def test_docker_counts_even_when_its_process_is_not_visible(world: World, monkey
     assert expected in capsys.readouterr().err and tree(run) == before
 
 
+def look_later(world: World, monkeypatch: pytest.MonkeyPatch, hours: float) -> None:
+    """The time of the last change can't be set back, so the script looks from a later time."""
+    monkeypatch.setattr(world.script, "time", SimpleNamespace(**{**vars(time), "time": lambda: time.time() + hours * 3600}))
+
+
+@pytest.fixture
+def leftover(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """What pytest left in a checkout, from one process and from a worker, 25 hours ago."""
+    checkout = world.projects / "appsec-review"
+    folder = checkout / "test/tmp" / FINISHED
+    for name in ("test_a_case0/out", "graphs0", "team-handler-template", "popen-gw0/test_b0"):
+        (folder / name).mkdir(parents=True)
+    for name in ("test_a_case0/out/data", "team-handler-template.lock", "popen-gw0.host-pins.toml", "popen-gw0/test_b0/data"):
+        (folder / name).write_text("x")
+    for name in ("test_a_case", "graphs"):
+        (folder / f"{name}current").symlink_to(folder / f"{name}0")
+    (folder / "test_a_case0/out").chmod(0o555)
+    (checkout / "src/appsec_review").mkdir(parents=True)
+    (checkout / ".gitignore").write_text("/test/tmp/\n")
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    look_later(world, monkeypatch, 25)
+    return folder
+
+
+def test_old_test_output_is_deleted_only_with_apply(world: World, leftover: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(world)
+    checkout, clone = leftover.parents[2], world.root / "home/trial/clone"
+    (leftover.parent / f"{FINISHED}.xml").write_text("the results of the tests")
+    elsewhere = world.root / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "data").write_bytes(b"x" * 1_000_000)
+    os.link(elsewhere / "data", leftover / "test_a_case0/data")     # deleting this name frees nothing
+    (leftover / "test_a_case0/input").symlink_to(elsewhere)
+    clone.parent.mkdir(parents=True)
+    shutil.copytree(checkout, clone, symlinks=True)
+    folders = {str(leftover), str(clone / "test/tmp" / FINISHED)}
+    before = tree(checkout), tree(clone), tree(elsewhere)
+
+    assert world.run("tests") == 0
+    shown = capsys.readouterr().out
+    assert re.search(rf"would be deleted: 2, .*  appsec-review/test/tmp/{FINISHED} .*  last change \d{{4}}-\d\d-\d\d\n", shown, re.S)
+    listed = {item["folder"]: item["bytes"] for item in world.result()["test_folders"]}
+    assert listed.keys() == folders and 0 < listed[str(leftover)] < 1_000_000
+    assert (tree(checkout), tree(clone), tree(elsewhere)) == before
+
+    assert world.run("tests", "--apply") == 0
+    assert {item["folder"] for item in world.result()["test_folders"]} == folders
+    for top, old in ((checkout, before[0]), (clone, before[1])):
+        assert tree(top) == {name: value for name, value in old.items() if not re.match(rf"test/tmp/{FINISHED}(/|$)", name)}
+        assert (top / f"test/tmp/{FINISHED}.xml").is_file()
+    assert tree(elsewhere) == before[2]
+    # Otherwise the hourly pass would switch WSL off again and again for a few small folders.
+    assert not world.result()["compaction_due"]
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("file", "holds more than test output: notes.md"), ("folder", "holds more than test output: data1"),
+    ("worker", "holds more than test output: popen-gw0/notes.md"), ("empty", "not recognized as test output"),
+    ("young", "changed in the last 24 hours"), ("tracked", "Git does not ignore it"), ("not-ignored", "Git does not ignore it"),
+    ("script", "/keep/again.sh names it"), ("link", "/keep/input names it"), ("run", "/revisions/2/x.json names it"),
+    ("open", "uses it"), ("working-folder", "uses it"), ("command", "uses it")])
+def test_test_output_somebody_may_need_stays(world: World, leftover: Path, monkeypatch: pytest.MonkeyPatch,
+                                             case: str, reason: str) -> None:
+    checkout, keep = leftover.parents[2], world.root / "keep"
+    keep.mkdir()
+    (world.script.STATE / "reference-folders").write_text(f"{keep}\n")
+    process = None
+    if case in {"file", "worker"}:
+        (leftover / ("notes.md" if case == "file" else "popen-gw0/notes.md")).write_text("written by hand")
+    elif case == "folder":
+        (leftover / "data1").mkdir()        # has a number, but pytest would have added a link to it
+    elif case == "empty":
+        shutil.rmtree(leftover, onerror=lambda remove, path, _: (os.chmod(Path(path).parent, 0o755), remove(path)))
+        leftover.mkdir()
+    elif case == "young":
+        look_later(world, monkeypatch, 23)
+    elif case == "tracked":
+        subprocess.run(["git", "-C", str(checkout), "add", "-f", str(leftover / "popen-gw0/test_b0/data")], check=True)
+    elif case == "not-ignored":
+        (checkout / ".gitignore").unlink()
+    elif case == "script":
+        (keep / "again.sh").write_text(f"pytest --basetemp=test/tmp/{FINISHED} -q\n")
+    elif case == "link":
+        (keep / "input").symlink_to(leftover / "graphs0")
+    elif case == "run":
+        file = make_run(world, checkout="appsec-review-other") / "data/configuration/revisions/2/x.json"
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({"claims": f"test/tmp/{FINISHED}/test_b0/data"}))
+    elif case == "working-folder":
+        monkeypatch.chdir(leftover / "graphs0")
+    elif case == "command":
+        process = subprocess.Popen([sys.executable, "-c", "input()", f"--basetemp=test/tmp/{FINISHED}"], stdin=subprocess.PIPE)
+    before = tree(checkout)
+    try:
+        with open(leftover / "test_a_case0/out/data" if case == "open" else os.devnull):
+            assert world.run("tests") == 0
+            (kept,) = world.result()["kept"]
+            assert kept["folder"] == str(leftover) and reason in kept["stays"] and not world.result()["test_folders"]
+            assert world.run("tests", "--apply") == 0
+    finally:
+        if process:
+            process.communicate(b"\n")
+    assert not world.result()["test_folders"] and tree(checkout) == before
+
+
+@pytest.mark.parametrize("linked", ["folder", "test/tmp"])
+def test_test_output_behind_a_link_stays(world: World, leftover: Path, linked: str) -> None:
+    place, elsewhere = leftover if linked == "folder" else leftover.parent, world.root / "elsewhere"
+    place.rename(elsewhere)
+    place.symlink_to(elsewhere)
+    before = tree(elsewhere)
+    assert world.run("tests", "--apply") == 0
+    assert not world.result()["test_folders"] and tree(elsewhere) == before
+
+
+@pytest.mark.parametrize("case", ["hold", "in-use", "comes-back", "no-reference-folders"])
+def test_no_test_output_is_deleted_while_the_machine_is_in_use(world: World, leftover: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               case: str, capsys: pytest.CaptureFixture[str]) -> None:
+    looks: list[int] = []
+    if case == "hold":
+        (world.script.STATE / "holds").mkdir()
+        (world.script.STATE / "holds/william").write_text("measuring until noon\n")
+    elif case == "no-reference-folders":
+        (world.script.STATE / "reference-folders").unlink()
+    else:
+        def working_processes() -> list[str]:
+            looks.append(1)
+            return ["process 7: pytest"] if case == "in-use" or len(looks) == 3 else []
+
+        monkeypatch.setattr(world.script, "working_processes", working_processes)
+        monkeypatch.setattr(world.script, "IDLE_CHECK_SECONDS", 0.01)
+    before = tree(leftover)
+    assert world.run("tests", "--apply", "--quiet-minutes", "15" if case == "comes-back" else "0") == 3
+    assert {"hold": "hold by william: measuring until noon", "no-reference-folders": "reference-folders does not exist"}.get(
+        case, "process 7: pytest") in capsys.readouterr().err
+    assert tree(leftover) == before
+
+
+@pytest.mark.parametrize("command", ["archive", "tests"])
+def test_nothing_is_searched_while_something_is_running(world: World, monkeypatch: pytest.MonkeyPatch, command: str,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(world.script, "working_processes", lambda: ["process 7: pytest"])
+    # Every search starts with the list of checkouts.
+    monkeypatch.setattr(world.script, "all_checkouts", lambda *_: pytest.fail("the checkouts were searched"))
+    assert world.run(command, "--apply") == 3
+    assert "process 7: pytest" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("case", "code"), [("hold", 3), ("error", 1), ("keep", 0)])
+def test_what_happens_between_two_deletions_is_respected(world: World, leftover: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         case: str, code: int) -> None:
+    second = leftover.with_name(LATER)
+    shutil.copytree(leftover, second, symlinks=True)
+    for name in ("test_a_case", "graphs"):
+        (second / f"{name}current").unlink()
+        (second / f"{name}current").symlink_to(second / f"{name}0")
+    delete = world.script.delete_test_folder
+
+    def delete_and_change(folder: Path) -> None:
+        if folder == leftover and case == "error":
+            raise PermissionError("not allowed")
+        delete(folder)
+        if case == "hold":
+            (world.script.STATE / "holds").mkdir()
+            (world.script.STATE / "holds/william").write_text("measuring\n")
+        elif case == "keep":
+            (second / "KEEP").write_text("to be compared")
+
+    monkeypatch.setattr(world.script, "delete_test_folder", delete_and_change)
+    assert world.run("tests", "--apply") == code
+    result = world.result()
+    gone, stays = (second, leftover) if case == "error" else (leftover, second)
+    assert [item["folder"] for item in result["test_folders"]] == [str(gone)] and not gone.exists() and stays.is_dir()
+    assert result["failed"] == ([{"folder": str(leftover), "error": "not allowed"}] if case == "error" else [])
+
+
 def fake_docker(world: World, monkeypatch: pytest.MonkeyPatch, answers: dict[str, str]) -> list[tuple[str, ...]]:
     calls: list[tuple[str, ...]] = []
 
@@ -921,6 +1142,13 @@ def test_only_temporary_images_nothing_refers_to_are_removed(world: World, monke
     assert world.run("images", "--apply") == 3
     assert not any(call[:2] == ("image", "rm") for call in calls)
     hold.unlink()
+    (world.root / "approved").write_text(f"sha256:{'e' * 64}\n")        # a container uses it by now
+    assert world.run("images", "--apply", "--only", str(world.root / "approved")) == 0
+    assert not any(call[:2] == ("image", "rm") for call in calls) and not world.result()["images"]
+    (world.root / "approved").write_text(f"sha256:{'a' * 64}\n")
+    assert world.run("images", "--apply", "--only", str(world.root / "approved")) == 0
+    assert [call for call in calls if call[:2] == ("image", "rm")] == [("image", "rm", "--no-prune", "sha256:" + "a" * 64)]
+    calls.clear()
     assert world.run("images", "--apply") == 0
     assert [call for call in calls if call[:2] == ("image", "rm")] == [
         ("image", "rm", "--no-prune", "appsec-review/tool-x:1-replaced-111111111111"),

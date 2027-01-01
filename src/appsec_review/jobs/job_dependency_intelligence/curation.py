@@ -884,6 +884,11 @@ class _Curation:
                 continue
             peer_set = set(peer_names)
             local_sources = [self.sources[sid] for sid in sorted(local_source_ids)]
+            # An uncertain source keeps its own row: a name that only the model gave must not take its files.
+            if any(sid in self.uncertain for sid in local_source_ids) and not (
+                    {_normalized(name) for name in peer_set}
+                    <= {_normalized(src["native_name"]) for src in local_sources}):
+                continue
             cand_pools: dict[str, set[str]] = {}
             for cname in peer_names:
                 cand = by_name[cname]

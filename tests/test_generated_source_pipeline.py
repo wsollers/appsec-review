@@ -255,17 +255,23 @@ def test_generated_only_source_reaches_ast_priority_and_resolving_excerpts(tmp_p
     manifest = outputs["acceptance.publish_handoff"]["index_manifest"]
     core = RetrievalCore(run.parent, run.name, manifest_path=run / manifest["path"])
     nodes = core.find(kind="ast_node", indexes=("analysis",))["results"]
-    assert len(nodes) == 3
+    # Shipped third-party code isn't parsed; the coverage says how many files that is.
+    assert len(nodes) == 2
+    [slimmed] = [row for item in core.coverage(indexes=("analysis",))["results"] for row in item["coverage"]
+                 if row["area"] == "vendor-ast-slimming"]
+    assert slimmed["status"] == "partial"
+    assert "for 1 third-party/vendor source file(s)" in slimmed["gap"]
     for node in nodes:
         assert node["location"]["producer_location"]["source_domain"] == "generated"
         assert core.read_excerpt(identity=node["identity"])["results"][0]["excerpt"] == "const generated = 1;"
         source, gap = core.read_source_lines(identity=node["identity"])
         assert gap is None and source["lines"] == ["const generated = 1;"]
     closures = core.find(kind="source_file", indexes=("analysis",))["results"]
-    assert len(closures) == 3 and all(row.get("location") for row in closures)
+    assert len(closures) == 2 and all(row.get("location") for row in closures)
+    assert {row["payload"]["scope_role"] for row in closures} == {"deliverable", "unknown"}
     monkeypatch.setattr(priority, "resolve_context_manifest", lambda _: (run / manifest["path"], manifest["sha256"]))
     prioritized = _execute_units(config, run, target, priority.build_job())
-    assert prioritized["extract.syntax_metrics"]["file_count"] == 3
+    assert prioritized["extract.syntax_metrics"]["file_count"] == 2
     priority_manifest = prioritized["publish.index_priority"]["manifest"]
     priority_core = RetrievalCore(run.parent, run.name, manifest_path=run / priority_manifest["path"])
     items = priority_core.find(kind="priority_item", indexes=("priority",))["results"]

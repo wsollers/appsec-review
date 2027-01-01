@@ -16,6 +16,7 @@ from appsec_review.observability import EventLog
 from appsec_review.retrieval import RetrievalCore, write_manifest
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.runtime.artifacts import GapStreamWriter, ProducerGap, unlink_current_symlink
+from appsec_review.runtime.registry import builtin_jobs
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
@@ -192,6 +193,7 @@ def readiness_core(base, *, supplied=True, **kwargs):
     )
     from unittest.mock import patch
     from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY
+    builtin_jobs()  # load every job before the patch, or some would keep the patched artifact
     with patch("appsec_review.jobs.artifacts.CODEQL_PLAN_AND_SUMMARY", replace(CODEQL_PLAN_AND_SUMMARY, optional=True)):
         result = indexing.build_job().handler(context)
     assert "publish.inventory_index" in result["outputs"], result
@@ -370,9 +372,7 @@ def test_optional_evidence_requires_complete_catalog_workspace_and_counts(tmp_pa
 
 
 def test_readiness_fixture_never_discovers_host_feeds(tmp_path, monkeypatch):
-    from appsec_review.jobs.job_third_party_data_sync import publication
-
-    original = publication.verify_current
+    original = indexing._verify_and_record_feed_current
     reads = {}
 
     def private_feed_only(root, feed, **kwargs):
@@ -380,7 +380,7 @@ def test_readiness_fixture_never_discovers_host_feeds(tmp_path, monkeypatch):
         reads[feed] = root
         return original(root, feed, **kwargs)
 
-    monkeypatch.setattr(publication, "verify_current", private_feed_only)
+    monkeypatch.setattr(indexing, "_verify_and_record_feed_current", private_feed_only)
     core, case = readiness_core(tmp_path)
     assert set(reads) == set(indexing.FEED_STEPS)
     loaded = case.indexing_result["outputs"]["load.accepted_inputs"]["artifact"]

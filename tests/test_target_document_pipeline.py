@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 import pytest
 
 from appsec_review import cli
@@ -333,7 +334,13 @@ def test_review_data_indexing_carries_document_shard_and_audits_its_dataset(tmp_
     core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"])
     operations = core.find(kind="document_record", path="backend/openapi.json", indexes=("documents",))
     assert operations["results"]
-    inventory_rows = core.find(kind="dataset", indexes=("inventory",), limit=100)["results"]
+    inventory_rows, cursor = [], None
+    while True:
+        page = core.find(kind="dataset", indexes=("inventory",), limit=100, cursor=cursor)
+        inventory_rows += page["results"]
+        cursor = page["pagination"]["next_cursor"]
+        if cursor is None:
+            break
     assert any(row["payload"].get("job_id") == "job_target_catalog" and
                "documents" in str(row["payload"].get("output_kind", "")) and
                row["payload"].get("disposition") == "indexed" for row in inventory_rows)
@@ -451,8 +458,12 @@ def test_document_hunts_grant_only_accepted_context_and_sources(tmp_path: Path) 
 ], ids=("job-release", "platform-release", "missing-releases", "missing-validation"))
 def test_document_issue_path_keeps_claims_private_and_resolves_source(
         tmp_path: Path, monkeypatch, releases: dict[str, str], reusable: bool) -> None:
+    from appsec_review.retrieval.core import resolve_context_manifest
+    from appsec_review.runtime.oom_guard import OOM_GUARD_ENV
     from appsec_review.storage.shared import SharedArtifacts, verify_reference
 
+    # Dagster runs this step in a child process, where the counting lookup below would stay unseen.
+    monkeypatch.setenv(OOM_GUARD_ENV, "0")
     config, target, outcome, run_root = _run(
         tmp_path, fts_disabled=True, implementation=True, releases=releases)
     lookups = []
@@ -516,7 +527,13 @@ def test_document_issue_path_keeps_claims_private_and_resolves_source(
                for item in ledger["candidates"])
 
     # A security claim must carry distinct proof lines and independent review decisions.
-    core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"])
+    # The ledger is bound to the manifest the job read, not to the one with document navigation it added.
+    assert RetrievalCore(config.runtime.runs_dir, outcome["run_id"]).manifest_sha256 != ledger[
+        "accepted_manifest_sha256"]
+    core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"],
+                         manifest_path=resolve_context_manifest(SimpleNamespace(
+                             run_root=run_root, consumes=build_document_issues().consumes))[0])
+    assert core.manifest_sha256 == ledger["accepted_manifest_sha256"]
     from appsec_review.document_issues import verify_document_issue_ledger
     from appsec_review.storage import atomic_json
     legacy = run_root / "data/document-issues" / ledger["content_sha256"] / "ledger.json"

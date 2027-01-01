@@ -1192,6 +1192,8 @@ def test_curated_disjoint_subcomponents_sharing_package_root_investigate_indepen
     # Overlapping curated supporting_paths at the same physical root remain ambiguous and fail closed.
     overlapping = deepcopy(curated["discovery"])
     for cand in overlapping["candidates"]:
+        # Curation sets this only for components whose files it has separated.
+        assert cand["metadata"]["curation"].pop("disambiguated") is True
         cand["metadata"]["curation"]["supporting_paths"] = [
             "third_party/lz4/lib/lz4.h",
             "third_party/lz4/lib/xxhash.h",

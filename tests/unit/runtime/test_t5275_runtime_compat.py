@@ -61,6 +61,26 @@ def test_configuration_snapshot_accepts_v3_and_populates_sources(tmp_path: Path)
     assert reloaded.resolved_sha256 == cfg.resolved_sha256
 
 
+@pytest.mark.parametrize("name", ["appsec-review.toml", "host-pins.toml", "overlay.toml", "resolved.json"])
+def test_a_missing_configuration_file_is_not_reported_as_a_wrong_hash(tmp_path: Path, name: str) -> None:
+    overlay = tmp_path / "capacity.toml"
+    overlay.write_text("[review_policy.releases]\nprobe = \"probe-1\"\n", encoding="utf-8")
+    cfg = load_config(_write_cfg(tmp_path), overlay=overlay, host_pins=write_host_pins(tmp_path / "pins.toml"))
+    job = Job("job_up", "up", lambda _: {}, units=(Unit("work.only", lambda _: {}),))
+    outcome = JobRunner(cfg).run(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    run_root = tmp_path / "runs" / outcome["run_id"]
+    frozen = run_root / "data" / "configuration" / name
+    assert configuration_snapshot(run_root).sha256 == cfg.resolved_sha256
+
+    frozen.chmod(0o600)
+    frozen.write_bytes(frozen.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        configuration_snapshot(run_root)
+    frozen.unlink()
+    with pytest.raises(ValueError, match="configuration control anchor is not a regular file"):
+        configuration_snapshot(run_root)
+
+
 def test_standalone_begin_or_reuse_and_upstream_handoffs(tmp_path: Path) -> None:
     cfg = load_config(_write_cfg(tmp_path))
     runner = JobRunner(cfg)

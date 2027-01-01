@@ -292,7 +292,7 @@ R4, R5, R6 or evidence admissibility. Section 5 (`job_poc_generation`) is not pa
 6. **Config.** `roles.adjudication_judge` carries `enabled` (default `true`; `false` removes the cells and verdicts),
    `when`, `judges_per_claim` (1 to 5), `max_why_chars` (600), `max_cited_rows_per_side` (12) and
    `max_cited_row_chars` (400) beside `workers`, `model_profile` and `require_distinct_from_roles`. A settings file with no
-   judge block runs no judge; the checked-in file enables it. `settings.poc_candidates` holds `accept_partly` (false) and
+   judge block runs no judge; the checked-in file enables it. `settings.poc_candidates` holds `accept_partly` (true) and
    `risk_ratings`. Both are semantic: changing either changes the configuration hash, and the judge settings change the
    judge cells' fingerprints only.
 

@@ -8,18 +8,22 @@ import shutil
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.debug_symbols.pdb_sources import source_names
+from appsec_review.debug_symbols.readers import pairing_identity
 from appsec_review.machine_faults import MachineFault, shows_machine_fault
 from appsec_review.reachability.export import load_export
+from appsec_review.reachability.outside import HEADERS
 from appsec_review.reachability.tables import build_export
 from appsec_review.storage import file_sha256
 
 FAULT = 4       # exit code: the machine is to blame, not the content
 OTHER_BUILD = "the database has no file of the compile list"
+# The build's own PDBs, which can be larger than those that the debug-symbol job extracts. They are mapped, not read.
+_PDB_LIMITS = {"max_input_bytes": 1 << 40}
 _NOT_COMPILED = ("source_file_not_compiled", "neither the build's compile list nor the database has this file")
 
 
@@ -31,18 +35,33 @@ def _below(prefix: str, names: Iterable[str]) -> set[str]:
 
 
 def _debug_symbols(rows: list[Mapping[str, str]]) -> tuple[set[str], str]:
-    """The source files that the build's PDBs name, and why the PDBs can't tell all of them."""
+    """The source files that the build's PDBs name, and why the PDBs can't tell all of them. A linker can write a second PDB of the
+    same link without private symbols, which names no source files. It hides nothing if the full one was read."""
     names: set[str] = set()
+    read: set[tuple[bytes, int] | None] = set()
+    unread: list[tuple[Path, ValueError]] = []
     problem = "" if rows else "the run has no PDB of this build"
     for row in rows:
         path = Path(row["path"])
         try:
             if file_sha256(path) != row["sha256"]:
                 raise ValueError("it isn't the file that the build made")
-            names |= source_names(path)
+            try:
+                names |= source_names(path)
+                read.add(pairing_identity(path, _PDB_LIMITS, debug=True))
+            except ValueError as exc:
+                unread.append((path, exc))
         except (OSError, ValueError) as exc:
             problem = f"the PDB {path.name} can't be read: {exc}"
+    for path, error in unread:
+        link = pairing_identity(path, _PDB_LIMITS, debug=True)
+        if link is None or link not in read:
+            problem = f"the PDB {path.name} can't be read: {error}"
     return names, problem
+
+
+def _some(files: list[str]) -> str:
+    return f"{', '.join(files[:5])}{', ...' if len(files) > 5 else ''}"
 
 
 class _BuildCheck:
@@ -67,10 +86,12 @@ class _BuildCheck:
             rows = map(json.loads, stream)
             return sorted({row[1] for row in rows if (row[0], row[2]) == _NOT_COMPILED and row[1].lower() in self.named})
 
-    def used(self) -> str:
+    def used(self, headers: list[str]) -> str:
         return (f"the list of the build's {self.compiled} compiled files comes from the extractor's logs in the imported database. "
-                + ("The build's debug symbols name no other file of the source" if not self.problem else
-                   f"That it is complete was only declared (clean_full_builds): {self.problem}"))
+                + (f"The build's debug symbols name no other {'source file' if headers else 'file of the source'}" if not self.problem else
+                   f"That it is complete was only declared (clean_full_builds): {self.problem}")
+                + (f". The debug symbols name headers that the database doesn't have ({len(headers)}), so no header counts as not built: "
+                   f"{_some(headers)}" if headers else ""))
 
     def unused(self) -> str:
         return (f"the extractor's list of {self.compiled} compiled files isn't used, because nothing shows that it has all files of the "
@@ -80,7 +101,7 @@ class _BuildCheck:
     def contradicted(self, files: list[str]) -> str:
         return (f"the extractor's list of {self.compiled} compiled files isn't used: the build's debug symbols name {len(files)} more "
                 "source files, so the build took them from an earlier one or another compiler built them: "
-                f"{', '.join(files[:5])}{', ...' if len(files) > 5 else ''}"
+                f"{_some(files)}"
                 + (". clean_full_builds says that it was a clean full build" if self.declared else ""))
 
 
@@ -90,11 +111,11 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
     archive = request["source_archive"]
     gaps: list[str] = []
 
-    def export(lists: tuple[Path, ...]) -> dict[str, Any]:
+    def export(lists: tuple[Path, ...], *, headers_known: bool = True) -> dict[str, Any]:
         return build_export(request["results"], folder / "export", database_sha256=request["database_identity"],
                             source_root=request["source_root"], source_files=source_files, compile_lists=lists,
                             source_archive=archive, windows_paths=request["windows_paths"],
-                            accepted_empty=request["accepted_empty"])
+                            accepted_empty=request["accepted_empty"], headers_known=headers_known)
 
     compile_list, check = request["compile_list"], None
     if compile_list and request["build_check"]:
@@ -110,12 +131,17 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
         gaps.append(f"the build's list of compiled files isn't used: {exc}")
         manifest, compile_list = export(()), None
     if check and compile_list:
-        if files := check.left_out(folder / "export"):
-            gaps.append(check.contradicted(files))
+        files = check.left_out(folder / "export")
+        if files:
             shutil.rmtree(folder / "export")
-            manifest, compile_list = export(()), None
+        # CodeQL loses a header if it fails in every file that includes it. That says nothing about the source files.
+        if all(PurePosixPath(path).suffix.lower() in HEADERS for path in files):
+            gaps.append(check.used(files))
+            if files:
+                manifest = export((Path(compile_list),), headers_known=False)
         else:
-            gaps.append(check.used())
+            gaps.append(check.contradicted(files))
+            manifest, compile_list = export(()), None
     loaded = load_export(folder / "export", folder / "program.sqlite", build=request["build"],
                          windows_paths=request["windows_paths"], declared=[DeclaredEntryPoint(**row) for row in request["declared"]],
                          evidence=[Path(path) for path in request["evidence"]], binaries=request["binaries"])

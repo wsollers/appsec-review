@@ -82,7 +82,8 @@ def test_actual_fresh_adapter_order_keeps_initial_admission_and_progress(tmp_pat
     assert (initial["state"]["jobs"]["running"], initial["state"]["jobs"]["remaining"]) == (1, 1)
     assert initial["state"]["run_epoch_sequence"] == next(
         row["sequence"] for row in events if row["event_type"] == "RUN_STARTED")
-    runner.execute_or_reuse_unit(jobs[0], claim, "work.only")
+    # Dagster runs a step in a child process, where the reports in during_task would stay unseen.
+    runner.execute_or_reuse_unit(jobs[0], claim, "work.only", oom_guard=False)
     assert during_task[0]["state"]["current_steps"][0]["task"] == "only"
     runner.finalize_attempt(jobs[0], claim)
     final = poll_run(root, **kwargs)

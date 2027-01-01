@@ -218,14 +218,16 @@ class _Tables:
 def build_export(results: Path | str, output: Path | str, *, database_sha256: str, source_root: Path | str,
                  source_files: Iterable[str] | None = None, compile_lists: Iterable[Path | str] = (),
                  source_archive: Path | str | None = None, windows_paths: bool = False,
-                 accepted_empty: Iterable[str] = (), progress: Progress | None = None) -> dict[str, Any]:
+                 accepted_empty: Iterable[str] = (), progress: Progress | None = None,
+                 headers_known: bool = True) -> dict[str, Any]:
     """Write the export to the new folder ``output`` and return its manifest.
 
     ``source_files`` are the reviewed files, relative to ``source_root``; without it, every file below ``source_root``.
     ``compile_lists`` are the build's own lists of what it compiles. With them, a file that neither they nor the database
     have isn't part of the build and calls nothing in it. Without them, or if the database compiled a file that no list has,
     the lists aren't the whole build: every function whose name such a file mentions gets a gap. The same goes for a listed
-    file that the database misses.
+    file that the database misses. ``headers_known`` is false if the build is known to use headers that the database misses:
+    the lists then decide about source files only.
 
     ``accepted_empty`` names tables that the operator accepts as empty in this database, although it is large.
 
@@ -258,7 +260,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         if records["gaps"]["finished"]:
             _build_files(tables)
         with SourceArchive(Path(source_archive)) if source_archive else nullcontext() as archive:
-            files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
+            files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive, headers_known)
         (unexpected, expected), asked = _empty_in_large(tables, records), frozenset(accepted_empty)
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
@@ -782,7 +784,7 @@ def _build_files(tables: _Tables) -> None:
 
 
 def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str, list[str]], has_shapes: bool,
-          windows_paths: bool, archive: SourceArchive | None) -> tuple[dict[str, int], CompileList | None]:
+          windows_paths: bool, archive: SourceArchive | None, headers_known: bool) -> tuple[dict[str, int], CompileList | None]:
     def same(path: str) -> str:
         return path.lower() if windows_paths else path
 
@@ -871,7 +873,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 counts["files_of_other_compilers"] += 1
                 gap("callers_not_recorded", path, "another compiler builds this file, so the database can't have it")
                 mention(path, by_linker=has_shapes)
-            elif listed or not whole_build or suffix in HEADERS and compile_list.missing:
+            elif listed or not whole_build or suffix in HEADERS and (compile_list.missing or not headers_known):
                 counts["files_missing"] += 1
                 gap("callers_not_recorded", path,
                     "the build compiles this file, but the database doesn't have it" if listed else

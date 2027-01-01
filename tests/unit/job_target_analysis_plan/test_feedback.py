@@ -798,7 +798,7 @@ def _transport(monkeypatch, tmp_path, send):
     controller = Controller()
     monkeypatch.setattr(safety, "_ACTIVE", ContextVar("synthetic-controller", default=controller))
     monkeypatch.setattr(shared, "_ACTIVE", ContextVar("synthetic-shared", default=SimpleNamespace(
-        run_root=tmp_path,
+        run_root=tmp_path, attempt_root=tmp_path / "attempt_0001", context=None,
         actor={"run_id": "synthetic-run", "job_id": "job_target_analysis_plan", "attempt_id": "attempt_0001"},
     )))
     monkeypatch.setitem(inference.PROVIDERS, "offline-scripted", send)

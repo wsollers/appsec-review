@@ -12,6 +12,7 @@ from appsec_review.jobs.job_evidence_collection import job as ec_job
 from appsec_review.jobs.job_evidence_collection.adapters import ADAPTERS, Applicability
 from appsec_review.jobs.job_evidence_collection.evidence import EvidenceBounds, build_envelope, corroborate_sast_records
 from appsec_review.provenance import select_native, verify_native_reference
+from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.storage import canonical_json, file_sha256
 from .support import FakeExecutor, ROOT, attempt_scope, make_unit_context, seed_accepted_catalog_and_plan
 
@@ -267,6 +268,37 @@ def test_published_not_applicable_totals_survive_bounded_detail_samples(tmp_path
     published = ec_job._read_artifact(unit.job.run_root, publish.handler(unit)["artifact"])
     assert published["not_applicable_inputs"] == assembled["not_applicable_inputs"]
     assert published["dispositions"][0]["not_applicable_input_count"] == 250
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["missing", "damaged"])
+def test_a_missing_index_is_tolerated_but_a_damaged_one_stops_the_job(tmp_path, damaged):
+    unit, catalog, _ = make_unit_context(tmp_path)
+    seed_accepted_catalog_and_plan(unit.job.run_root, unit.job.target_root, files=list(catalog.files))
+    documents = unit.job.run_root / "jobs/job_target_catalog/default/attempt_0001/out/catalog_documents"
+    manifest = documents / "index-manifest.json"
+    if damaged:
+        unit.job.input_manifest_path = manifest
+        unit.job.input_manifest_sha256 = file_sha256(manifest)
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+    else:
+        manifest.unlink()
+    evidence = unit.job.run_root / "evidence.json"
+    evidence.write_bytes(canonical_json({"tool_id": "tool-shellcheck", "records": [{
+        "evidence_id": "e" * 64, "native_rule_id": "SC2086", "message": "quote this", "severity": "INFO",
+        "location": {"path": "run.sh", "source_sha256": file_sha256(unit.job.target_root / "run.sh"),
+                     "start_line": 1, "end_line": 1}}]}))
+    artifact = {"path": "evidence.json", "sha256": file_sha256(evidence), "size_bytes": evidence.stat().st_size}
+    unit.output = {"normalized": {
+        "terminal_status": "SUCCEEDED", "tool_id": "tool-shellcheck", "artifact": artifact,
+        "normalized_artifact": artifact, "not_applicable_inputs": [], "gaps": []}}.__getitem__
+    indexed = ec_job._build_producer_shard(unit, "normalized")
+    unit.output = {"index": indexed}.__getitem__
+    with attempt_scope(unit):
+        if damaged:
+            with pytest.raises(RetrievalIntegrityError, match="changed after the attempt was claimed"):
+                ec_job._assemble_manifest(unit, ("index",))
+        else:
+            assert len(ec_job._assemble_manifest(unit, ("index",))["shards"]) == 1
 
 
 def test_corroboration_recovers_late_agreement_before_per_tool_cap(tmp_path):
