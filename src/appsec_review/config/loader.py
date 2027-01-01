@@ -1912,6 +1912,31 @@ def _validate_results_repository_push_settings(value: object, *, require_non_emp
             raise ValueError(f"job_results_repository_push.settings.{int_key} must be a positive integer")
 
 
+def _host_club_keys(settings: object) -> set[str]:
+    """The club settings of a host file: how many areas it reads, and the quick look at the others with its model."""
+    job = "jobs.job_independent_review_club.settings"
+    tables = settings if isinstance(settings, Mapping) else {}
+    coordination, models = tables.get("coordination", {}), tables.get("models", {})
+    if (not tables or not set(tables) <= {"coordination", "models"}
+            or not isinstance(coordination, Mapping) or not isinstance(models, Mapping)
+            or ("coordination" in tables and not coordination)
+            or not set(coordination) <= {"max_areas_per_run", "quick_look_promoted_areas"}
+            or ("models" in tables and set(models) != {"quick_look"})):
+        raise ValueError(f"local exclusions [{job}] may set only max_areas_per_run and quick_look_promoted_areas in "
+                         "[coordination], and [models.quick_look]")
+    if "max_areas_per_run" in coordination:
+        parse_count_limit(coordination["max_areas_per_run"], f"{job}.coordination.max_areas_per_run")
+    promoted = coordination.get("quick_look_promoted_areas", 0)
+    if type(promoted) is not int or promoted < 0:
+        raise ValueError(f"{job}.coordination.quick_look_promoted_areas must be a whole number, 0 or more")
+    look = models.get("quick_look")
+    if models and (not isinstance(look, Mapping) or set(look) != set(PROFILE_REVIEW_MODEL_KEYS)
+                   or any(type(look[name]) is not kind for name, kind in PROFILE_REVIEW_MODEL_KEYS.items())):
+        raise ValueError(f"{job}.models.quick_look must set each of {', '.join(PROFILE_REVIEW_MODEL_KEYS)}")
+    return {f"{job}.coordination.{name}" for name in coordination} | {
+        f"{job}.models.quick_look.{name}" for name in look or ()}
+
+
 def local_exclusions_keys(document: object) -> tuple[str, ...]:
     """Validate a local-exclusions layer against its closed allowlist and return the dotted keys it sets."""
     from .exclusions import JOB_LEVEL_SUPPORT
@@ -2072,13 +2097,7 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"jobs.job_code_graph_index.settings.graph.{gk} must be a positive integer")
                         keys.add(f"jobs.job_code_graph_index.settings.graph.{gk}")
                 elif job_id == "job_independent_review_club":
-                    club = jset.get("coordination") if isinstance(jset, Mapping) and set(jset) == {"coordination"} else None
-                    if not isinstance(club, Mapping) or set(club) != {"max_areas_per_run"}:
-                        raise ValueError("local exclusions [jobs.job_independent_review_club.settings.coordination] "
-                                         "may set only max_areas_per_run")
-                    parse_count_limit(club["max_areas_per_run"],
-                                      "jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
-                    keys.add("jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
+                    keys |= _host_club_keys(jset)
                 elif job_id in _HOST_JOB_LIMIT_KEYS:
                     allowed_limits = _HOST_JOB_LIMIT_KEYS[job_id]
                     if job_id == "job_owasp_control_assessment" and isinstance(jset, Mapping) and "control_groups" in jset:
@@ -2270,10 +2289,11 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         raise ValueError("jobs.job_code_graph_index.settings.graph must be a table")
                     cur_graph.update(job_in["settings"]["graph"])
                 elif job_id == "job_independent_review_club":
-                    cur_coord = jsettings.setdefault("coordination", {})
-                    if not isinstance(cur_coord, dict):
-                        raise ValueError("jobs.job_independent_review_club.settings.coordination must be a table")
-                    cur_coord.update(job_in["settings"]["coordination"])
+                    for part, of_host in job_in["settings"].items():
+                        current = jsettings.setdefault(part, {})
+                        if not isinstance(current, dict):
+                            raise ValueError(f"jobs.job_independent_review_club.settings.{part} must be a table")
+                        current.update(copy.deepcopy(dict(of_host)))
                 elif job_id in _HOST_JOB_LIMIT_KEYS:
                     late = dict(job_in["settings"])
                     if "control_groups" in late:

@@ -309,6 +309,10 @@ class DissectionBoardScope:
         """How many areas at the end of the board are there because of the quick look."""
         return 0 if self.quick_look is None else len(self.quick_look["promoted"])
 
+    def without_promoted_areas(self) -> DissectionBoardScope:
+        """This board as it is without the quick look's choice; the same object when that chose nothing."""
+        return replace(self, board_items=self.board_items[:-self.promoted_areas]) if self.promoted_areas else self
+
     @property
     def areas_repeated_over_limit(self) -> int:
         return sum(row.get("status") == _SAME_SOURCE for row in self.omitted_areas)

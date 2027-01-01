@@ -5657,6 +5657,9 @@ class ClubManager:
         self._attempt_id = attempt_id
         self._settings = settings
         self._scope = scope
+        self._first_areas_scope = scope.without_promoted_areas()
+        self._promoted_area_ids = frozenset(
+            item.area_id for item in scope.board_items[len(self._first_areas_scope.board_items):])
         self._core = core
         self._infer = infer
         self._unit_id = unit_id
@@ -6221,7 +6224,7 @@ class ClubManager:
                 self._core,
                 all_paths,
                 excerpts,
-                scope=self._scope,
+                scope=self._scope_for(area_id),
                 area_id=area_id,
             )
             frozen_summaries = tuple(_clone_peer_summaries(summaries))
@@ -6578,6 +6581,14 @@ class ClubManager:
             package_sha256=package_sha256,
         )
 
+    def _scope_for(self, area_id: str | None) -> DissectionBoardScope:
+        """The board that the requests about an area may depend on.
+
+        The areas before the limit don't see the ones that the quick look added. So their requests stay the same when a
+        run that stopped without the quick look goes on with it, and their paid answers count again.
+        """
+        return self._scope if area_id in self._promoted_area_ids else self._first_areas_scope
+
     def _extra_source_ranges(
         self,
         area: ComponentBoardItem,
@@ -6590,7 +6601,7 @@ class ClubManager:
         wanted = set(extra_source_paths)
         parts = [
             part
-            for item in self._scope.board_items
+            for item in self._scope_for(area.area_id).board_items
             for part in item.source_ranges
             if part.path in wanted and part not in area.source_ranges
         ]
@@ -7631,6 +7642,7 @@ class ClubManager:
         self,
         raw_target_area_id: str,
         *,
+        scope: DissectionBoardScope,
         sender_team_id: str | None = None,
     ) -> ComponentBoardItem | None:
         raw = str(raw_target_area_id or "").strip()
@@ -7647,7 +7659,7 @@ class ClubManager:
 
         live_items: list[ComponentBoardItem] = []
         seen_aids: set[str] = set()
-        for scope_item in self._scope.board_items:
+        for scope_item in scope.board_items:
             live = self._store.get_board_item(scope_item.area_id) or scope_item
             if live.area_id not in seen_aids:
                 seen_aids.add(live.area_id)
@@ -7688,7 +7700,7 @@ class ClubManager:
                 return prefix_matches[0]
 
         for cand in candidates:
-            resolved = resolve_followup_anchor(self._scope, cand)
+            resolved = resolve_followup_anchor(scope, cand)
             if resolved is not None:
                 return by_area_id.get(resolved.area_id, resolved)
         return None
@@ -8157,11 +8169,12 @@ class ClubManager:
             or anchor in origin_eids
             or (norm_anchor_path is not None and norm_anchor_path in origin_paths)
         )
+        origin_scope = self._scope_for(origin_area.area_id)
         requested_ranges = _requested_line_ranges(question, missing_desc)
         first_line = requested_ranges[0][0] if requested_ranges else None
         target_area: ComponentBoardItem | None = None
         if not direct_in_origin:
-            target_area = resolve_followup_anchor(self._scope, anchor, first_line)
+            target_area = resolve_followup_anchor(origin_scope, anchor, first_line)
             if target_area is not None and target_area.area_id == origin_area.area_id:
                 direct_in_origin = True
 
@@ -8238,18 +8251,18 @@ class ClubManager:
                 if isinstance(rid, str) and LOGICAL_ID_RE.fullmatch(rid) and not rid.startswith(TOOL_OBSERVATION_PREFIX):
                     matched_ids.append(rid)
                     if target_area is None:
-                        target_area = resolve_followup_anchor(self._scope, rid)
+                        target_area = resolve_followup_anchor(origin_scope, rid)
                 loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
                 rpayload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
                 lpath = loc.get("path") or rpayload.get("source_path")
                 if target_area is None and isinstance(lpath, str):
                     for cand_p in _norm_area_path_variants(lpath):
-                        target_area = resolve_followup_anchor(self._scope, cand_p)
+                        target_area = resolve_followup_anchor(origin_scope, cand_p)
                         if target_area is not None:
                             break
                 src_ident = rpayload.get("source_identity")
                 if target_area is None and isinstance(src_ident, str):
-                    target_area = resolve_followup_anchor(self._scope, src_ident)
+                    target_area = resolve_followup_anchor(origin_scope, src_ident)
             if (
                 matched_ids
                 and all(mid in origin_eids for mid in matched_ids)
@@ -8406,7 +8419,8 @@ class ClubManager:
         ranges = _requested_line_ranges(record.deciding_question, record.missing_evidence_description)
         if not ranges and _normalize_rel_path(record.subject_anchor) in origin_area.source_paths:
             return origin_area
-        return resolve_followup_anchor(self._scope, record.subject_anchor, ranges[0][0] if ranges else None)
+        return resolve_followup_anchor(
+            self._scope_for(origin_area.area_id), record.subject_anchor, ranges[0][0] if ranges else None)
 
     def _normalize_verifier_propositions(
         self,
@@ -9034,7 +9048,8 @@ class ClubManager:
             raw_target_aid = str(q_item["target_area_id"]).strip()
             if not raw_target_aid or raw_target_aid == area.area_id:
                 continue
-            target_board = self._resolve_board_target_area(raw_target_aid, sender_team_id=team.team_id)
+            target_board = self._resolve_board_target_area(
+                raw_target_aid, scope=self._scope_for(area.area_id), sender_team_id=team.team_id)
             if target_board is None or target_board.area_id == area.area_id:
                 continue
             if target_board.claimed_by_team == team.team_id:
@@ -10184,7 +10199,7 @@ class ClubManager:
             if isinstance(mpath, str) and mpath:
                 if mpath not in extra_src_paths:
                     extra_src_paths.append(mpath)
-                resolved_board = resolve_followup_anchor(self._scope, mpath)
+                resolved_board = resolve_followup_anchor(self._scope_for(state.area.area_id), mpath)
                 if resolved_board is not None:
                     for beid in resolved_board.entity_ids:
                         if beid.startswith("asr:source_file:") and not beid.startswith(TOOL_OBSERVATION_PREFIX):
@@ -10434,6 +10449,7 @@ class ClubManager:
                 if target_area is None:
                     resolved = self._resolve_board_target_area(
                         raw_target_aid,
+                        scope=self._scope,
                         sender_team_id=str(msg.get("sender_team_id") or ""),
                     )
                     if resolved is not None:

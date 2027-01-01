@@ -842,8 +842,9 @@ state directly or overrides downstream `independent_verifier` confirmation.
 ## Quick look at the areas over the limit
 
 On a large target `max_areas_per_run` leaves most areas unread. The quick look asks a small model about each of them, one short
-call per area, and the best ones are read by the teams in addition to the limit. It is **off by default**. A profile turns it
-on with a number of areas and a model:
+call per area, and the best ones are read by the teams in addition to the limit. It is **off by default**. A profile or the
+host's settings file (`data/local-exclusions.toml`) turns it on with a number of areas and a model. The host's file needs every
+line of the model table:
 
 ```toml
 [jobs.job_independent_review_club.settings.coordination]
@@ -859,9 +860,10 @@ max_output_tokens = 8000
 max_queries = 0
 max_turns = 1
 timeout_seconds = 300
+thinking_min_output_tokens = 4096
 ```
 
-Both are fixed when the run is created. They need the `job_inference_security_review` settings in the same run. Without a limit
+Both need the `job_inference_security_review` settings in the same run. Without a limit
 on the areas there is nothing to look at. Every promoted area costs as much as any other area of the club, which is far more than
 the quick look itself.
 
@@ -879,6 +881,22 @@ the quick look itself.
   without a concern is not clean. `quick-look.json` of the step has every answer, the counts and the tokens.
 - **Failures.** The calls run in parallel in the work order of the areas. One that fails leaves only its own area without an
   answer. An identical request uses the [stored answer](recovery-repair.md#reusing-paid-answers-after-a-restart).
+
+**Turning it on for a run that has already started.** Add the settings to the host's file while the run is stopped, and run the
+club again. A finished club keeps its result unless you name it:
+
+```sh
+scripts/review-restart.sh --run-id RUN --rerun-job job_independent_review_club --dry-run
+scripts/review-restart.sh --run-id RUN --rerun-job job_independent_review_club
+```
+
+- **The first areas aren't paid for again**, if [`--recording reuse`](recovery-repair.md#reusing-paid-answers-after-a-restart)
+  was on **before the earlier club attempt started** and the version of the code builds the same requests in the same order of
+  the areas. They don't see the promoted areas: a follow-up, a question to another team or a shared web route that leads there
+  stays as it was without the quick look.
+- **What can still be asked again:** calls that failed, and a turn that holds questions of other teams, when these arrive at
+  another moment than before. Promoted areas can send questions too.
+- **What runs again as well:** everything after the club.
 
 **Measured.** On a C and C++ test program with 31 planted faults, cut into 274 areas of at least 60 lines, of which 59 are its own
 code and the rest is library code. How many of the faults are in the first tenth and the first quarter of the areas:
