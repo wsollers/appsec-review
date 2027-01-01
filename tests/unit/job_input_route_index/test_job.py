@@ -12,7 +12,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.config.operational import operational_changes
-from appsec_review.jobs.job_input_route_index import build_job, job as module
+from appsec_review.jobs.job_input_route_index import build, build_job, job as module
 from appsec_review.machine_faults import MachineFault
 from appsec_review.reachability.input_routes import Routes
 from appsec_review.runtime.artifacts import iter_instance_gaps, unseal_tree
@@ -41,12 +41,11 @@ def failing(monkeypatch, code: int, message: str) -> None:
     monkeypatch.setattr(module, "subprocess", type("Calls", (), {"run": staticmethod(run), "TimeoutExpired": subprocess.TimeoutExpired}))
 
 
-def test_each_store_gets_an_index_that_leads_back_to_its_store(tmp_path, monkeypatch):
-    run = Run(tmp_path, monkeypatch, databases={"server": SERVER, "client": CLIENT})
+def test_a_store_gets_an_index_that_leads_back_to_it(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
     run.go()
     summary, status, gaps = index(run)
-    assert [(row["scope_id"], row["database_identity"], row["entries_by_arrival"]["read"]) for row in summary["builds"]] == [
-        ("client", CLIENT, 1), ("server", SERVER, 1)]
+    assert [(row["scope_id"], row["database_identity"], row["entries_by_arrival"]["read"]) for row in summary["builds"]] == [("server", SERVER, 1)]
     for row in summary["builds"]:
         path = run.root / "jobs" / JOB / "default/current/out/input_route_indexes" / row["index"]["file"]
         assert file_sha256(path) == row["index"]["sha256"]
@@ -60,6 +59,20 @@ def test_each_store_gets_an_index_that_leads_back_to_its_store(tmp_path, monkeyp
     # What the stores say is missing about them is said here too.
     assert status == ("COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED") and summary["gaps"] == []
     assert not [path for path in (run.root / "jobs" / JOB).rglob("work") if path.is_dir()]
+
+
+def test_each_store_gets_an_index_of_its_own(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, databases={"server": SERVER, "client": CLIENT})
+    run.go()
+
+    def here(command, **_options):      # starting Python for each store takes seconds, and the test before this one does it
+        request = Path(command[-1])
+        request.with_name("result.json").write_text(json.dumps(build.build(json.loads(request.read_text()))))
+        return subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(module, "subprocess", type("Calls", (), {"run": staticmethod(here), "TimeoutExpired": subprocess.TimeoutExpired}))
+    summary, _status, _gaps = index(run)
+    assert [(row["scope_id"], row["database_identity"]) for row in summary["builds"]] == [("client", CLIENT), ("server", SERVER)]
+    assert len({row["index"]["file"] for row in summary["builds"]}) == len({row["store"]["path"] for row in summary["builds"]}) == 2
 
 
 def test_a_store_that_no_index_can_be_made_of_is_a_named_gap(tmp_path, monkeypatch):
