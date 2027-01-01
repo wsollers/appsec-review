@@ -161,6 +161,14 @@ the line. It does not see any severity that a tool reported or that the triage a
 scanner's record as well: package, version, advisory text, fixed versions and whether the program uses the package, or
 the checked property of a built file. An advisory in a manifest or lock file shows the entries that name the package.
 
+Some leads have a path and a line, but their index record has no location; today these are the failed OWASP controls. Both the
+severity triage and the first check then read the file at the recorded path, from the same source snapshot and with the same
+checks as every other read. Slashes and case may differ, but another file that only ends like the path is never taken. For a failed control, the
+other places that its assessment cites are shown too, those that speak against the control first. They have a line budget of
+their own, as large as `max_function_lines` in the first look and `max_context_lines` in the second. What didn't fit is named, and while a
+place against the control isn't shown, no answer sets the lead aside. If the file can't be used, a [gap](#configuration-and-recovery)
+gives the number of leads per family and reason.
+
 Source lines are shown whole, however long they are. If a lead's evidence doesn't fit into a request of its own, related code is
 left out first, then the ends of the longest lines, the lead's own line last, and then the lines farthest from it. A cut line
 ends in `...[line cut]`, and the block lists it in `cut_lines`. An answer sets a lead aside only when its request showed all of the lead's own
@@ -531,6 +539,9 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
 - `first_check_undecided:own_code_not_whole`: not all of the lead's own code could be shown, so the answer can't set the lead aside.
   A higher input limit of the profile helps;
 - `first_check_no_source`: the lead points at no source text, and its record did not settle it;
+- `<step>: <number> <family> leads have a path and a line, but came without source: <reason>`: the record had no location and
+  the recorded path gave no source, for example because the file isn't in the snapshot or has no such line. The first check also
+  lists them in `first_check.source_not_read`. A lead without a path and line is not counted here;
 - `first_check_undecided:not_admitted`: undecided and left out by `admit_undecided = false`; a person decides.
 
 Undecided leads that have a rating are treated by it. Leads without one are held as `not_scored`, unless they are KEV-listed,

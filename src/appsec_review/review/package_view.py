@@ -248,6 +248,18 @@ def context_page(view: Any, name: str, offset: int, max_bytes: int) -> dict[str,
             "totals": dict(totals) if not offset else {key: totals[key] for key in ("entries", "lines") if key in totals}}
 
 
+def _failed_place(assessment: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """The path and line a failed control was found at. Its index row has no location."""
+    failure = (assessment or {}).get("failure") or {}
+    return failure if failure.get("path") and failure.get("start_line") else {}
+
+
+def _cites(evidence: Mapping[str, Any], place: Mapping[str, Any]) -> bool:
+    locator = evidence.get("locator") or {}
+    return bool(place) and locator.get("kind") == "source" and locator.get("path") == place["path"] and (
+        locator["lines"][0] <= place["start_line"] <= locator["lines"][1])
+
+
 def context_record(view: Any, ref: str) -> Mapping[str, Any] | None:
     """The package's own record of a context entry, if it says more than the index and the entry's line do."""
     rows = (getattr(view, "files", None) or {}).get(UNIT_CONTEXT_FILE, ())
@@ -344,7 +356,7 @@ class _Builder:
         # A member's line may lie in another function; it is shown with its source window, not named here.
         for number, lead in enumerate(self.package.get("lead_menu", ())):
             ref = str(lead["observation_id"])
-            location = self.location(ref) or {}
+            location = self.location(ref) or _failed_place(lead.get("control_assessment"))
             where = {"path": location.get("path"), "line": location.get("start_line"),
                      "function": function.get("name") if number == 0 else None}
             if location.get("path"):
@@ -708,7 +720,9 @@ class _Builder:
         rows, gaps, seen = [], [], set()
         remaining = self.limits.max_source_lines
         unshown = 0
-        for evidence in assessment.get("evidence", ()):
+        place = _failed_place(assessment)
+        # The code the control fails at comes first: the line budget must not run out before it.
+        for evidence in sorted(assessment.get("evidence", ()), key=lambda item: not _cites(item, place)):
             locator = evidence.get("locator") or {}
             if evidence.get("resolved") is not True or locator.get("kind") != "source":
                 continue
@@ -741,6 +755,9 @@ class _Builder:
         if unshown:
             gaps.append(f"{unshown} further OWASP source evidence spans exceed the view line budget and are not shown; "
                         "expand the underlying references")
+        if place and not any(row["path"] == place["path"] and first <= place["start_line"] <= last for row in rows
+                             for first, last in [map(int, row["lines"].split("-"))]):
+            gaps.append(f"the code the control fails at, {place['path']}:{place['start_line']}, is not shown")
         return rows, gaps
 
     def slice_rows(self, lead_ref: str, location: Mapping[str, Any], lines: Sequence[str],
