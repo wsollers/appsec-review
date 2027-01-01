@@ -333,9 +333,11 @@ A finding in a file that isn't part of the build is held back. For an imported d
 build compiled. They lack a file that an incremental or cached build took from an earlier one, and a file that a compiler built which
 CodeQL doesn't follow. So the list is used only if something shows that it has all files:
 
-- **The debug symbols (PDB) of the build**, if the run has them. They name the source files of the linked code. If they name a file
-  that would count as not built, the list isn't used, and a gap names the files. This holds for a declared build too. PDBs that
-  can't be read, or that name less than half of the compiled files, show nothing.
+- **The debug symbols (PDB) of the build**, if the run has them. They name the source files of the linked code. If they name a
+  source file that would count as not built, the list isn't used, and a gap names the files. If all such files are headers, CodeQL
+  failed in the files that include them: the list is used, but no header counts as not built. Both hold for a declared build too.
+  PDBs that can't be read, or that name less than half of the compiled files, show nothing. A stripped PDB names no source files. It
+  is passed over if the full PDB of the same link was read.
 - **Your word**, if there is no such PDB. If the database is from a clean full build, add its identity in the host's private file
   `data/local-exclusions.toml` and restart the run. The gap has the entry to copy:
 
@@ -357,7 +359,7 @@ build itself, or if there is no list. If the run has no database with a declared
 | `what the linked binary X says about calls isn't used` | The reason follows. The store is as if the binary hadn't been read. See [below](#from-the-review-itself). |
 | `may be empty although the query finished` | Nothing, if the program really gets no input of another kind than the gap names. See [empty tables](#empty-tables-in-a-large-program). |
 | `no compile list` | The build recorded no list of the files it compiled, or some of the extractor's logs of an imported database (`log/extractor`) are missing, cut or have more than one command. So a file that the database lacks can hide a caller, and no finding is held back because its file isn't built. |
-| `the list of the build's N compiled files comes from the extractor's logs` | Nothing, if the build's debug symbols name no other file. If it was only declared, check that the build was a clean full one: findings in files that it didn't compile are held back as not built. |
+| `the list of the build's N compiled files comes from the extractor's logs` | Nothing, if the build's debug symbols name no other file. If they name headers that the database doesn't have, look for `catastrophic error` in the extractor's logs: on Windows, CodeQL can't open a header if the path that the `#include` lines add up to has 260 characters or more, unless its image [has the fix](../../containers/tools/codeql/README.md#header-paths-of-260-or-more-characters). If it was only declared, check that the build was a clean full one: findings in files that it didn't compile are held back as not built. |
 | `the extractor's list of N compiled files isn't used, because nothing shows that it has all files` | [Declare the build](#files-that-a-build-didnt-compile) if it was a clean full one. Otherwise nothing is held back because its file isn't built. |
 | `the extractor's list of N compiled files isn't used: the build's debug symbols name N more source files` | Make the database again from a clean full build that uses only compilers that CodeQL follows. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |

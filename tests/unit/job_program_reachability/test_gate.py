@@ -295,10 +295,13 @@ def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Pat
     assert vet(run, "again")[0]["nobody-calls-it"] == "no_route_found"
 
 
+OLD = "int old(char *text) {\n  return text[0];\n}\n"
+
+
 def imported(folder: Path, monkeypatch, *, log: str | None = "", declared: bool = False) -> tuple[Run, list[str]]:
-    """A run with an imported database whose build didn't compile ``src/old.cpp``, and the files that it compiled."""
+    """A run with an imported database whose build didn't compile ``src/old.cpp`` and ``src/old.h``, and the files that it compiled."""
     monkeypatch.setattr(container.Database, "compiled_files", COMPILED_FILES)
-    run = Run(folder, monkeypatch, source={**SOURCE, "src/old.cpp": "int old(char *text) {\n  return text[0];\n}\n"},
+    run = Run(folder, monkeypatch, source={**SOURCE, "src/old.cpp": OLD, "src/old.h": OLD},
               clean_full_builds=[SERVER] if declared else [])
     plan = next((run.root / "jobs").rglob("plan.json"))
     document = json.loads(plan.read_text())
@@ -326,35 +329,51 @@ def test_an_imported_database_shows_which_files_its_build_compiled(tmp_path: Pat
     assert vet(run, "built")[0]["called"] == "passed"
 
 
-def add_pdb(run: Run, monkeypatch, files: list[str], *, damaged: bool = False) -> None:
-    """The build of the run made the database "nightly" and a PDB that names ``files``."""
+def add_pdb(run: Run, monkeypatch, files: list[str], *, damaged: bool = False, stripped: bytes = b"") -> None:
+    """The build of the run made the database "nightly" and a PDB that names ``files``. ``stripped`` is the identity of the link that
+    a second PDB without source files comes from; that of the first PDB is zeros."""
     names = b"\0" + b"".join(f"/workspace/{path}".encode() + b"\0" for path in ["src/parse.h", *files])
     info = (struct.pack("<III", 20000404, 1, 1) + bytes(16) + struct.pack("<I", 8) + b"/names\0\0"
             + struct.pack("<IIII", 1, 1, 1, 1) + struct.pack("<III", 0, 0, 2) + bytes(4))
     path = run.root / "build/program.pdb"
     path.parent.mkdir()
     path.write_bytes(b"not a PDB" if damaged else _msf([b"", info, struct.pack("<3I", 0xeffeeffe, 1, len(names)) + names + bytes(8)]))
+    if stripped:
+        info = struct.pack("<III", 20000404, 1, 1) + stripped + struct.pack("<I", 0) + struct.pack("<IIII", 0, 1, 0, 0) + bytes(4)
+        path.with_name("a.stripped.pdb").write_bytes(_msf([b"", info]))
     monkeypatch.setattr(codeql_job, "_receipt_map", lambda _unit: {"build": {
         "build_unit_id": "game", "captured_codeql_database": {"id": "nightly"},
-        "artifacts": [{"kind": "debug-information", "format": "pdb", "path": "build/program.pdb", "sha256": file_sha256(path)}]}})
+        "artifacts": [{"kind": "debug-information", "format": "pdb", "path": f"build/{pdb.name}", "sha256": file_sha256(pdb)}
+                      for pdb in sorted(path.parent.glob("*.pdb"))]}})
 
 
 @pytest.mark.parametrize("named, declared, outcome, shown_by, gap", [
     ("compiled", False, "file_not_built", "debug symbols", "debug symbols name no other file"),
     ("all", False, "passed", "not shown", "name 1 more source files, .*: src/old.cpp[^.]"),
+    ("header", False, "file_not_built", "debug symbols", r"name no other source file\. .+ doesn't have \(1\), .+: src/old.h"),
+    ("header and source", False, "passed", "not shown", "name 2 more source files, .*: src/old.cpp, src/old.h"),
     ("all", True, "passed", "not shown", "src/old.cpp. clean_full_builds says"),
     ("other", False, "passed", "not shown", f"the PDBs name only 0 of these files.*\"{SERVER}\" to clean_full_builds"),
     ("other", True, "file_not_built", "operator", "only declared .*: the PDBs name only 0"),
     ("damaged", False, "passed", "not shown", "the PDB program.pdb can.+ be read"),
     ("none", False, "passed", "not shown", "the run has no PDB of this build"),
+    ("stripped copy", False, "file_not_built", "debug symbols", "debug symbols name no other file"),
+    ("stripped copy of all", False, "passed", "not shown", "name 1 more source files, .*: src/old.cpp[^.]"),
+    ("stripped only", False, "passed", "not shown", "the PDB a.stripped.pdb can.+ be read: no name table"),
 ])
 def test_a_file_counts_as_not_built_only_if_the_build_is_shown_to_be_whole(tmp_path: Path, monkeypatch, named: str, declared: bool,
                                                                           outcome: str, shown_by: str, gap: str) -> None:
     run, compiled = imported(tmp_path, monkeypatch, declared=declared)
     if named != "none":
-        add_pdb(run, monkeypatch, {"compiled": compiled, "all": [*compiled, "SRC/Old.cpp"]}.get(named, []), damaged=named == "damaged")
+        everything = [*compiled, "SRC/Old.cpp"]
+        files = {"compiled": compiled, "all": everything, "header": [*compiled, "src/Old.h"],
+                 "header and source": [*everything, "src/old.h"], "stripped copy": compiled, "stripped copy of all": everything,
+                 "stripped only": compiled}.get(named, [])
+        add_pdb(run, monkeypatch, files, damaged=named == "damaged",
+                stripped=bytes(16) if "copy" in named else b"\1" * 16 if "stripped" in named else b"")
     run.go()
     assert set(vet(run, path="src/old.cpp")[0].values()) == {outcome}
+    assert set(vet(run, "header", path="src/old.h")[0].values()) == {"passed" if named == "header" else outcome}
     assert any(re.search(gap, text) for text in run.gaps()), run.gaps()
     (manifest,) = run.metadata.glob("program-stores/*/manifest-*.json")
     assert json.loads(manifest.read_text())["producer"]["whole_build"] == shown_by
