@@ -495,7 +495,28 @@ Collation derives a class from what a component's own files do, so a library tha
 none. `owasp_workbench/linked_classes.py` gives such a first-party library the classes of the programs that contain
 it, from CMake, Make, Automake and Visual Studio build files and recorded build links, following library-to-library
 links. Every inherited class is cited with its program and the build facts, under the basis `inherited`. Tools and
-tests hand down only their own class, and nothing is inherited without a build fact.
+tests hand down only their own class, and nothing is inherited without a build fact. A library whose own class is
+only `target:cli` (it reads arguments) gets the classes that take requests too. Code of a library is asked about once,
+in the library, not again for each program.
+
+A class also goes the other way, but only on proof (`owasp_workbench/service_classes.py`). A program is a
+`target:network-service`, beside a class it already has, when
+
+- it contains a library that listens, and recorded calls lead from the program's own code, tests left out, to the
+  function that opens the socket (basis `linked-listener`, cited with the link, each call and the listening line); or
+- one of its functions is declared to handle network messages (basis `message-handler`, only with `handler_questions`).
+
+A link alone is not enough: a tool can use another part of the same library. Calls matched by name only do not count.
+The search follows at most 12 calls. A program that links a listening library without such a proof keeps its class, and
+a limitation names the program, the library and what is missing. So do calls through pointers, which the graph may not have.
+
+A component without any class has a `class_gap` with the reason, and the published gaps list the components per reason:
+it is empty (no fault), it has only build code, no reader supports its language, its network code only opens
+connections, what it does takes nothing from outside, or there is no evidence.
+
+`scripts/compare-target-classes.py --run runs/<run-id> [--json]` derives the classes of a finished run again and
+prints each component before and after, with the number of applicable controls. It reads the run, writes nothing and
+calls no model. It does not know which files the reviewed builds left out.
 
 ### Shared limits of the priority and graph context
 

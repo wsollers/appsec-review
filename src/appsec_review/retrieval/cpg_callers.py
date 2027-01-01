@@ -79,6 +79,54 @@ class GraphCallSite(NamedTuple):
     reason: str | None
 
 
+class GraphCaller(NamedTuple):
+    """One step up in the graph: ``identity`` calls ``target`` at ``path`` and ``line``."""
+
+    identity: str
+    name: str
+    target: str
+    path: str
+    line: int
+    rank: int
+
+
+def functions_around(database: sqlite3.Connection, path: str, file_sha256: str, line: int) -> list[GraphFunction]:
+    """The functions of the graph that contain this line of this version of a file, the narrowest first."""
+    found = [GraphFunction(*row) for row in read_packed(
+        database, "e.identity, e.name, l.start_line, l.end_line",
+        "locations l INDEXED BY locations_path_entity CROSS JOIN entities e ON e.identity=l.entity_id "
+        "WHERE l.path=? AND l.entity_id>=? AND l.entity_id<? AND l.file_sha256=? AND l.start_line<=? AND l.end_line>=?",
+        (path, *_SYMBOLS, file_sha256, line, line))]
+    return sorted(found, key=lambda item: (item.end - item.start, item.identity))
+
+
+def calling_functions(database: sqlite3.Connection, identities: Collection[str], limit: int
+                      ) -> tuple[list[GraphCaller], bool]:
+    """At most ``limit`` functions with a known place that call these, stronger calls first, and if that is all."""
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import iter_cpg_edges
+
+    relations = {row[0]: row[1:] for row in read_packed(
+        database, "relation_id, source_id, target_id, exact",
+        f"(SELECT relation_id, source_id, target_id, exact FROM relations WHERE kind='CALLS' AND target_id {_LISTED} "
+        "ORDER BY exact DESC, relation_id LIMIT ?)", (json.dumps(sorted(identities)), limit + 1))}
+    places = {identity: row for identity, *row in read_packed(
+        database, "e.identity, e.name, l.path, l.start_line",
+        f"entities e JOIN locations l ON l.entity_id=e.identity WHERE e.identity {_LISTED}",
+        (json.dumps(sorted({row[0] for row in relations.values()})),))}
+    found: dict[tuple[str, str], GraphCaller] = {}
+    for relation, _, edge in iter_cpg_edges(database, only=sorted(relations)):
+        source, target, exact = relations[relation]
+        if source not in places:
+            continue
+        name, path, line = places[source]
+        rank, _ = _strength(edge, bool(exact))
+        call = GraphCaller(source, name, target, path, int(edge.get("line") or line), rank)
+        if (source, target) not in found or call.rank < found[source, target].rank:
+            found[source, target] = call
+    return (sorted(found.values(), key=lambda item: (item.rank, item.path, item.line, item.identity))[:limit],
+            len(relations) <= limit)
+
+
 def functions_at(database: sqlite3.Connection, path: str, file_sha256: str, first: int, last: int
                  ) -> list[GraphFunction]:
     """The functions of the graph that start on these lines of this version of a file."""

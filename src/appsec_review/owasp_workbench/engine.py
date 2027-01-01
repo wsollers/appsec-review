@@ -188,6 +188,8 @@ _NO_CLASS_NETWORK = ("collation assigned no target class to this component, but 
 _CLASS_GAPS = (_NO_CLASS, _CLASS_NOT_READ)
 _MAX_NAMED_COMPONENTS = 40
 INHERITED_BASIS = "inherited"
+# A network service only through a linked library or a declared message handler (``service_classes``).
+SERVICE_BASES = frozenset({"linked-listener", "message-handler"})
 _ROUTING_BASES = frozenset({"declared", "invoked", "derived", "reported"})
 _FACET_NAMESPACES = frozenset({"role", "exposure", "trust", "mechanism", "asset", "state"})
 
@@ -219,7 +221,9 @@ def classify_components(
     index (``routing_context``) are the only source, each cited by identity and assignment id. A
     component without a target class is ``low`` confidence and records the gap; it never guesses.
     ``inherited_target_classes`` (:mod:`.linked_classes`) are the classes of the programs that contain a
-    library; each is cited with its program and the build facts, and adds no role.
+    library; each is cited with its program and the build facts, and adds no role. ``service_evidence``
+    (:mod:`.service_classes`) does the same for a program that listens through a linked library or declares
+    message handlers.
     """
     if not 1 <= len(components) <= max_components:
         raise ValueError("component characterization input exceeds its configured bound")
@@ -269,6 +273,12 @@ def classify_components(
                 "assignment_id": f"contained in program {item['program']} ({', '.join(item['program_components'])})",
                 "usage": "routing_only", **{key: item[key] for key in (
                     "program", "program_components", "program_count", "program_class_basis", "facts")}})
+        for item in raw.get("service_evidence", ()):
+            if item["tag"] not in tags:
+                inherited.append(item)
+                tag_citations.append({"tag": item["tag"], "basis": item["basis"], "identity": None,
+                                      "assignment_id": item["label"], "usage": "routing_only",
+                                      **{key: value for key, value in item.items() if key not in {"tag", "basis", "label"}}})
         target_classes = sorted({tag for tag in tags if tag.startswith("target:")} | {item["tag"] for item in inherited})
         facets = sorted(tag for tag in tags if tag.split(":", 1)[0] in _FACET_NAMESPACES)
         roles: set[str] = set()
@@ -307,6 +317,7 @@ def classify_components(
             "target_class_unread": bool(unread and not target_classes),
             **({"network_evidence": True} if network else {}),
             **({"target_class_links": dict(raw["target_class_links"])} if raw.get("target_class_links") else {}),
+            **({"class_gap": dict(raw["class_gap"])} if raw.get("class_gap") and not target_classes else {}),
             "evidence_fingerprint": raw.get("evidence_fingerprint"),
             "limitations": list(raw.get("limitations", ())),
             "ambiguity": list(gaps),
@@ -343,6 +354,15 @@ def classification_gaps(classifications: Sequence[Mapping[str, Any]]) -> list[st
             result.add(f"{text}; {len(found)} of {len(classifications)} components are not assessed for this reason, "
                        f"with {sum(count for count, _ in found)} supported source files (files per component): {named}"
                        + (f"; {more} more" if more > 0 else ""))
+    reasons: dict[str, list[str]] = {}
+    for item in classifications:
+        if gap := item.get("class_gap"):
+            detail = f" ({gap['detail']})" if gap.get("detail") else ""
+            reasons.setdefault(gap["reason"], []).append(f"{item['component_id']}{detail}")
+    for reason, names in reasons.items():
+        more = len(names) - _MAX_NAMED_COMPONENTS
+        result.add(f"no target class because {reason}: {', '.join(sorted(names)[:_MAX_NAMED_COMPONENTS])}"
+                   + (f"; {more} more" if more > 0 else ""))
     return sorted(result)
 
 
@@ -350,16 +370,26 @@ def _inherits(citations: Iterable[Mapping[str, Any]]) -> bool:
     return any(item.get("basis") == INHERITED_BASIS for item in citations)
 
 
+def _class_basis(citations: Sequence[Mapping[str, Any]]) -> str:
+    if any(item.get("basis") in SERVICE_BASES for item in citations):
+        return ("the class rests on a linked library that listens or on declared message handlers, with the lines and "
+                "build facts cited")
+    return ("the class is inherited from the programs that contain this library, with the build facts cited"
+            if _inherits(citations) else "the class assignment is cited, not inferred")
+
+
 def _link_reason(component: Mapping[str, Any]) -> str:
-    """Why no program's class reached an unclassified library, or nothing when that was not looked at."""
+    """Why an unclassified component has no class and no program's class reached it, as far as that was looked at."""
+    gap = component.get("class_gap")
+    why = f": {gap['reason']}" + (f" ({gap['detail']})" if gap.get("detail") else "") if gap else ""
     links = component.get("target_class_links")
     if not links:
-        return ""
+        return why
     count = links["programs_without_class_count"]
     if not count:
-        return ", and no accepted build fact puts it into a program that has one"
+        return why + ", and no accepted build fact puts it into a program that has one"
     more = count - len(links["programs_without_class"])
-    return (", and these programs that contain it have none either: " + ", ".join(links["programs_without_class"])
+    return (why + ", and these programs that contain it have none either: " + ", ".join(links["programs_without_class"])
             + (f" and {more} more" if more else ""))
 
 
@@ -392,9 +422,7 @@ def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequ
                 "reason": ("target class not read: routing cap omitted tag records" if component.get("target_class_unread")
                            else "collation assigned no target class" + _link_reason(component)) if not classes else
                           f"class {required if required in classes else basis or ', '.join(classes)} decides {family}; "
-                          + ("the class is inherited from the programs that contain this library, with the build facts "
-                             "cited" if _inherits(component.get("tag_citations", ())) else
-                             "the class assignment is cited, not inferred"),
+                          + _class_basis(component.get("tag_citations", ())),
                 "outcomes": dict(sorted(outcomes.items())), "selected_controls": len(family_rows),
                 "citations": [item for item in component.get("tag_citations", ()) if item["tag"].startswith("target:")],
             })
@@ -657,8 +685,9 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     registry = load_registry(repository_root)
     dispatchable = [row for row in rows if row["outcome"] in {"applicable", "conditional"}]
     nondispatch = [row for row in rows if row["outcome"] not in {"applicable", "conditional"}]
-    # Batches of libraries that inherited their class come last, so the others keep their place and cell.
-    late = {row["component_id"] for row in dispatchable if _inherits(row.get("target_class_citations", ()))}
+    # Batches of components with a class from links or handlers come last, so the others keep their place and cell.
+    late = {row["component_id"] for row in dispatchable if any(
+        item.get("basis") in {INHERITED_BASIS, *SERVICE_BASES} for item in row.get("target_class_citations", ()))}
     grouped: dict[tuple[Any, ...], list[Mapping[str, Any]]] = defaultdict(list)
     for row in dispatchable:
         assignment = assign(registry, role="control_assessor", domain=str(row["domain"]))

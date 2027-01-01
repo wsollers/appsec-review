@@ -94,7 +94,7 @@ Every value is defined in one sentence with the evidence that may establish it. 
 
 | Value | Definition | Evidence |
 | --- | --- | --- |
-| `mechanism:networked-listener` | The code accepts or reads from a network socket. | graph entry point `remote`; lexical free-function calls of `::listen`, `::accept`, `recv`, `recvfrom`, `recvmsg` and the Windows calls `WSAAccept`, `AcceptEx`, `WSARecv`, `WSARecvFrom`, `WSARecvMsg`; an unqualified `listen` or `accept` call only in a file whose code also shows socket use (section 3.2); a function the operator listed (section 3.7); `func:net:http-route`, `func:net:tls-server`, `func:net:websocket` |
+| `mechanism:networked-listener` | The code accepts or reads from a network socket. | graph entry point `remote`; lexical free-function calls of `::listen`, `::accept`, `recv`, `recvfrom`, `recvmsg` and the Windows calls `WSAAccept`, `AcceptEx`, `WSARecv`, `WSARecvFrom`, `WSARecvMsg`; an unqualified `listen` or `accept` call only in a file whose code also shows socket use (section 3.2); a function the operator listed (section 3.7); `func:net:http-route`, `func:net:tls-server`, `func:net:websocket`; for a component, the other socket calls of section 3.5 |
 | `mechanism:rpc` | The code exposes or serves a remote-procedure interface. | `func:net:grpc` tag; lexical gRPC, Thrift, XML-RPC, JSON-RPC server patterns |
 | `mechanism:http` | The code serves HTTP routes or handlers. | `func:net:http-route` tag; lexical route decorators, router registrations, `http.ListenAndServe`, `@GetMapping` |
 | `mechanism:ipc` | The code reads a local interprocess channel (pipe, Unix socket, shared memory, D-Bus). | graph entry point `ipc`; `surface:entry:local-ipc`, `func:exec:ipc` tags; lexical `AF_UNIX`, `mkfifo`, `shm_open`, `dbus` |
@@ -130,7 +130,7 @@ Done-when, which names `state:session` for the HTTP fixture.
 | `target:web-api` | The component serves HTTP or RPC to clients. | `mechanism:http` or `mechanism:rpc` on any first-party file of the component |
 | `target:mobile` | The component is an Android or iOS application. | `component:android-mobile`, `component:ios-mobile` or `func:mobile:*` on the component |
 | `target:cli` | The component is a program started from a command line. | `mechanism:cli` on a first-party file and no `web-api` class |
-| `target:network-service` | The component accepts network input that is not HTTP or RPC (a raw-socket listener). | `mechanism:networked-listener` on a first-party file and no `mechanism:http` or `mechanism:rpc` (rests on absence, confidence `medium`) |
+| `target:network-service` | The component accepts network input that is not HTTP or RPC (a raw-socket listener). | `mechanism:networked-listener` on a first-party file and no `mechanism:http` or `mechanism:rpc` (rests on absence, confidence `medium`). Not for a component that only opens connections, uses only sockets of this machine, or listens only in test code (section 3.5) |
 | `target:library` | The component is linked into other programs and has no entry mechanism of its own. | the known build outputs of the component are all libraries, and no first-party file has a `mechanism:*` tag. Without a known build output the class is unresolved, with a gap: a guessed library would turn OWASP controls into "not applicable" |
 | `target:build-tooling` | Every first-party file of the component is build glue. | all first-party files carry `role:build-glue` |
 | `target:test-only` | The component has no first-party file that is not test code. | dispositions and `role:test` leave no first-party product file |
@@ -310,7 +310,26 @@ Every facet tag on a first-party file of component `C` is also assigned to `C` (
 the file assignments, one record per tag). The target-class rules of section 2 then run over the
 component's tags and its build points, producing `target:*` assignments that cite the facet
 assignments and build-action rows they rest on. A component with no first-party file gets no
-facet or target tag and the gap `collation:no_first_party_files:<component>`.
+facet or target tag and the gap `collation:no_first_party_files:<component>`. That is no fault.
+
+**Network service or network client.** `socket_use.py` reads the C and C++ code (no comments, no strings) for calls
+that wait for others and calls that only open a connection:
+
+| Shows a service | Shows only a client |
+| --- | --- |
+| `listen`, `accept`, `recvfrom`, `recvmsg`, `WSAAccept`, `AcceptEx` (also by `WSAID_ACCEPTEX`), `WSARecvFrom`, `WSARecvMsg`; Boost or standalone ASIO acceptors, `async_accept`, `receive_from`; `uv_listen`, `uv_udp_recv_start`; `evconnlistener_new*`, `evhttp_bind_socket*`, `evhttp_accept_socket*`; `HttpReceiveHttpRequest`, `HttpAddUrl*` | `connect`, `WSAConnect*`, `ConnectEx`, ASIO `connect` and `async_connect`, `uv_tcp_connect`, `bufferevent_socket_connect*` |
+| `bind` of a socket, `uv_tcp_bind`, `uv_udp_bind`, ASIO `bind`, if the component opens no connection itself | |
+
+- When nothing else shows a listener, such a call gives the component `mechanism:networked-listener` with its line (rule
+  `socket-use`). A component that reads arguments then has both `target:cli` and `target:network-service`.
+- `target:network-service` is withheld, with the gap `collation:not_a_network_service:<component>` and the line, when
+  the component opens connections and only reads streams, when its files use only sockets of this machine (`AF_UNIX`), or
+  when only test code listens. A `recv` alone still counts while the component opens no connection.
+- Not recognised: a listener behind a wrapper of a library that is not in the reviewed source, and interfaces not in the
+  table. An I/O completion port alone is no proof, WinHTTP is a client interface, and a named pipe is no network.
+
+A program that listens through a linked library gets its class in the OWASP workbench
+([Evidence custody, routing and worker trust](owasp-control-workbench.md#evidence-custody-routing-and-worker-trust)).
 
 ### 3.6 Determinism
 

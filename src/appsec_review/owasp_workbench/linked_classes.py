@@ -3,11 +3,12 @@
 Collation derives a target class from what a component's own files do. A library that only offers functions
 has nothing of that kind and stays unclassified, although a classified program runs its code. This module
 reads what the accepted build descriptions and recorded builds say about linking, follows it from every
-program to the libraries inside it, and hands the program's own classes down with the facts that show it.
+program to the libraries inside it, and hands the program's classes down with the facts that show it.
 
 Nodes are build targets, not components, because one build file can declare a server, a tool and the
-libraries of both. A class is only ever handed down from a program with a class of its own. A library that
-nothing ties to such a program keeps its gap.
+libraries of both. A library that nothing ties to a classified program keeps its gap. Before that,
+:mod:`.service_classes` finds the programs that are network services only through a linked library or a declared
+message handler; no other class goes from a library to a program.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 import posixpath
 import re
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from appsec_review.jobs.build_points import (
     _automake_assignments, _automake_product_lists, _automake_values, _cmake_calls, _cmake_dir, _expand, _norm,
@@ -29,7 +30,13 @@ from appsec_review.retrieval.source_text import SourceEncodingError, decode_sour
 from appsec_review.threat_model.contract import FactKind
 from appsec_review.threat_model.msbuild_projects import read_build_projects
 
+from . import service_classes
+
+if TYPE_CHECKING:
+    from .build_files import BuildFiles
+
 LIBRARY_CLASS = "target:library"
+CLI_CLASS = "target:cli"
 TEST_CLASS = "target:test-only"
 # The classes that open a control family. A library known only from a tool is closed by the tool's class,
 # but not while another program with no class also contains it.
@@ -616,35 +623,47 @@ def _names(values: Iterable[str]) -> str:
 
 
 def inherit(components: Sequence[dict[str, Any]], graph: BuildGraph,
-            own: Mapping[str, Mapping[str, Any]], first_party: Callable[[str], bool]) -> list[str]:
+            own: Mapping[str, Mapping[str, Any]], first_party: Callable[[str], bool],
+            gained: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> list[str]:
     """Add the inherited classes to the components that have none of their own; return what stays unknown.
 
     Only a component without a class, or with nothing but ``target:library``, is touched, so everything that
-    is asked about the others stays as it was.
+    is asked about the others stays as it was. The one exception is a library with nothing but ``target:cli``: it
+    reads arguments for a program, which says nothing against the network input that a program with an admitting
+    class brings to it. ``gained`` holds the classes of :mod:`.service_classes`, which are handed down as well.
     """
-    contained = containments(graph, own)
+    gained = gained or {}
+    contained = containments(graph, {cid: {**{item["tag"]: item["label"] for item in gained.get(cid, ())},
+                                           **own.get(cid, {})} for cid in {*own, *gained}})
     programs = graph.program_components()
     blocked: dict[str, list[str]] = {}
     for component in components:
         cid = str(component["component_id"])
         classes = set(own.get(cid, ()))
-        if classes - {LIBRARY_CLASS} or component.get("tag_records_omitted") \
+        reads_arguments = classes - {LIBRARY_CLASS} == {CLI_CLASS} and cid not in programs
+        if classes - {LIBRARY_CLASS} and not reads_arguments or component.get("tag_records_omitted") \
                 or component.get("tag_scan_complete") is False \
                 or not any(first_party(path) for path in component.get("paths", ())):
             continue
         found = contained.get(cid, [])
         unclassified = [_program_name(item.program) for item in found if not item.classes]
         given = {tag for item in found for tag in item.classes}
+        if reads_arguments:
+            given &= ADMITTING
+            if not given:
+                continue
         if given and (given & ADMITTING or not unclassified):
             component["inherited_target_classes"] = [
                 {"tag": tag, "program": item.program.label, "program_components": list(item.program.components),
                  "program_count": sum(tag in other.classes for other in found),
                  "program_class_basis": ["the build declares it as a test program"] if item.program.test else
-                 sorted({str(own[owner][tag]) for owner in item.program.components if tag in own.get(owner, {})}),
+                 sorted({str(own[owner][tag]) for owner in item.program.components if tag in own.get(owner, {})}
+                        or {str(entry["label"]) for owner in item.program.components for entry in gained.get(owner, ())
+                            if entry["tag"] == tag}),
                  "facts": list(item.facts)}
                 for tag in sorted(given)
                 for item in [item for item in found if tag in item.classes][:MAX_PROGRAMS_PER_CLASS]]
-        elif classes or cid in programs and not found:
+        elif classes or cid in gained or cid in programs and not found:
             continue
         else:
             if unclassified:
@@ -771,9 +790,48 @@ def read_facts(resolver: Any, components: Sequence[Mapping[str, Any]]) -> BuildF
         _outputs(resolver), _recorded_links(resolver), tuple(unread))
 
 
-def apply_linked_classes(resolver: Any, components: Sequence[dict[str, Any]]) -> list[str]:
-    """Hand program classes down to the libraries inside them; the returned limitations name what stays open."""
+def apply_linked_classes(resolver: Any, components: Sequence[dict[str, Any]],
+                         handlers: Sequence[Mapping[str, Any]] = (), builds: BuildFiles | None = None) -> list[str]:
+    """Add the classes that only links and message handlers show; the returned limitations name what stays open.
+
+    ``handlers`` are the declared message handlers of :mod:`.question_sets`. A component that is still without a class
+    gets its reason as ``class_gap``.
+    """
     own = own_classes(components)
-    if all(set(own[str(item["component_id"])]) - {LIBRARY_CLASS} for item in components):
+    first_party = resolver._is_first_party
+    settled = all(set(own[str(item["component_id"])]) - {LIBRARY_CLASS} for item in components)
+    candidates = {str(item["component_id"]) for item in components if service_classes.may_become_service(
+        item, own[str(item["component_id"])], ADMITTING, first_party)}
+    if settled and not candidates:
         return []
-    return inherit(components, build_graph(read_facts(resolver, components)), own, resolver._is_first_party)
+
+    def owners(path: str) -> tuple[str, ...]:
+        return tuple(resolver.path_owners(path).owners)
+
+    code = service_classes.AcceptedCode(resolver, components, builds)
+    try:
+        gained = {cid: items for cid, items in service_classes.handler_evidence(handlers, owners, code.is_test).items()
+                  if cid in candidates}
+        graph = build_graph(read_facts(resolver, components))
+        linked = service_classes.linked_evidence(components, graph, own, candidates - set(gained), code, owners)
+        gained |= linked.evidence
+        for component in components:
+            if found := gained.get(str(component["component_id"])):
+                component["service_evidence"] = found
+        limitations = inherit(components, graph, own, first_party, gained)
+        for component in components:
+            if _needs_reason(component, own[str(component["component_id"])]):
+                component["class_gap"] = service_classes.class_gap(component, code)
+    finally:
+        code.close()
+    return [*([] if settled else limitations), *linked.limitations]
+
+
+def _needs_reason(component: Mapping[str, Any], classes: Mapping[str, Any]) -> bool:
+    """No class from anywhere, its tags were read, and it isn't asked about as a network service anyway."""
+    from .engine import _receives_requests, _routing_tag
+    if classes or component.get("inherited_target_classes") or component.get("service_evidence") \
+            or component.get("tag_records_omitted") or component.get("tag_scan_complete") is False:
+        return False
+    tags = [parsed[0] for record in component.get("routing_context", ()) if (parsed := _routing_tag(record))]
+    return not _receives_requests(tags, component.get("graph_context", ()))
