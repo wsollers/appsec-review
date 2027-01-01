@@ -28,7 +28,7 @@ from appsec_review.review.shown_places import NOTES, PlacesByClaim, ShownPlace, 
 from appsec_review.storage import atomic_json
 from tests.dossier_fixture import settings
 from tests.issue_stream_support import FILE_NOT_BUILT, NOT_REACHABLE, AcceptedReview, claim_id, complete, gate_record
-from tests.reporting.test_live_issue_trackers import _build_club_fixture, _rel_json, _seal_job
+from tests.reporting.test_issue_trackers import _build_club_fixture, _rel_json, _seal_job
 from tests.unit.job_detailed_finding_report.test_detailed_finding_report import _make_dossier
 from tests.unit.job_dossier_publication.test_coverage_edges import ROOT, _ctx, _seed_env
 from tests.unit.job_final_publication_gate.test_job_and_attachments import gate_fixture

@@ -35,7 +35,7 @@ from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.storage import file_sha256, shard_receipts
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.risk_exceptions_fixture import BLINT, BUILD_RULES, BUNDLED, publish_binaries
-from tests.reporting.test_live_issue_trackers import _build_club_fixture
+from tests.reporting.test_issue_trackers import _build_club_fixture
 import tests.unit.job_detailed_finding_report.test_detailed_finding_report as detailed_unit
 import tests.unit.job_final_report_publication.test_job_units as report_unit
 from tests.unit.review_decision_audit_wiring.helpers import package, put
