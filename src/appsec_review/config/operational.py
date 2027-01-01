@@ -814,6 +814,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'failure_verifier_profile'), category='coverage', value_type='identifier_or_empty'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'check_cards', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'check_cards', 'max_places'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'check_cards', 'min_places_per_control'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low'), category='coverage', value_type='control_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'medium'), category='coverage', value_type='control_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low_effort'), category='coverage', value_type='group_effort'),
@@ -1215,6 +1216,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_inference_security_review', 'settings', 'packages', 'max_view_setup_lines'): 80,
     # Empty: a run frozen before the setting asked one verifier.
     ('jobs', 'job_inference_security_review', 'settings', 'verification', 'independent_verifiers'): [],
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'check_cards', 'min_places_per_control'): 3,
 }
 
 

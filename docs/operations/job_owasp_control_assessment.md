@@ -65,7 +65,8 @@ First see what it costs for a finished run of the same target:
 `python -m appsec_review.check_cards estimate runs/<run-id> --max-places <n>`. A large target needs a limit. With one,
 every control that has no answer yet first gets `min_places_per_control` places in each component, those that outside
 input reaches before others. Then come more places that outside input reaches, then the rest. Places that only concern
-controls with an answer come last. Source that several components own is asked once, counts once, and is answered for each
+controls with an answer come last. After the minimum, a component gets places in proportion to how many it has, so the
+largest and most exposed ones get most. Source that several components own is asked once, counts once, and is answered for each
 of them. Everything left out is named as not checked, with the number of places and questions per component and card.
 
 - **Off**, no request, output or gap changes.

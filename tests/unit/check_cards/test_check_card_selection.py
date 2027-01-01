@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -281,9 +282,22 @@ def test_outside_input_comes_first_and_answered_controls_come_last(tmp_path):
     assert len(kept_by(book, spots, 3, **rest)) == 3
 
 
-def test_components_take_turns_where_no_control_is_open(tmp_path):
-    spots = [*(place(f"a{n}", component="a") for n in range(9)), *(place(f"b{n}", component="b") for n in range(2))]
-    assert {name[0] for name in kept_by(library(tmp_path), spots, 2)} == {"a", "b"}
+@pytest.mark.parametrize("still_open", [True, False])
+@pytest.mark.parametrize("exposed", [True, False])
+def test_components_share_by_size_and_shared_source_counts_for_each_owner(tmp_path, still_open, exposed):
+    """The program a owns 60 places and two others own 54 of them too. The tool z owns 20, and s only one."""
+    sizes = {"a": 60, "z": 20, "s": 1}
+    spots = [place(f"{name}:{n}", component=name, reach="outside_input" if exposed and n < 20 else "not_reachable")
+             for name, size in sizes.items() for n in range(size)]
+    spots += [replace(spot, id=f"{name}:{spot.id}", component=name) for name in "bc" for spot in spots[:54]]
+    wanted = {(name, "V1.4.1") for name in "abczs"}
+    kept = kept_by(library(tmp_path), spots, 16, open_controls=wanted if still_open else (), places_per_control=1)
+    given = Counter(name.split(":")[0] for name in kept)
+    assert given["a"] + given["z"] + given["s"] == 16, "shared source takes the limit once"
+    expected = {"a": 8, "z": 8} if exposed else {"a": 12, "z": 4}  # with a reason, 20 of each; without, all of them
+    assert given["b"] == given["c"] >= given["a"] - 2, "one reading is credited to every owner"
+    assert given["s"] or not still_open, "a small component keeps its minimum"
+    assert all(abs(given[name] - count) <= 1 for name, count in expected.items()), given
 
 
 def test_a_limit_counts_source_of_several_components_once_and_settled_places_not_at_all(tmp_path):

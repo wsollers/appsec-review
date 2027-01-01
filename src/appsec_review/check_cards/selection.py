@@ -5,8 +5,8 @@ import hashlib
 import heapq
 import json
 import posixpath
-from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any
@@ -399,8 +399,9 @@ def limited(library: Library, selection: Selection, most: int, *, answered: Mapp
     Source that several components own counts once, and a place whose items are all in ``answered`` not at all.
     ``open_controls`` holds the (component, control) pairs that nothing has answered yet. Each of them gets
     ``places_per_control`` places first, those with a reason before others. Then come the other places with a reason,
-    then the rest, both with the controls in turn. Places that serve no open control come last, with the components in
-    turn. Within a turn the controls follow the priority of the release.
+    then the rest that serves an open control, and last the places that serve none. In each of these three the components
+    share by size: one with twice as many such places gets twice as many. A place counts for every component that owns
+    its source. Controls take turns, in the priority of the release.
     """
     selection = replace(selection, settings=replace(selection.settings, max_locations=most))
     known = {entry.id: entry for entry in selection.locations}
@@ -452,39 +453,52 @@ def _share_out(library: Library, sources: Mapping[tuple, _Source], most: int, pl
     served: dict[tuple[str, str], int] = defaultdict(int)
     given: dict[str, int] = defaultdict(int)
 
-    def take(waiting: list[tuple], with_reason: bool) -> bool:
+    def head(waiting: list[tuple], with_reason: bool = False) -> tuple | None:
         while waiting and waiting[-1] in kept:
             waiting.pop()
-        if not waiting or len(kept) >= most or with_reason and sources[waiting[-1]].step > 1:
-            return False
-        key = waiting.pop()
+        return waiting[-1] if waiting and not (with_reason and sources[waiting[-1]].step > 1) else None
+
+    def take(key: tuple) -> None:
         kept.add(key)
         for pair in sources[key].serves:
             served[pair] += 1
         for component in sources[key].components:
             given[component] += 1
-        return True
 
-    def in_turn(lists: Mapping[Any, list[tuple]], so_far: Mapping[Any, int], order: Any, *, enough: int | None = None,
-                with_reason: bool = False) -> None:
-        """Always serve the list that got least so far, until none of them has a place to give."""
-        turns = [(so_far[name], order(name), name) for name in lists]
+    def least_served(pair: tuple[str, str]) -> tuple[int, int, tuple[str, str]]:
+        return served[pair], priority.get(pair[1], len(priority)), (pair[1], pair[0])
+
+    def in_turn(names: Iterable[Any], turn: Callable[[Any], tuple], choose: Callable[[Any], tuple | None]) -> None:
+        """Always serve the one whose turn is lowest. A turn only ever rises, so an old entry is put back, not lost."""
+        turns = [(turn(name), name) for name in names]
         heapq.heapify(turns)
         while turns and len(kept) < most:
-            had, place, name = heapq.heappop(turns)
-            if so_far[name] != had:
-                heapq.heappush(turns, (so_far[name], place, name))
-            elif (enough is None or had < enough) and take(lists[name], with_reason):
-                heapq.heappush(turns, (so_far[name], place, name))
+            had, name = heapq.heappop(turns)
+            if had != (now := turn(name)):
+                heapq.heappush(turns, (now, name))
+            elif (key := choose(name)) is not None:
+                take(key)
+                heapq.heappush(turns, (turn(name), name))
 
-    def control_first(pair: tuple[str, str]) -> tuple[int, str]:
-        return priority.get(pair[1], len(priority)), pair[1]
+    in_turn(by_need, least_served, lambda pair: head(by_need[pair]) if served[pair] < places_per_control else None)
 
-    in_turn(by_need, served, control_first, enough=places_per_control)
-    for with_reason in (True, False):
-        in_turn(by_need, served, control_first, with_reason=with_reason)
-    for with_reason in (True, False):
-        in_turn(by_component, given, lambda _: 0, with_reason=with_reason)
+    needs_of: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for pair in by_need:
+        needs_of[pair[0]].append(pair)
+
+    def for_open_control(component: str, with_reason: bool) -> tuple | None:
+        for pair in sorted(needs_of[component], key=least_served):
+            if (key := head(by_need[pair], with_reason)) is not None:
+                return key
+        return None
+
+    for serves, with_reason in ((True, True), (True, False), (False, True), (False, False)):
+        size = Counter(
+            component for source in sources.values() if not with_reason or source.step <= 1
+            for component in ({pair[0] for pair in source.serves} if serves else source.components))
+        in_turn(size, lambda component: ((given[component] + 1) / size[component], component),
+                lambda component: for_open_control(component, with_reason) if serves
+                else head(by_component[component], with_reason))
     return kept
 
 

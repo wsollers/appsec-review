@@ -201,10 +201,14 @@ A place whose items all have an answer already counts not at all. The order:
 1. Every open control gets its minimum of places (`places_per_control`, 3), in each component that needs it. A control is
    open when the component is assessed for it and none of its questions has an answer. The control with the fewest places
    is served next, so a large component does not push a small one out. A place counts for every control it serves.
-2. The other places with a reason: a verified finding first, then another reason such as outside input. The open controls
-   take turns.
-3. The other places that serve an open control, in turns.
-4. Places that only serve controls with an answer, or items without a control. The components take turns.
+2. The other places with a reason that serve an open control: a verified finding, outside input or another reason.
+3. The other places that serve an open control.
+4. Places that only serve controls with an answer, or items without a control, those with a reason first.
+
+In steps 2 to 4 the components share by size: one with twice as many places of that step gets twice as many. So in step 2
+the exposure of a component decides, and after that its size. What it got in earlier steps counts. A place counts for every
+component that owns its source, so several programs built from the same source do not get several shares. Within a
+component the open controls take turns.
 
 For one control, a place with a verified finding comes first, then one with another reason, then the places of an
 `always_ask` card, then unknown reachability, then the rest. Between controls with the same number of places the list
