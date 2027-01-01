@@ -91,9 +91,9 @@ granting Blue a veto, and publishes neutral predicate propositions
 summaries, `disputed_by_embedded_blue`, `blue_disposition`, `lead_position`, and club participant
 identities (enforced against `forbidden_markers` and `origin_actor_records`). The club has already rated its
 propositions and checked their reachability. This job decides on them again in its one
-[issue stream](filtered-issue-stream.md#the-clubs-propositions) and pays only for ratings that are missing. Because
-`job_independent_review_club` is already sealed before `job_inference_security_review` begins,
-`club_verification.verify_propositions` launches immediately after `scope.accept_manifest`—overlapping
+[issue stream](filtered-issue-stream.md#the-clubs-propositions) and pays only for ratings that are missing. Two
+verifiers look at each proposition that is left, which costs more than rating every lead. So
+`club_verification.verify_propositions` starts only when both lanes have their packages. It then runs
 blind `independent_verifier` execution (`independent-club-verifier-bridge/1`,
 `review/independence.py::verify_independence()`) and bounded SAST-blind scope-expansion re-verification
 (`rounds.max_reanalysis_bounces`) concurrently with `lead_review.teams` and `hunt_review.teams`.
@@ -214,12 +214,13 @@ loop or PoC execution unit. The two publication units are serialized.
 ```mermaid
 flowchart TD
   A[accept immutable run/index manifest] --> B[assemble review scope and evidence map]
-  A --> CV{{club_verification.verify_propositions\nconcurrent blind independent_verifier + bounded SAST-blind reanalysis}}
+  C1 --> CV{{club_verification.verify_propositions\nconcurrent blind independent_verifier + bounded SAST-blind reanalysis}}
   B --> T[triage.lead_severity: parallel severity triage + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts, then a first check of every lead left out]
   T --> HP[packages.plan_hunt_campaign: unclamped multi-wave Astra/Sonnet plan or rank fallback]
   HP --> C1[lane A: deduplicated finding-lead packages, max_leads_per_package=16]
   HP --> C2[lane B: deduplicated sibling hunt packages, max_operations_per_hunt_package=10]
   C1 --> D1{{lane A cooperating streaming pools\nRed -> AtomicMaildirSpool -> Blue + blind Verifier + reanalysis bounces}}
+  C2 --> CV
   C2 --> D2{{lane B cooperating streaming pools\nhunt panel -> AtomicMaildirSpool -> Blue + blind Verifier + reanalysis bounces}}
   D1 --> E[merge claims across lanes deterministically]
   D2 --> E

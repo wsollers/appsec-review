@@ -661,8 +661,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def job_data(unit: UnitContext) -> Path:
         return unit.job.attempt_root
 
-    club_preverify_lock = threading.Lock()
-    club_preverify_futures: dict[Path, tuple[PublicationThreadPoolExecutor, Any]] = {}
     cross_lane_sem_lock = threading.Lock()
     cross_lane_semaphores: dict[Path, CrossLaneTeamSemaphore] = {}
 
@@ -738,22 +736,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if gate is not None:
             gate.close()
 
-    def _cleanup_club_preverify(attempt_root: Path) -> None:
-        with club_preverify_lock:
-            entry = club_preverify_futures.pop(Path(attempt_root).resolve(), None)
-        if entry is not None:
-            bg_pool, bg_fut = entry
-            bg_fut.cancel()
-            bg_pool.shutdown(wait=True, cancel_futures=True)
-
     # scope --------------------------------------------------------------------------------------
     def accept(unit: UnitContext) -> Mapping[str, Any]:
         scope = _scope(unit)
         register = _settings(unit).bounded_club
         if register is not None and register.target_snapshot != scope.target_snapshot:
             raise IntegrityError("bounded club approval belongs to a different target snapshot")
-        # Asked for here and not only where it is used: the leads and the club's propositions are paid for side by side.
-        issue_gate = _attempt_issue_gate(unit)
+        # Asked for here and not only where it is used: a gate that can't be built stops the job before anything is paid.
+        _attempt_issue_gate(unit)
         document = {"schema": "appsec-review/inference-review-accepted-scope/1", "run_id": scope.run_id,
                     "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,
                     "manifest_path": scope.manifest_path.relative_to(unit.job.run_root.resolve()).as_posix(),
@@ -764,45 +754,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         out = {"artifact": _write(unit, "accepted-scope.json", document, artifact=REVIEW_ACCEPTED_SCOPE),
                "manifest_path": document["manifest_path"], "manifest_sha256": scope.manifest_sha256,
                "shard_count": len(scope.shards), "gaps": [], "terminal_status": "SUCCEEDED"}
-        if (
-            not unit.job.orchestration.get("node")
-            and accepted_handoff_binding(unit.job.run_root, "job_independent_review_club") is not None
-        ):
-            from . import independent_club_bridge
-
-            attempt_key = Path(unit.job.attempt_root).resolve()
-            club_unit_root = unit_step_dir(unit.job.attempt_root, "club_verification.verify_propositions")
-            club_unit_root.mkdir(parents=True, exist_ok=True)
-            bg_unit = UnitContext(
-                job=unit.job,
-                unit_id="club_verification.verify_propositions",
-                step_id="club_verification",
-                task_id="verify_propositions",
-                unit_root=club_unit_root,
-                outputs=unit.outputs,
-            )
-            bg_settings = _settings(unit)
-            bg_repo = repo(unit)
-            bg_schemas = SchemaSet(bg_repo / SCHEMA_DIRECTORY)
-            bg_infer = infer or _default_infer()
-            bg_pool = PublicationThreadPoolExecutor(max_workers=1, thread_name_prefix="club-bridge-bg")
-            bg_fut = bg_pool.submit(
-                independent_club_bridge.preverify_independent_club_propositions,
-                unit=bg_unit,
-                scope=scope,
-                settings=bg_settings,
-                repository_root=bg_repo,
-                infer=bg_infer,
-                schemas=bg_schemas,
-                issue_gate=issue_gate,
-                open_sources=_open_function_sources(unit, scope),
-            )
-            with club_preverify_lock:
-                prior = club_preverify_futures.pop(attempt_key, None)
-                club_preverify_futures[attempt_key] = (bg_pool, bg_fut)
-            if prior is not None:
-                prior[1].cancel()
-                prior[0].shutdown(wait=True, cancel_futures=True)
         return out
 
     def assemble_scope(unit: UnitContext) -> Mapping[str, Any]:
@@ -2144,29 +2095,19 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def verify_club_propositions(unit: UnitContext) -> Mapping[str, Any]:
         from . import independent_club_bridge
 
-        attempt_key = Path(unit.job.attempt_root).resolve()
-        with club_preverify_lock:
-            bg_entry = club_preverify_futures.pop(attempt_key, None)
-        if bg_entry is not None:
-            bg_pool, bg_fut = bg_entry
-            try:
-                preverify_out = bg_fut.result()
-            finally:
-                bg_pool.shutdown(wait=True)
-        else:
-            scope = _scope(unit)
-            settings = _settings(unit)
-            repo_root = repo(unit)
-            preverify_out = independent_club_bridge.preverify_independent_club_propositions(
-                unit=unit,
-                scope=scope,
-                settings=settings,
-                repository_root=repo_root,
-                infer=infer or _default_infer(),
-                schemas=SchemaSet(repo_root / SCHEMA_DIRECTORY),
-                issue_gate=_attempt_issue_gate(unit),
-                open_sources=_open_function_sources(unit, scope),
-            )
+        scope = _scope(unit)
+        settings = _settings(unit)
+        repo_root = repo(unit)
+        preverify_out = independent_club_bridge.preverify_independent_club_propositions(
+            unit=unit,
+            scope=scope,
+            settings=settings,
+            repository_root=repo_root,
+            infer=infer or _default_infer(),
+            schemas=SchemaSet(repo_root / SCHEMA_DIRECTORY),
+            issue_gate=_attempt_issue_gate(unit),
+            open_sources=_open_function_sources(unit, scope),
+        )
         if preverify_out is None:
             return {"enabled": False, "propositions_total": 0, "gaps": [], "terminal_status": "SUCCEEDED"}
         from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
@@ -2179,7 +2120,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
         return preverify_out
 
-    # Neither review starts paying before both lanes have their packages.
+    # Nothing starts paying for a full review before every lead is rated and both lanes have their packages. That
+    # includes the club's claims: two verifiers look at each, so they cost more than all the ratings together.
     assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
         Unit("scope.accept_manifest", accept),
@@ -2190,7 +2132,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
         Unit("lead_review.teams", review(Lane.LEAD), assembled),
         Unit("hunt_review.teams", review(Lane.HUNT), assembled),
-        Unit("club_verification.verify_propositions", verify_club_propositions, ("scope.accept_manifest",)),
+        Unit("club_verification.verify_propositions", verify_club_propositions, assembled),
         Unit("merge.claims", merge, ("lead_review.teams", "hunt_review.teams")),
         Unit("adjudicate.apply_policy", adjudicate_unit, ("merge.claims",)),
         Unit("scoring.score_claims", score, ("adjudicate.apply_policy",)),
@@ -2222,7 +2164,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         try:
             return unit_executor.execute(context)
         finally:
-            _cleanup_club_preverify(context.attempt_root)
             _cleanup_cross_lane_semaphore(context.attempt_root)
             _cleanup_issue_gate(context.attempt_root)
 

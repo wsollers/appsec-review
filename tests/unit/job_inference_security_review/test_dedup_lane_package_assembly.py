@@ -262,11 +262,12 @@ def _direct_reference_assembly(job_ctx: JobContext, settings: Any, pre_outputs: 
     return assembly, ref_manifest, reference
 
 
-def test_neither_review_starts_before_both_lanes_have_their_packages() -> None:
+def test_no_paid_review_starts_before_both_lanes_have_their_packages() -> None:
     job = build_job(infer=ScriptedInfer({"ids": {}}), repository_root=ROOT)
-    reviews = {unit.unit_id: set(unit.dependencies) for unit in job.units if unit.unit_id.endswith("_review.teams")}
+    paid = ("lead_review.teams", "hunt_review.teams", "club_verification.verify_propositions")
+    reviews = {unit.unit_id: set(unit.dependencies) for unit in job.units if unit.unit_id in paid}
 
-    assert set(reviews) == {"lead_review.teams", "hunt_review.teams"}
+    assert set(reviews) == set(paid)
     assert all(needs == {"packages.assemble_lead_packages", "packages.assemble_hunt_packages"}
                for needs in reviews.values())
 
