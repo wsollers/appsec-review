@@ -259,6 +259,7 @@ def test_published_not_applicable_totals_survive_bounded_detail_samples(tmp_path
     unit.output = {"index": indexed}.__getitem__
     with attempt_scope(unit):
         assembled = ec_job._assemble_manifest(unit, ("index",))
+    assert not any(gap.startswith("accepted_index_unavailable") for gap in assembled["gaps"])
     assert assembled["not_applicable_inputs"]["count"] == 250
     assert sum(assembled["not_applicable_inputs"]["by_reason"].values()) == 250
     assert len(assembled["not_applicable_inputs"]["items"]) == 200
@@ -271,7 +272,7 @@ def test_published_not_applicable_totals_survive_bounded_detail_samples(tmp_path
 
 
 @pytest.mark.parametrize("damaged", [False, True], ids=["missing", "damaged"])
-def test_a_missing_index_is_tolerated_but_a_damaged_one_stops_the_job(tmp_path, damaged):
+def test_a_missing_index_is_a_named_gap_but_a_damaged_one_stops_the_job(tmp_path, damaged):
     unit, catalog, _ = make_unit_context(tmp_path)
     seed_accepted_catalog_and_plan(unit.job.run_root, unit.job.target_root, files=list(catalog.files))
     documents = unit.job.run_root / "jobs/job_target_catalog/default/attempt_0001/out/catalog_documents"
@@ -298,7 +299,10 @@ def test_a_missing_index_is_tolerated_but_a_damaged_one_stops_the_job(tmp_path, 
             with pytest.raises(RetrievalIntegrityError, match="changed after the attempt was claimed"):
                 ec_job._assemble_manifest(unit, ("index",))
         else:
-            assert len(ec_job._assemble_manifest(unit, ("index",))["shards"]) == 1
+            assembled = ec_job._assemble_manifest(unit, ("index",))
+            assert len(assembled["shards"]) == 1
+            gap, = [gap for gap in assembled["gaps"] if "index" in gap]
+            assert gap.startswith("accepted_index_unavailable: accepted index manifest is unavailable; ")
 
 
 def test_corroboration_recovers_late_agreement_before_per_tool_cap(tmp_path):

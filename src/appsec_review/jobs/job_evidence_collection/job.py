@@ -1756,16 +1756,18 @@ def _corroboration_envelope(unit: UnitContext, adapter: ToolAdapter, catalog: Sc
 
 
 def _assemble_manifest(unit: UnitContext, index_units: tuple[str, ...]) -> Mapping[str, Any]:
+    gaps: list[str] = []
     try:
         manifest_path, manifest_sha = resolve_context_manifest(unit.job)
         upstream, _ = load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
         upstream_manifests: tuple[dict[str, str], ...] = (
             {"path": manifest_path.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha},
         )
-    except RetrievalGap:
+    except RetrievalGap as missing:
         upstream = {"indexes": []}
         upstream_manifests = ()
-    gaps: list[str] = []
+        gaps.append(f"accepted_index_unavailable: {missing}; "
+                    "scanner findings keep their path and lines but have no link to an indexed source file")
     dispositions: list[dict[str, Any]] = []
     shards: list[IndexIdentity] = []
     not_applicable: list[Mapping[str, Any]] = []
