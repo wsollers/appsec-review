@@ -207,6 +207,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-186 | [Report gaps of the two older Lean jobs as records](#t-186-report-gaps-of-the-two-older-lean-jobs-as-records) | pipeline | open |
 | T-187 | [Bring the OWASP provider test with 130 rows under ten seconds](#t-187-bring-the-owasp-provider-test-with-130-rows-under-ten-seconds) | review | open |
 | T-188 | [Put the Lean rule files of the finding confirmation in the key of their first job](#t-188-put-the-lean-rule-files-of-the-finding-confirmation-in-the-key-of-their-first-job) | native | open |
+| T-189 | [Bring the review-lane cases of the malformed-answer test under ten seconds](#t-189-bring-the-review-lane-cases-of-the-malformed-answer-test-under-ten-seconds) | testing | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3283,6 +3284,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** the five files belong in the key of the job that uses them first, which is the job of T-5329. `lean_code` adds them by itself as soon as a job imports a module of `lean/confirmation/`, so that job only has to have a key and be listed in `KEYED` of the test. Don't add the files to the key of another job, and don't make an exception for them in the test.
 - **Done when:** the test passes unchanged except for the new job in `KEYED`, and a change to one of the five files changes the key of that job and of no other.
 - **Refs:** T-5329, `src/appsec_review/jobs/lean_code.py`, `src/appsec_review/lean/confirmation/rules/Rules/`, `tests/unit/jobs/test_lean_code.py`.
+
+### T-189 — Bring the review-lane cases of the malformed-answer test under ten seconds
+
+- **State:** open
+- **Area:** testing
+- **Why:** a case of `test_malformed_answers.py::test_review_lanes` that is the first one of its run also pays for the session fixture `_prepared_template`, about 4 seconds, and then comes close to the 10 seconds of a unit test or over them. Each of the 12 cases was run alone twice on a quiet PC: the `lead` cases took 10.7 to 12.7 seconds and stayed under 10 in one of 12 runs, the `hunt` cases took 9.8 to 10.4 seconds or stayed under 10. They fail for their time only; their checks pass. When all 12 run together only `lead-0` is over, with 4.2 seconds of setup and 7.7 of its own; the other cases take 5.3 to 9.1. `lead-0` and `lead-3` were as slow before the outside-input index, so the index isn't the cause. This is not the cause of T-187, where the time grows with 130 rows. A profile of `lead-3` alone shows about 73,000 `lstat` and 40,000 `stat` calls.
+- **Scope:** find out which code asks for the state of the same files again and again, and whether it can ask less often without weakening a file check; that would help a real run too. Separately, see what makes `_prepared_template` slow, which other tests use as well. Don't raise the time limit and don't drop cases to get under it.
+- **Done when:** every case passes in clearly less than 10 seconds when it runs alone, and no file check is weaker than before.
+- **Refs:** T-187, `tests/unit/test_malformed_answers.py`, `tests/review/test_team_handler.py` (`_prepared_template`, `prepared`), `src/appsec_review/storage/shared.py` (`safe_path`), `src/appsec_review/storage/validation.py`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
