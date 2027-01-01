@@ -280,7 +280,9 @@ if len({(rule.family, rule.version, rule.control, rule.language) for rule in PRO
     raise AssertionError("one reviewed procedure per control and language")
 
 # Question sets beside the normal questions of a component. A record of one carries ``question_set``.
-MESSAGES, LATE_READ = "messages", "late-read"
+MESSAGES, LATE_READ, CARDS = "messages", "late-read", "cards"
+# A claim made with a check card is checked with the card's own question: "check_card:<card>.<item>/<card version>".
+CARD_RECOGNISER = "check_card:"
 HANDLER_PROCEDURES = {fields["control"]: Procedure(**fields) for fields in HANDLER_PROCEDURE_FIELDS}
 
 
@@ -299,6 +301,9 @@ def rule_asked(control: Mapping[str, Any], obligation: Mapping[str, Any], *,
                languages: Sequence[str] | None = None) -> Procedure | None:
     """The procedure a question was asked with."""
     procedure = obligation.get("procedure")
+    if isinstance(procedure, Mapping) and str(procedure.get("recognizer")).startswith(CARD_RECOGNISER):
+        from .card_claims import card_procedure
+        return card_procedure(control, str(procedure["recognizer"]), str(procedure.get("language")))
     if isinstance(procedure, Mapping) and procedure.get("recognizer") in QUESTION_LABELS:
         return next(iter(set_procedures(control, MESSAGES)), None)
     return procedure_for(control, languages=languages)
@@ -433,7 +438,7 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
             or not 1 <= span[0] <= span[1]
             or any(not ref.get(key) for key in ("run_id", "target_snapshot", "component_id", "source_identity"))):
         return [], ["source evidence has incomplete immutable file/span/scope identity"]
-    language = source_language(path)
+    language = rule.language if rule.recognizer.startswith(CARD_RECOGNISER) else source_language(path)
     if language is None:
         return [], [f"{path}: reviewed site recognition supports only Python and C/C++ source"]
     if rule.language != language:
@@ -471,6 +476,9 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
             or any("ambiguous" in gap.lower() for gap in limitations)):
         return [], [*limitations, f"{path}: clipped, unexplained truncation, redacted or ambiguous "
                     "source cannot define a proof subject"]
+    if rule.recognizer.startswith(CARD_RECOGNISER):
+        return _message_sites(rule, evidence, evidence.get("question_set") or {}, ref, locator, path, span, sha,
+                              excerpt), limitations
     if language == c_subjects.LANGUAGE:
         return _c_sites(rule, evidence, ref, locator, path, span, sha, excerpt, limitations)
     source = textwrap.dedent(excerpt)
@@ -595,8 +603,9 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
 
 def _message_sites(rule: Procedure, evidence: Mapping[str, Any], asked: Mapping[str, Any], ref: Mapping[str, Any],
                    locator: Mapping[str, Any], path: str, span: list[int], sha: str, excerpt: str) -> list[dict[str, Any]]:
-    """The one site of a function that handles a declared message: the whole function, if this control asks about it."""
-    lines = (asked.get("asks") or {}).get(rule.control)
+    """The one site of a function that a question set asks about: the whole function, if this procedure asks it."""
+    card = rule.recognizer.startswith(CARD_RECOGNISER)
+    lines = (asked.get("asks") or {}).get(rule.recognizer if card else rule.control)
     if lines is None:
         return []
     pieces = excerpt.splitlines()
@@ -608,11 +617,12 @@ def _message_sites(rule: Procedure, evidence: Mapping[str, Any], asked: Mapping[
                 "scope": {key: ref.get(key) for key in (
                     "run_id", "target_snapshot", "component_id", "build_unit_id", "environment")},
                 "locator": site_locator, "content_sha256": digest({"source": "\n".join(pieces)})}
-    label = QUESTION_LABELS.get(rule.recognizer) or c_subjects.FAMILY_LABELS[rule.recognizer]
+    label = ("check card" if card else QUESTION_LABELS.get(rule.recognizer)
+             or c_subjects.FAMILY_LABELS[rule.recognizer])
     return [{"subject_id": digest(identity), "name": f"{label} in {asked['function']}",
              "source_identity": ref["source_identity"],
              **{key: identity[key] for key in ("scope", "locator", "content_sha256")},
-             "language": c_subjects.LANGUAGE,
+             "language": rule.language,
              "sites": {"recognised_lines": list(lines), "entry_lines": [],
                        **{key: list(asked[key]) for key in ("messages", "partner_messages", "queued_values")
                           if asked.get(key)},
@@ -647,17 +657,20 @@ def _subject_ids(rule: Procedure, stated: str, excerpt: str) -> tuple[str, ...]:
 def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
                 evidence: Sequence[Mapping[str, Any]], *, max_subjects: int,
                 languages: Sequence[str] | None = None,
-                omitted_by_kind: Mapping[str, int] | None = None) -> list[dict[str, Any]]:
+                omitted_by_kind: Mapping[str, int] | None = None,
+                rules: Sequence[Procedure] | None = None) -> list[dict[str, Any]]:
     """One question per recognised subject, plus one gap for what the evidence leaves open.
 
     Each source is read by the procedure of its own language. ``languages`` are those of the component: the gap
     names each of them that has a procedure but no subject. ``omitted_by_kind`` says, for each recogniser, how many
     matching functions the evidence selection found and left out; they count as omitted subjects of this row.
+    ``rules`` are the procedures to use instead of the reviewed ones of the control.
     """
     if type(max_subjects) is not int or max_subjects < 1:
         raise ValueError("max_subjects must be a positive integer")
     question_set = row.get("question_set")
-    rules = set_procedures(control, question_set) if question_set else procedures_for(control)
+    if rules is None:
+        rules = set_procedures(control, question_set) if question_set else procedures_for(control)
     by_language = {item.language: item for item in rules}
 
     def rule_of(item: Mapping[str, Any]) -> Procedure | None:

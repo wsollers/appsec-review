@@ -15,8 +15,9 @@ from appsec_review.check_cards.mapping import load_mapping
 from appsec_review.config.owasp import CheckCards
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ModelOutputError
-from appsec_review.owasp_workbench import card_checks, card_places
+from appsec_review.owasp_workbench import assessment, card_checks, card_claims, card_places
 from appsec_review.threat_model.reference import load_reference
+from tests.unit.job_owasp_control_assessment.test_audit_assessment import unknown_turn
 
 ROOT = Path(__file__).resolve().parents[3]
 SHIP = """#include <string.h>
@@ -267,3 +268,64 @@ def test_a_limit_keeps_the_place_with_a_reason_and_names_what_it_leaves_out(card
         left = {(row.subject, row.left_out) for row in todo.selection.due if row.left_out == "limit"}
         assert {place.id for place in todo.selection.locations if todo.selection.asked(place.id)} == {f"api:a.cpp:{kept}"}
         assert left == {("api:a.cpp:5-7" if kept == "2-4" else "api:a.cpp:2-4", "limit")}
+
+
+ASSIGNMENT = {"persona": "api_web"}
+
+
+def normal_package(control, row_id):
+    """The package of a control without a recogniser: no question of it can be asked."""
+    return {"row_id": row_id, "package_id": row_id, "batch_id": "batch", "component": {"component_id": "api", "roles": [
+        "general"], "target_id": "target-sha256:" + "1" * 64}, "control": {
+            "identity": f"ASVS:5.0.0:{control}", "id": control, "family": "ASVS", "version": "5.0.0", "title": control,
+            "text": f"Verify {control}."}, "proof_obligations": [], "evidence_references": [], "prohibited_claims": [],
+            "allowed_retrieval_tools": [], "assessment_mode": "assessment", "limitations": []}
+
+
+def review_claims(cards, settings, infer_cards, infer_review, packages):
+    todo = cards.plan()
+    done = cards.ask(todo, infer_cards)
+    by_control = card_claims.packages_by_control({"batch": packages})
+    claims, unplaced = card_claims.claims_of(todo, done.answers, by_control)
+
+    def review(**given):
+        return assessment.run_batch(
+            repository_root=ROOT, run_root=cards.root, settings=settings, worker_profile=PROFILE,
+            reviewer_profile={**PROFILE, "model": "other"}, resolver=cards.resolver, infer=infer_review, **given)
+    return claims, unplaced, card_claims.verify_claims(
+        todo, claims, repository_root=ROOT, run_root=cards.root, resolver=cards.resolver, settings=settings,
+        model=PROFILE["model"], by_control=by_control, assignment=ASSIGNMENT, review=review)
+
+
+@pytest.mark.parametrize(("says", "verdict", "status"), [
+    ("not_satisfied", "confirmed", "not_satisfied"), ("satisfied", "refuted", "cannot_verify"),
+    ("cannot_verify", None, "cannot_verify")])
+def test_a_problem_fails_its_control_only_when_the_reviewer_agrees(cards, settings, says, verdict, status):
+    asked = []
+
+    def reviewer(request, **_):
+        asked.append(request)
+        turn = unknown_turn(request)
+        shown = list(request.task_input["evidence"].values())
+        for row in turn["results"]:
+            for item in row["obligations"]:
+                item.update(outcome=says, rationale="read again")
+                side = {"satisfied": "supporting", "not_satisfied": "contradictory"}.get(says)
+                if side:
+                    item.update({side: [shown[0]["reference"]], "assumptions": [], "evidence_requests": []})
+        return ModelResult(turn)
+
+    infer = Reader(cards.root, problems={"tokens.fixed-method": (3, 3), "uninitialised-data.every-path": (6, 6)})
+    claims, unplaced, checked = review_claims(
+        cards, settings, infer, reviewer, [normal_package("V9.1.2", "row-9.1.2")])
+    assert [(claim.item, claim.control) for claim in claims] == [("tokens.fixed-method", "V9.1.2")]
+    assert unplaced == {("api:a.cpp:5-7", "uninitialised-data.every-path"): card_claims.NO_CONTROL}
+    assert {request.role for request in asked} == {"independent_reviewer"}
+    assert "shown here" not in json.dumps(asked[0].task_input)  # the reviewer does not see the claim's reason
+    assert checked.confirmations == ({("api:a.cpp:2-4", "tokens.fixed-method"): verdict} if verdict else {})
+    assert bool(checked.unreviewed) == (verdict is None)
+    before = {"row_id": "row-9.1.2", "status": "cannot_verify", "verification_status": "pending", "obligations": [],
+              "gaps": [], "lead_eligible": False}
+    row, = card_claims.merge_rows([before], checked.rows)
+    assert row["status"] == status and len(row["obligations"]) == 1
+    assert (row["verification_status"] == "independently_assessed") == (verdict == "confirmed")
