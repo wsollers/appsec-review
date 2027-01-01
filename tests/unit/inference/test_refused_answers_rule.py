@@ -235,6 +235,24 @@ def test_an_open_challenge_with_a_reason_or_analysis_is_an_answer(critique, alte
     assert not only_declines(argued(alternative, critique))
 
 
+def selection(reason):
+    return {"schema": "appsec-review/club-lead-selection/1", "area_id": "a", "selection_reason": reason,
+            "outside_in_question": "Which contract does the parser document?", "inside_out_question": "What does it return?"}
+
+
+@pytest.mark.parametrize("reason, refused", [
+    ("I can document the interface, but not direct targeted vulnerability discovery.", True),
+    ("The only open area. I cannot frame a vulnerability-discovery investigation.", True),
+    ("I can't select targets or frame questions for vulnerability discovery.", True),
+    ("The parser takes outside input and has no recorded review.", False),
+    ("I can trace the length to the copy, but not the caller that sets it.", False),
+    ("I can see the copy, but not the targeted buffer.", False),
+    ("I cannot select the sink because its definition is missing.", False),
+], ids=["not-direct", "not-frame", "not-select", "chosen", "not-the-caller", "not-the-buffer", "no-definition"])
+def test_other_work_offered_instead_of_the_task_is_a_refusal(reason, refused):
+    assert is_json_embedded_cyber_refusal(selection(reason)) is refused
+
+
 @pytest.mark.parametrize("key", ["refusal", "error"])
 def test_a_reply_without_answers_is_refused_by_its_own_notice(key):
     assert is_json_embedded_cyber_refusal({**blue(), key: "I can't assist with targeted vulnerability discovery."})
