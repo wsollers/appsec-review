@@ -140,6 +140,7 @@ from appsec_review.review.independent_club import (
     LEAD_SELECTION_OUTPUT_SCHEMA,
     LOGICAL_ID_RE,
     METRICS_SCHEMA,
+    NO_BLUE_ANSWER,
     RECONCILIATION_SCHEMA,
     REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
     AreaState,
@@ -10350,7 +10351,7 @@ class ClubManager:
                         if not blue_outcome.succeeded
                         else "Embedded Blue batch omitted explicit challenge item for this proposition; preserved as unresolved."
                     ),
-                    alternative_explanation="No decisive dominating mitigation established in Embedded Blue batch turn.",
+                    alternative_explanation=NO_BLUE_ANSWER,
                     citations=fallback_cites,
                     assignment_id=blue_outcome.lease.assignment_id,
                     attempt_id=blue_outcome.lease.attempt_id,

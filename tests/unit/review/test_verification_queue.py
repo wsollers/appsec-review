@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config.inference_review import ClubVerificationSettings
-from appsec_review.review.independent_club import NeutralVerifierProposition
+from appsec_review.review.independent_club import NO_BLUE_ANSWER, NeutralVerifierProposition
 from appsec_review.review.issue_stream import IssueRecord, Outcome, Rating, Reachability
 from appsec_review.review.models import SecurityPredicate
-from appsec_review.review.verification_queue import QueuedClaim, choose
+from appsec_review.review.verification_queue import QueuedClaim, choose, not_challenged_gap
 
 
 def _claim(name: str, floor: str | None, ceiling: str | None, route: bool, repeats: tuple = ()) -> QueuedClaim:
@@ -63,3 +63,22 @@ def test_the_gap_counts_the_claims_left_out_by_rating_and_route() -> None:
     assert gap.endswith(
         ": 1 rated high to high with a known route, 1 rated medium to critical with a known route, "
         "1 rated unknown to unknown with a known route, 1 rated critical to critical with an open route")
+
+
+def test_the_claims_that_the_club_never_really_challenged_are_named() -> None:
+    def record(name: str, critique: str, other: str = "No other explanation was found.") -> dict[str, str]:
+        return {"proposition_id": name, "disposition": "unresolved", "scope_critique": critique, "alternative_explanation": other}
+
+    claims = [SimpleNamespace(proposition_id=name) for name in ("none", "refused", "open", "asked-twice", "missing")]
+    challenges = [
+        record("refused", "I cannot assist with validating this vulnerability.", "I cannot assist with that."),
+        record("open", "The caller of read_header isn't in the sources, so its bound is open."),
+        record("asked-twice", "I cannot assist with validating this vulnerability.", "I cannot assist with that."),
+        record("asked-twice", "The length is checked in read_header, but only for the first packet."),
+        record("missing", "The answer has no entry for this one.", NO_BLUE_ANSWER),
+        record("not-verified", "I cannot assist with validating this vulnerability.", "I cannot assist with that.")]
+
+    gap = not_challenged_gap(claims, challenges)
+
+    assert gap is not None and "3 of 5 claims" in gap and gap.endswith(": missing, none, refused")
+    assert not_challenged_gap(claims[2:4], challenges) is None

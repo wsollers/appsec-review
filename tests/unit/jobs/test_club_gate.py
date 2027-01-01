@@ -287,6 +287,7 @@ def test_a_claim_said_twice_is_verified_once_and_both_are_reported(club, tmp_pat
     assert {name: verified.counts[name] for name in (
         "propositions_total", "supported", "not_vetted", "same_claim_as_another")} == {
         "propositions_total": 2, "supported": 1, "not_vetted": 1, "same_claim_as_another": 1}
+    assert [gap.rpartition(": ")[2] for gap in report["gaps"] if "without a real challenge" in gap] == [prop.proposition_id]
 
 
 def test_a_claim_left_out_by_the_settings_is_reported_as_not_verified(club, tmp_path) -> None:

@@ -446,6 +446,13 @@ such.
 
 The table needs the ratings, so the job refuses it when `[vetting]` filters nothing.
 
+#### Claims that the club didn't challenge
+
+Embedded Blue is meant to question every proposition before it is published. If its model refuses or leaves one out, the
+proposition goes on all the same. For the claims that are verified, a gap of the verification report gives their number and
+their ids. An entry that stands in for a missing answer isn't a challenge, and neither is an answer that only refuses the work.
+The verifiers check these claims like all others.
+
 ### Severity after vetting
 
 Vetting can change the severity. A finding whose final severity doesn't reach the setting stays an ordinary

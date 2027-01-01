@@ -312,6 +312,10 @@ class SealedObservation:
         return {**body, "seal_sha256": digest}
 
 
+#: The alternative explanation in the record of a proposition that Embedded Blue's answer says nothing about.
+NO_BLUE_ANSWER = "No decisive dominating mitigation established in Embedded Blue batch turn."
+
+
 @dataclass(frozen=True, slots=True)
 class BlueChallengeRecord:
     challenge_id: str

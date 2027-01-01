@@ -14,10 +14,11 @@ from typing import Any
 
 from appsec_review.config.inference_review import ClubVerificationSettings
 from appsec_review.config.vetting import SEVERITY_LEVELS
+from appsec_review.inference.cyber_filter import only_declines
 
 from .claim_repeats import PlacedClaim, join_repeats, named_lines
 from .club_gate import not_vetted
-from .independent_club import NeutralVerifierProposition
+from .independent_club import NO_BLUE_ANSWER, NeutralVerifierProposition
 from .issue_stream import LABELS, IssueRecord
 
 #: The outcomes of a proposition that passed the issue gate and that no verifier saw all the same.
@@ -120,6 +121,22 @@ def _left_out_gap(left: Sequence[tuple[QueuedClaim, str]], settings: ClubVerific
         for (route, floor, ceiling), number in sorted(found.items(), key=lambda item: (not item[0][0], *item[0][1:])))
     return (f"independent_club_verification: {len(left)} claims of the club passed the issue gate and were not verified, "
             f"because club_verification leaves them out ({limits}): {counts}")
+
+
+def not_challenged_gap(
+    claims: Sequence[NeutralVerifierProposition], challenges: Iterable[Mapping[str, Any]],
+) -> str | None:
+    """The gap for the claims that go to the verifiers although the club's own challenge never looked at them.
+
+    A record that stands in for a missing answer is no challenge, and neither is an answer that only refuses the work.
+    """
+    answered = {row.get("proposition_id") for row in challenges if row.get("alternative_explanation") != NO_BLUE_ANSWER
+                and not only_declines({key: row.get(key) for key in ("disposition", "scope_critique", "alternative_explanation")})}
+    found = sorted(claim.proposition_id for claim in claims if claim.proposition_id not in answered)
+    if not found:
+        return None
+    return (f"independent_club_verification: {len(found)} of {len(claims)} claims of the club went to the verifiers without "
+            f"a real challenge by the club, which gave no answer about them or refused: {', '.join(found)}")
 
 
 def _name(level: int) -> str:

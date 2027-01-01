@@ -193,6 +193,7 @@ from appsec_review.review.verification_queue import (
     choose,
     claims_it_stands_for,
     join_same_claims,
+    not_challenged_gap,
 )
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
@@ -4258,7 +4259,9 @@ def preverify_independent_club_propositions(
 
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
     preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
-    preverify_gaps.extend(text for text in (unrated, left_out) if text is not None)
+    unchallenged = None if blue_challenges_ref is None else not_challenged_gap(
+        [prop for _idx, prop in vetted], blue_challenge_rows)
+    preverify_gaps.extend(text for text in (unrated, left_out, unchallenged) if text is not None)
     for work in verified_work:
         for run in work.verifiers:
             if run.outcome.record.status is not CellStatus.SUCCEEDED:

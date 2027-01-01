@@ -557,7 +557,9 @@ def test_independent_club_bridge_strips_ungranted_index_tools_from_capability_an
         },
     )
     obs_ref = _write_bound_ref(run_root, f"{club_base}/sealed_observations/observations.json", {"schema": "appsec-review/independent-club-observation/1", "items": []})
-    blue_ref = _write_bound_ref(run_root, f"{club_base}/embedded_blue_challenges/challenges.json", {"schema": "appsec-review/independent-club-challenge/1", "items": []})
+    blue_ref = _write_bound_ref(run_root, f"{club_base}/embedded_blue_challenges/challenges.json", {"schema": "appsec-review/independent-club-challenge/1", "items": [
+        {"proposition_id": "prop-uaf-0", "disposition": "unresolved", "scope_critique": "The caller's check isn't in the sources.",
+         "alternative_explanation": "The caller could check the length."}]})
     followup_ref = _write_bound_ref(run_root, f"{club_base}/autonomous_followup_ledger/followup-ledger.json", {"schema": FOLLOWUP_LEDGER_SCHEMA, "items": []})
     vh_ref = _write_bound_ref(
         run_root,
