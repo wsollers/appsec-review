@@ -6,7 +6,7 @@ Each kind of area (``GROUPS``) has a share of the places at every length of the 
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -15,17 +15,20 @@ import sqlite3
 from typing import Any
 
 from appsec_review.machine_faults import raise_machine_fault
+from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies
 from appsec_review.reachability.input_routes import DECLARED, FAR, LOCAL, PASSED_ON, READ, Entry, Route, Routes, rank
 from appsec_review.reachability.sweep import CERTAIN, DATA
 from appsec_review.retrieval.input_routes import NO_ROUTE, reading
 from appsec_review.review.independent_club import ComponentBoardItem
 from appsec_review.review.source_windows import never_shown
 
-FROM_REMOTE, FROM_LOCAL, FROM_PASSED_ON, NO_KNOWN_ROUTE = (
-    "network, other process or unknown source", "file, command line or environment", "data passed on", "no known route")
+FROM_REMOTE, FROM_LOCAL, FROM_PASSED_ON, NO_KNOWN_ROUTE, NOT_COVERED = (
+    "network, other process or unknown source", "file, command line or environment", "data passed on", "no known route",
+    "not covered by the index")
 #: The kinds of areas and their parts of the places. A kind that has no area left leaves its part to the others. An area that
 #: both a network and a file get to waits in both kinds; data passed on counts only for areas that nothing else is known to reach.
-GROUPS = {FROM_REMOTE: 3, FROM_LOCAL: 1, FROM_PASSED_ON: 1, NO_KNOWN_ROUTE: 1}
+#: Nothing was measured for areas that are in no build of the index, so they get the part that they have of all areas.
+GROUPS = {FROM_REMOTE: 3, FROM_LOCAL: 1, FROM_PASSED_ON: 1, NO_KNOWN_ROUTE: 1, NOT_COVERED: 0}
 _BANDS = 2, 5                   # calls up to which areas count as equally close
 _PLACES = 3                     # entry places that a hint names
 _NAME = 120
@@ -50,7 +53,7 @@ class AreaInput:
 
     @property
     def group(self) -> str:
-        return self.ways[0].group if self.ways else NO_KNOWN_ROUTE
+        return self.ways[0].group if self.ways else NO_KNOWN_ROUTE if self.covered else NOT_COVERED
 
     @property
     def distance(self) -> int | None:
@@ -59,60 +62,82 @@ class AreaInput:
 
 def by_outside_input(
     run_root: Path, items: Sequence[ComponentBoardItem], exposure: Sequence[Any] | None = None, *,
-    builds: Sequence[Routes] | None = None,
+    builds: Sequence[Routes] | None = None, copies: FirstCopies | None = None,
 ) -> tuple[list[ComponentBoardItem], Mapping[str, AreaInput], list[str]]:
     """``items`` with hints and in the new order, what is known of each area by its id, and what is missing.
 
     ``exposure`` has a sort key for each item, the most exposed one first; without it their order counts. Without the index the
-    items stay as they are. ``builds`` replaces what the run's index job published.
+    items keep their order. In both cases the areas that repeat the source of an earlier one come last, and ``copies`` has them
+    afterwards. ``builds`` replaces what the run's index job published.
     """
     if not items:
         return [], {}, []
+    copies = copies or FirstCopies(items)
     try:
         with reading(run_root) if builds is None else nullcontext((builds, ())) as (builds, gaps):
             if not builds:
                 native = any(path.lower().endswith(_NATIVE) for item in items for path in item.source_paths)
-                return list(items), {}, list(gaps) if native else []
+                return _as_given(items, copies), {}, list(gaps) if native else []
             known = known_input(builds, items)
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise_machine_fault(exc)
-        return list(items), {}, [f"the index of outside-input routes can't be read ({type(exc).__name__})"]
-    order = turns(known, exposure)
+        return _as_given(items, copies), {}, [f"the index of outside-input routes can't be read ({type(exc).__name__})"]
+    order = turns(known, exposure, copies.take)
     ordered = [replace(items[at], outside_input=known[at].hint) for at, _group in order]
     return ordered, {items[at].area_id: replace(known[at], turn=group) for at, group in order}, list(gaps)
 
 
-def turns(known: Sequence[AreaInput], exposure: Sequence[Any] | None = None) -> list[tuple[int, str]]:
+def _as_given(items: Sequence[ComponentBoardItem], copies: FirstCopies) -> list[ComponentBoardItem]:
+    own = [copies.take(at) for at in range(len(items))]
+    return [item for wanted in (True, False) for item, has_own in zip(items, own, strict=True) if has_own is wanted]
+
+
+def turns(
+    known: Sequence[AreaInput], exposure: Sequence[Any] | None = None, take: Callable[[int], bool] = lambda _at: True,
+) -> list[tuple[int, str]]:
     """The positions of the areas in their work order, each with the kind whose turn it was.
 
     The kinds of areas take turns by their parts in ``GROUPS``. Within a kind, areas up to two calls from the input come first, then
     those up to five; among these the exposure decides, and only then whether the way is established. Areas without a known route
-    never get more places than a kind with one that still has areas. If the index covers only a part of the areas, they get up to
-    the part that the others have in the list: nothing was measured there.
+    never get more places than a kind with one that still has areas. Areas that the index doesn't cover get the part of the places
+    that they have of all areas: nothing was measured there.
+
+    ``take`` is asked for each area whose turn it is. If it says no, the area uses up no turn and goes after all others; the areas
+    there take turns in the same way.
     """
     queues: dict[str, list[tuple[Any, ...]]] = {group: [] for group in GROUPS}
     for at, found in enumerate(known):
         exposed = exposure[at] if exposure is not None else 0
-        for way in found.ways or (Way(NO_KNOWN_ROUTE, 0),):
+        for way in found.ways or (Way(found.group, 0),):
             queues[way.group].append((sum(way.distance > limit for limit in _BANDS), exposed, not way.exact, way.distance, at))
     waiting = {group: deque(key[-1] for key in sorted(queue)) for group, queue in queues.items()}
-    outside = Fraction(sum(not found.covered for found in known), max(1, len(known)))
+    outside = sum(found.group == NOT_COVERED for found in known)
     used = dict.fromkeys(GROUPS, 0)
     order: list[tuple[int, str]] = []
     taken: set[int] = set()
-    while len(order) < len(known):
+    later: list[int] = []
+    while len(taken) < len(known):
         for queue in waiting.values():
             while queue and queue[0] in taken:
                 queue.popleft()
-        weights: dict[str, Fraction] = {group: Fraction(part) for group, part in GROUPS.items() if waiting[group] and group != NO_KNOWN_ROUTE}
-        if waiting[NO_KNOWN_ROUTE] and all(used[group] > used[NO_KNOWN_ROUTE] for group in weights):
-            evidence = sum(weights.values(), Fraction(0))
-            weights[NO_KNOWN_ROUTE] = max(Fraction(GROUPS[NO_KNOWN_ROUTE]), evidence * outside / (1 - outside) if outside < 1 else Fraction(0))
-        group = min(weights, key=lambda name: (used[name] + Fraction(1, 2)) / weights[name])
+        weights = {group: Fraction(part) for group, part in GROUPS.items() if waiting[group] and part}
+        if any(used[group] <= used[NO_KNOWN_ROUTE] for group in weights if group != NO_KNOWN_ROUTE):
+            weights.pop(NO_KNOWN_ROUTE, None)
+        if waiting[NOT_COVERED] and (not weights or (used[NOT_COVERED] + 1) * len(known) <= (len(order) + 1) * outside):
+            group = NOT_COVERED
+        else:
+            group = min(weights, key=lambda name: (used[name] + Fraction(1, 2)) / weights[name])
         at = waiting[group].popleft()
         taken.add(at)
+        if not take(at):
+            later.append(at)
+            continue
         order.append((at, group))
         used[group] += 1
+    if later:
+        later.sort()
+        rest = turns([known[at] for at in later], None if exposure is None else [exposure[at] for at in later])
+        order += [(later[at], group) for at, group in rest]
     return order
 
 

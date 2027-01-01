@@ -1,6 +1,6 @@
 ---
 id: select_and_frame_area
-version: 6
+version: 7
 roles: ["club_team_lead"]
 requests_tools: []
 max_tokens: 500
@@ -19,6 +19,9 @@ characterization questions** covering the files in `source_paths`:
 An area's `outside_input` says where outside input is known to enter it, or the nearest known route to
 it. Prefer areas close to outside input when nothing else decides, and use it to frame the outside-in
 question. An area without a known route is not shown to be out of reach: never pass it over for that.
+
+`same_source` says that another area has the same source lines. Then ask also what a difference in
+compiler defines or callers changes in this area.
 
 ## Expected result
 Emit one `appsec-review/club-lead-selection/1` object with `area_id`, concise `selection_reason`,

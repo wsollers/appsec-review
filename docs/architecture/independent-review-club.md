@@ -61,7 +61,7 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 ### Order of the areas
 
 `area_input.py` orders the board by what [the routes of outside input](reachability-core.md#routes-of-outside-input) say about each
-area. There are four kinds of areas, and they take turns, so each kind has a share of the places wherever the list is cut:
+area. There are five kinds of areas, and they take turns, so each kind has a share of the places wherever the list is cut:
 
 | Kind | Turns | Areas |
 | --- | --- | --- |
@@ -69,13 +69,18 @@ area. There are four kinds of areas, and they take turns, so each kind has a sha
 | Local | 1 of 6 | A known route starts at a file, the command line or the environment |
 | Passed on | 1 of 6 | Outside data is known to get there, but not where it came in |
 | No known route | 1 of 6 | Nothing is known, which doesn't mean that no input gets there |
+| Not covered | Its part of all areas | In no build of the index, for example another language or a build whose index failed. The others share the rest |
 
 - An area with network and local routes waits in both kinds. When a kind has no area left, the others share its turns.
-- Areas without a known route never have more places than a kind with evidence that still has areas waiting. Up to that limit,
-  areas that no index covers, for example because they are in another language, keep the share that they have in the whole list.
+- Areas without a known route never have more places than a kind with evidence that still has areas waiting. That doesn't hold
+  for areas that the index doesn't cover: nothing was measured there, so they keep the share that they have in the whole list.
 - Within a kind, 0 to 2 calls from the input count as equally close, then 3 to 5, then more. Among equally close areas the more
   exposed one comes first (direct graph facts such as sinks and entry points, behaviour tags, PII metadata, shared boundaries),
   then the one whose route is established in every step, then the shorter route.
+- When several projects compile the same files, each has an area for them. Such an area comes after all areas with source of
+  their own if **one** earlier area has all its source lines; a partial overlap doesn't count. The repeats take turns by kind too.
+  Both areas say so in `same_source`, and whether the recorded compiler commands of their files have different defines. No
+  recorded difference proves nothing, so a repeat stays an area of its own.
 
 An area is the part of a file that its team reads, so a large function can be in several areas. All of them count as having
 the route of the function. The entry place is in the hint of the area that has its line.
@@ -84,7 +89,9 @@ The hint names up to three places where input enters the area, or else the neare
 one if that is longer. It says so if nothing is known, or if no index covers the area. A file that isn't shown to reviewers is
 not named. Without the index the areas are in the order of their exposure, no area has a hint, and the gap `board_order` says why.
 
-With `max_areas_per_run`, the areas after the cut are **not checked**. The board document has their number before the cut
+With `max_areas_per_run`, the areas after the cut are **not checked**, except repeats of an area on the board. Those have a count
+(`areas_repeated_over_limit`) and a gap of their own, and `same_source_as` names the area that has their lines. Whether that one
+was finished is in its own state, and what other compiler settings change in the repeat was not looked at. The board document has their number before the cut
 (`areas_before_limit`) and each one with its files (`omitted_areas`). The gap `club_areas_not_checked` points there, and the final
 report has the number under [`packages_not_checked`](../operations/final-report.md).
 
@@ -92,10 +99,10 @@ To see the order before the paid part begins, run this on a run whose index and 
 writes nothing:
 
 ```bash
-python -m appsec_review.jobs.job_independent_review_club.area_preview runs/<run-id> --first 40
+python -m appsec_review.jobs.job_independent_review_club.area_preview runs/<run-id> --first 40 100
 ```
 
-Run it where the target's source has the path that the run recorded, as in the application container. For a large program it takes
+It also prints how many of these places, and of all areas, don't repeat the source of an earlier area. Run it where the target's source has the path that the run recorded, as in the application container. For a large program it takes
 as long as the board of the job, about half an hour for 39 GB of code property graph.
 
 ### Files without a single owner

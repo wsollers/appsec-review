@@ -4,11 +4,12 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.jobs.job_independent_review_club.area_input import (
-    FROM_LOCAL, FROM_PASSED_ON, FROM_REMOTE, GROUPS, NO_KNOWN_ROUTE, AreaInput, Way, by_outside_input, turns,
+    FROM_LOCAL, FROM_PASSED_ON, FROM_REMOTE, GROUPS, NO_KNOWN_ROUTE, NOT_COVERED, AreaInput, Way, by_outside_input, turns,
 )
 from appsec_review.jobs.job_independent_review_club.area_slices import split_file
 from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
 from appsec_review.jobs.job_independent_review_club.manager import _shown_area
+from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies, recorded_defines
 from appsec_review.reachability import Edge, Function, Root
 from appsec_review.retrieval.input_routes import NO_ROUTE
 from appsec_review.review.independent_club import ComponentBoardItem, SelectionProvenance, SourceRange
@@ -54,9 +55,9 @@ def test_each_kind_of_area_has_its_share_wherever_the_list_is_cut():
     known = [*[NONE] * 60, *[PASSED] * 60, *[FILE] * 60, *[NETWORK] * 60]
     order = input_order(known)
     assert sorted(order) == list(range(240))
-    assert [counts(known, order, length) for length in (1, 6, 40, 120)] == [[1, 0, 0, 0], [3, 1, 1, 1], [20, 7, 7, 6], [60, 20, 20, 20]]
+    assert [counts(known, order, length) for length in (1, 6, 40, 120)] == [[1, 0, 0, 0, 0], [3, 1, 1, 1, 0], [20, 7, 7, 6, 0], [60, 20, 20, 20, 0]]
     for length in range(1, 241):
-        network, file, passed, none = counts(known, order, length)
+        network, file, passed, none, _other = counts(known, order, length)
         assert network == 60 or min(file, passed) >= length // 6 - 1 and network >= length // 2 - 1
         assert none <= min(file, passed) or none > 0 and file == passed == 60
 
@@ -64,18 +65,30 @@ def test_each_kind_of_area_has_its_share_wherever_the_list_is_cut():
 def test_areas_with_passed_on_data_come_before_those_without_a_route_at_every_cut():
     known = [*[NONE] * 60, *[PASSED] * 60, *[NETWORK] * 60]
     order = input_order(known)
-    assert counts(known, order, 40) == [24, 0, 8, 8]
+    assert counts(known, order, 40) == [24, 0, 8, 8, 0]
     for length in range(1, 181):
-        _network, _file, passed, none = counts(known, order, length)
+        _network, _file, passed, none, _other = counts(known, order, length)
         assert passed >= none or passed == 60
 
 
-def test_areas_that_no_build_covers_get_up_to_their_part_of_the_list():
-    known = [NETWORK] * 4 + [OTHER] * 12
-    assert [counts(known, input_order(known), length)[3] for length in range(1, 17)] == [0, 1, 1, 2, 2, 3, 3, 4, *range(5, 13)]
-    mostly = [NETWORK] * 12 + [OTHER] * 4
-    assert [counts(mostly, input_order(mostly), length)[3] for length in (4, 8, 16)] == [1, 2, 4]
-    assert input_order([OTHER, NONE, OTHER]) == [0, 1, 2] and input_order([NETWORK, NETWORK]) == [0, 1] and input_order([]) == []
+@pytest.mark.parametrize(("network", "file", "passed", "none", "other", "wanted"), [
+    (60, 10, 10, 20, 900, [2, 1, 1, 0, 36]),        # the index of the main build is missing
+    (60, 10, 10, 20, 100, [11, 3, 3, 3, 20]),
+    (60, 0, 0, 0, 20, [30, 0, 0, 0, 10]),
+    (0, 0, 0, 60, 60, [0, 0, 0, 20, 20]),
+    (60, 60, 60, 60, 0, [20, 7, 7, 6, 0]),
+])
+def test_areas_that_no_build_covers_get_their_part_of_the_list(network, file, passed, none, other, wanted):
+    known = [*[NETWORK] * network, *[FILE] * file, *[PASSED] * passed, *[NONE] * none, *[OTHER] * other]
+    order = input_order(known)
+    assert sorted(order) == list(range(len(known)))
+    assert counts(known, order, 40) == wanted
+    assert [counts(known, order, length)[4] for length in range(1, len(known) + 1)] == [
+        length * other // len(known) for length in range(1, len(known) + 1)]
+
+
+def test_without_anything_measured_the_order_stays():
+    assert input_order([OTHER] * 3) == input_order([NONE] * 3) == [0, 1, 2] and input_order([NETWORK, NETWORK]) == [0, 1] and input_order([]) == []
 
 
 def test_a_file_reader_keeps_its_early_place_if_the_network_gets_there_from_far_off():
@@ -98,7 +111,7 @@ def test_each_area_says_where_input_enters_or_how_it_gets_there_or_that_nothing_
     items = [area("web", "web/index.js"), area("lonely", "src/lonely.c"), area("far", "src/far.c"),
              area("auth", "src/auth.c"), area("net", "src/net/socket.c")]
     ordered, known, gaps = by_outside_input(board, items)
-    assert [item.name for item in ordered] == ["net", "auth", "web", "far", "lonely"] and not gaps
+    assert [item.name for item in ordered] == ["net", "auth", "lonely", "far", "web"] and not gaps
     assert {name: found.ways for name, found in known.items()} == {
         "area_net": (Way(FROM_REMOTE, 0),), "area_auth": (Way(FROM_REMOTE, 2),), "area_far": (Way(FROM_REMOTE, 3),),
         "area_lonely": (), "area_web": ()}
@@ -189,3 +202,65 @@ def test_the_hint_reaches_the_store_of_the_teams_and_their_turns(board, tmp_path
     (row,) = store.list_board()
     assert list(row["outside_input"]) == list(ordered[0].outside_input)
     assert _shown_area(store.get_board_item("area_auth"))["outside_input"] == list(ordered[0].outside_input)
+
+
+def test_areas_that_repeat_the_source_of_an_earlier_one_come_after_all_others_of_every_kind():
+    #  Two copies of six files with network input, and two areas of each other kind.
+    known = [*[NETWORK] * 12, FILE, FILE, PASSED, PASSED, NONE, NONE]
+    items = [*(area(f"{project}{at}", f"src/{at}.c") for project in "ab" for at in range(6)), *(area(f"o{at}", f"src/o{at}.c") for at in range(6))]
+    order = input_order(known, None, FirstCopies(items).take)
+    assert sorted(order) == list(range(18)) and order[12:] == list(range(6, 12))
+    assert counts(known, order, 6) == [3, 1, 1, 1, 0]
+    #  The copies take turns by kind as well.
+    copied = input_order([NETWORK, NONE] * 2, None, FirstCopies([area(str(at), f"src/{at % 2}.c") for at in range(4)]).take)
+    assert copied == [0, 1, 2, 3]
+
+
+def test_the_area_with_all_the_lines_can_also_be_behind_without_an_index(tmp_path):
+    items = [area("one", "src/auth.c"), area("again", "src/auth.c"), area("two", "src/net/socket.c")]
+    copies = FirstCopies(items)
+    ordered, known, _gaps = by_outside_input(tmp_path, items, copies=copies)
+    assert [item.name for item in ordered] == ["one", "two", "again"] and not known
+    assert copies.same_as == {"area_again": "area_one"}
+
+
+@pytest.mark.parametrize(("first", "second", "repeats"), [
+    (area("x", "a.c", "b.c"), area("y", "b.c"), True),
+    (area("x", "b.c"), area("y", "a.c", "b.c"), False),
+    (area("x", "a.c"), area("y", "a.c", ranges=[(5, 9)]), True),
+    (area("x", "a.c", ranges=[(5, 9)]), area("y", "a.c"), False),
+    (area("x", "a.c", ranges=[(1, 50), (70, 99)]), area("y", "a.c", ranges=[(1, 20), (70, 99)]), True),
+    (area("x", "a.c", ranges=[(1, 50)]), area("y", "a.c", ranges=[(40, 60)]), False),
+    (area("x", "a.c", ranges=[(1, 50)]), area("y", "a.c", ranges=[(2, 3), (60, 61)]), False),
+    (area("x", "a.c", ranges=[(7, 7, 1, 90)]), area("y", "a.c", ranges=[(7, 7, 91, 180)]), False),
+    (area("x", "a.c", ranges=[(7, 7, 1, 90)]), area("y", "a.c", ranges=[(7, 7)]), False),
+    (area("x"), area("y"), False),
+])
+def test_only_an_area_with_all_lines_in_one_earlier_area_is_a_repeat(first, second, repeats):
+    copies = FirstCopies([first, second])
+    assert copies.take(0) and copies.take(1) is not repeats
+    assert copies.same_as == ({"area_y": "area_x"} if repeats else {})
+
+
+def compiled(path, *tokens):
+    return {"source_inputs": [f"target:{path}"],
+            "command_facts": [{"ordered_tokens": [{"kind": kind, "safe_value": value} for kind, value in tokens]}]}
+
+
+def test_both_areas_say_that_their_source_is_the_same_and_whether_the_defines_differ(tmp_path):
+    items = [area("one", "a.c", "b.c"), area("again", "a.c", "b.c"), area("plain", "c.c"), area("more", "c.c"), area("own", "d.c")]
+    defines = recorded_defines([
+        compiled("a.c", ("define", "/DSERVER=1"), ("warning", "/W4")), compiled("a.c", ("define", "/DCLIENT=1")),
+        compiled("c.c", ("define", "/DSERVER=1"), ("warning", "/W4")), compiled("c.c", ("define", "-DSERVER=1"))])
+    copies = FirstCopies(items, defines)
+    assert [copies.take(at) for at in range(5)] == [True, False, True, False, True]
+    one, again, plain, more, own = copies.noted(items)
+    assert "1 later area(s) have the same source lines" in one.same_source[0]
+    assert "also in area_one (one)" in again.same_source[0]
+    assert one.same_source[1] == again.same_source[1] and "different defines for 1 of its 2 file(s), such as a.c" in one.same_source[1]
+    assert plain.same_source[1] == more.same_source[1] and "doesn't prove" in plain.same_source[1]
+    assert own.same_source == () and "same_source" not in own.to_dict()
+    store = ClubCoordinationStore(tmp_path / "club.sqlite", run_id="2026-12-26-8101", attempt_id="attempt_0001")
+    store.seed_board([again])
+    assert list(store.list_board()[0]["same_source"]) == list(again.same_source)
+    assert _shown_area(store.get_board_item("area_again"))["same_source"] == list(again.same_source)

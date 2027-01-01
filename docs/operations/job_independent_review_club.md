@@ -48,8 +48,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L544) |
 | `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L577) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L684) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L668) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L685) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L669) |
 
 ### Accepted input declarations
 
@@ -839,7 +839,7 @@ in `O(1)` memory:
 
 - Coverage bounds and optional inputs: unavailable optional non-SAST structural/context shards
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
-  areas left out by an explicit `max_areas_per_run` number (`club_areas_not_checked`), skipped data tables and static text, and exhausted
+  areas left out by an explicit `max_areas_per_run` number (`club_areas_not_checked`, and the scope `repeated_areas` for those whose source lines are in an area on the board), skipped data tables and static text, and exhausted
   follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
 - Routes of outside input: if [`job_input_route_index`](job_input_route_index.md) has no index, or one that lacks a build or was
   made from incomplete stores, a gap with the scope `board_order` says so. Only for targets with C or C++ files.

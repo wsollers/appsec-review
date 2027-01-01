@@ -643,6 +643,7 @@ def build_job(
             areas_uncovered=acct.areas_uncovered,
             areas_on_board=acct.areas_available,
             areas_over_limit=acct.areas_over_limit,
+            areas_repeated_over_limit=acct.areas_repeated_over_limit,
             areas_unfinished=acct.areas_unfinished,
             sealed_outside_in=acct.sealed_outside_in_count,
             sealed_inside_out=acct.sealed_inside_out_count,

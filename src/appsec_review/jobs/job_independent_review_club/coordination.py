@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS component_board (
     source_paths_json TEXT NOT NULL,
     source_ranges_json TEXT NOT NULL DEFAULT '[]',
     outside_input_json TEXT NOT NULL DEFAULT '[]',
+    same_source_json TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL CHECK (state IN ('available', 'assigned', 'closed')),
     claimed_by_team TEXT REFERENCES teams(team_id) ON DELETE RESTRICT,
     claimed_by_participant TEXT REFERENCES participants(participant_id) ON DELETE RESTRICT,
@@ -497,7 +498,7 @@ class ClubCoordinationStore:
             if "answer_citations_json" not in inbox_cols:
                 conn.execute("ALTER TABLE inbox_messages ADD COLUMN answer_citations_json TEXT")
             board_cols = {str(col["name"]) for col in conn.execute("PRAGMA table_info(component_board)").fetchall()}
-            for column in ("source_ranges_json", "outside_input_json"):
+            for column in ("source_ranges_json", "outside_input_json", "same_source_json"):
                 if column not in board_cols:
                     conn.execute(f"ALTER TABLE component_board ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'")
 
@@ -881,9 +882,10 @@ class ClubCoordinationStore:
                         source_paths_json,
                         source_ranges_json,
                         outside_input_json,
+                        same_source_json,
                         state,
                         claimed_by_team
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(area_id) DO NOTHING
                     """,
                     (
@@ -903,6 +905,7 @@ class ClubCoordinationStore:
                         _canonical_json_str(list(item.source_paths)),
                         _canonical_json_str([span.to_dict() for span in item.source_ranges]),
                         _canonical_json_str(list(item.outside_input)),
+                        _canonical_json_str(list(item.same_source)),
                         item.state.value,
                         item.claimed_by_team,
                     ),
@@ -928,6 +931,7 @@ class ClubCoordinationStore:
             source_paths=tuple(json.loads(row["source_paths_json"])),
             source_ranges=source_ranges_from(json.loads(row["source_ranges_json"])),
             outside_input=tuple(json.loads(row["outside_input_json"])),
+            same_source=tuple(json.loads(row["same_source_json"])),
             state=AreaState(row["state"]),
             claimed_by_team=row["claimed_by_team"],
         )

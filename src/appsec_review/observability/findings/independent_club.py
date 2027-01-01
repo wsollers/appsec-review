@@ -936,6 +936,7 @@ def inspect_board_summary(run_root: Path) -> dict[str, Any]:
             "withheld_non_blind_components": acct.get("withheld_non_blind_components"),
             "areas_available": acct.get("areas_available"),
             "areas_over_limit": acct.get("areas_over_limit"),
+            "areas_repeated_over_limit": acct.get("areas_repeated_over_limit"),
             "areas_claimed": acct.get("areas_claimed"),
             "areas_closed": acct.get("areas_closed"),
             "areas_uncovered": acct.get("areas_uncovered"),
