@@ -55,6 +55,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_independent_review_club', ('settings', 'concurrency', 'max_concurrent_inflight_calls'), category='execution', value_type='positive_integer_or_auto'),
     OperationalSetting('job_independent_review_club', ('settings', 'coordination', 'max_areas_per_run'), category='coverage', value_type='positive_integer_or_all'),
     OperationalSetting('job_independent_review_club', ('settings', 'coordination', 'quick_look_promoted_areas'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'coordination', 'remaining_claim_rounds'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'club_deadline_seconds'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'stage_stall_seconds'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'worker_assignment_timeout_seconds'), category='coverage', value_type='positive_integer'),
@@ -1079,6 +1080,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_owasp_control_assessment', 'settings', 'wider_repeats'): False,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'whole_source_lookups'): False,
     ('jobs', 'job_independent_review_club', 'settings', 'coordination', 'quick_look_promoted_areas'): 0,
+    ('jobs', 'job_independent_review_club', 'settings', 'coordination', 'remaining_claim_rounds'): 0,
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,

@@ -648,7 +648,7 @@ def test_local_exclusions_set_the_club_area_limit_as_a_same_run_change(tmp_path:
             load_config(shipped, exclusions=layer)
 
 
-def test_a_host_turns_on_the_quick_look_of_the_club_as_a_same_run_change(tmp_path: Path) -> None:
+def test_a_host_turns_on_the_further_calls_of_the_club_as_a_same_run_change(tmp_path: Path) -> None:
     job = "jobs.job_independent_review_club.settings"
     coordination = f"[{job}.coordination]\nmax_areas_per_run = 100\n"
     model = {"provider": "copilot-sdk", "model": "claude-haiku-5.5", "reasoning": "low", "max_input_tokens": 32000,
@@ -664,10 +664,12 @@ def test_a_host_turns_on_the_quick_look_of_the_club_as_a_same_run_change(tmp_pat
         return json.loads(load_config(ROOT / "appsec-review.toml", exclusions=layer).resolved_json)
 
     before = frozen(coordination)
+    asked = frozen(coordination + "remaining_claim_rounds = 3\n")
+    assert asked["jobs"]["job_independent_review_club"]["settings"]["coordination"]["remaining_claim_rounds"] == 3
     after = frozen(coordination + "quick_look_promoted_areas = 200\n" + table(model))
     settings = after["jobs"]["job_independent_review_club"]["settings"]
     assert settings["coordination"]["quick_look_promoted_areas"] == 200 and settings["models"]["quick_look"] == model
-    for first, second in ((before, after), (after, before)):
+    for first, second in ((before, after), (after, before), (before, asked), (asked, before)):
         changes = operational_changes(first, second)
         assert {(change["job_id"], change["category"]) for change in changes if change["category"] != "provenance"} == {
             ("job_independent_review_club", "coverage")}
@@ -676,6 +678,8 @@ def test_a_host_turns_on_the_quick_look_of_the_club_as_a_same_run_change(tmp_pat
             (coordination + "quick_look_promoted_areas = -1\n" + table(model), "quick_look_promoted_areas"),
             (coordination + "quick_look_promoted_areas = true\n" + table(model), "quick_look_promoted_areas"),
             (coordination + "quick_look_promoted_areas = 200\n", "models.quick_look"),
+            (coordination + "remaining_claim_rounds = -1\n", "remaining_claim_rounds"),
+            (coordination + "remaining_claim_rounds = 21\n", "remaining_claim_rounds"),
             (table({**model, "max_turns": True}), "models.quick_look"),
             (table({key: value for key, value in model.items() if key != "timeout_seconds"}), "timeout_seconds"),
             (table({**model, "reasoning": "most"}), "reasoning"),

@@ -107,6 +107,7 @@ def test_every_non_upstream_schema_enum_has_explicit_semantic_meanings() -> None
         ("review", "appsec-review/worker-turn/1", "club_team_lead", "appsec-review/club-lead-selection/1"),
         ("review", "appsec-review/worker-turn/1", "club_reviewer_outside_in", "appsec-review/club-reviewer-observation/1"),
         ("review", "appsec-review/worker-turn/1", "club_team_lead", "appsec-review/club-lead-reconciliation/1"),
+        ("review", "appsec-review/worker-turn/1", "club_team_lead", "appsec-review/club-lead-remaining-claims/1"),
         ("review", "appsec-review/worker-turn/1", "club_blue_challenger", "appsec-review/club-blue-challenge/1"),
         ("review", "appsec-review/worker-turn/1", "poc_writer", "appsec-review/poc-writer-answer/1"),
         ("review", "appsec-review/worker-turn/1", "remediation_writer", "appsec-review/remediation-plan/1"),

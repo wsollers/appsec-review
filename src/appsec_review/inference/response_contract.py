@@ -494,6 +494,17 @@ def _inner_worker_turn_contract(
         ])
         return final_shape, enums, invariants
 
+    if "club-lead-remaining-claims" in norm_out:
+        final_shape = {"required": ["schema", "summary", "propositions", "earlier_claims"]}
+        enums.update(
+            {f"result.{k}": v for k, v in _load_schema_enums("independent-review-club/lead-remaining-claims.schema.json").items()}
+        )
+        invariants.extend([
+            "Every proposition must cite admitted construct/evidence anchors from the area or reader observations and use closed `security_predicate` and `lead_position` enums.",
+            "`earlier_claims[].index` refers to `earlier_claims_to_settle`, and `merged_into` to `claims_already_made`.",
+        ])
+        return final_shape, enums, invariants
+
     if "club-blue-challenge" in norm_out:
         final_shape = {
             "required": ["schema", "challenges"],

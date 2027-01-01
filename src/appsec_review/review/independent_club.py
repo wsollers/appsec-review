@@ -51,6 +51,7 @@ COHORT_ACCOUNTING_SCHEMA = "appsec-review/independent-club-accounting/1"
 LEAD_SELECTION_OUTPUT_SCHEMA = "appsec-review/club-lead-selection/1"
 REVIEWER_OBSERVATION_OUTPUT_SCHEMA = "appsec-review/club-reviewer-observation/1"
 LEAD_RECONCILIATION_OUTPUT_SCHEMA = "appsec-review/club-lead-reconciliation/1"
+LEAD_REMAINING_CLAIMS_OUTPUT_SCHEMA = "appsec-review/club-lead-remaining-claims/1"
 BLUE_CHALLENGE_OUTPUT_SCHEMA = "appsec-review/club-blue-challenge/1"
 
 CLUB_ROLES: tuple[Role, ...] = (

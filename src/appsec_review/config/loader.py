@@ -1252,6 +1252,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                         "max_followup_depth": int,
                         "max_reanalysis_bounces": int,
                         "quick_look_promoted_areas": int,
+                        "remaining_claim_rounds": int,
                     },
                     counts=("max_areas_per_run",),
                 )
@@ -1913,22 +1914,28 @@ def _validate_results_repository_push_settings(value: object, *, require_non_emp
 
 
 def _host_club_keys(settings: object) -> set[str]:
-    """The club settings of a host file: how many areas it reads, and the quick look at the others with its model."""
+    """The club settings of a host file: how many areas it reads, the quick look at the others with its model, and how
+    often a team lead is asked for the claims that are left."""
+    from .independent_club import MAX_REMAINING_CLAIM_ROUNDS
+
     job = "jobs.job_independent_review_club.settings"
     tables = settings if isinstance(settings, Mapping) else {}
     coordination, models = tables.get("coordination", {}), tables.get("models", {})
     if (not tables or not set(tables) <= {"coordination", "models"}
             or not isinstance(coordination, Mapping) or not isinstance(models, Mapping)
             or ("coordination" in tables and not coordination)
-            or not set(coordination) <= {"max_areas_per_run", "quick_look_promoted_areas"}
+            or not set(coordination) <= {"max_areas_per_run", "quick_look_promoted_areas", "remaining_claim_rounds"}
             or ("models" in tables and set(models) != {"quick_look"})):
-        raise ValueError(f"local exclusions [{job}] may set only max_areas_per_run and quick_look_promoted_areas in "
-                         "[coordination], and [models.quick_look]")
+        raise ValueError(f"local exclusions [{job}] may set only max_areas_per_run, quick_look_promoted_areas and "
+                         "remaining_claim_rounds in [coordination], and [models.quick_look]")
     if "max_areas_per_run" in coordination:
         parse_count_limit(coordination["max_areas_per_run"], f"{job}.coordination.max_areas_per_run")
     promoted = coordination.get("quick_look_promoted_areas", 0)
     if type(promoted) is not int or promoted < 0:
         raise ValueError(f"{job}.coordination.quick_look_promoted_areas must be a whole number, 0 or more")
+    rounds = coordination.get("remaining_claim_rounds", 0)
+    if type(rounds) is not int or not 0 <= rounds <= MAX_REMAINING_CLAIM_ROUNDS:
+        raise ValueError(f"{job}.coordination.remaining_claim_rounds must be a whole number, 0 to {MAX_REMAINING_CLAIM_ROUNDS}")
     look = models.get("quick_look")
     if models and (not isinstance(look, Mapping) or set(look) != set(PROFILE_REVIEW_MODEL_KEYS)
                    or any(type(look[name]) is not kind for name, kind in PROFILE_REVIEW_MODEL_KEYS.items())):
