@@ -115,6 +115,27 @@ class ControlGroups:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckCards:
+    """Whether the assessor also gets the questions of the check cards, after its own reading of a place."""
+
+    enabled: bool = False
+    # Ask at most this many places; 0 asks at all of them. The others are recorded as not checked.
+    max_places: int = 0
+
+    @classmethod
+    def parse(cls, value: object) -> "CheckCards":
+        names = {item.name for item in fields(cls)}
+        if not isinstance(value, Mapping) or set(value) - names:
+            raise ValueError(f"OWASP check_cards must be a table with only {sorted(names)}")
+        result = cls(**value)
+        if type(result.enabled) is not bool:
+            raise ValueError("OWASP check_cards.enabled must be true or false")
+        if type(result.max_places) is not int or result.max_places < 0:
+            raise ValueError("OWASP check_cards.max_places must be a whole number, 0 for no limit")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class OwaspSettings:
     enabled: bool
     mode: AssessmentMode
@@ -174,6 +195,7 @@ class OwaspSettings:
     # Give the models what the whole reviewed source defines of the names that an answer calls missing, and each question
     # its own room for looked-up source in the review. It changes the requests after an assessor's first one.
     whole_source_lookups: bool = False
+    check_cards: CheckCards = field(default_factory=CheckCards)
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -205,6 +227,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "first_pass_profile": "",
         "failure_verifier_profile": "",
         "control_groups": {},
+        "check_cards": {},
         "only_batches": (),
         "only_controls": (),
         "skip_controls": (),
@@ -306,6 +329,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
         source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share),
         first_pass_profile=first_pass, failure_verifier_profile=checker, control_groups=groups,
+        check_cards=CheckCards.parse(value["check_cards"]),
         only_batches=only_batches, only_controls=only_controls, skip_controls=skip_controls,
         macro_facts=facts, macro_facts_sha256=facts_sha256,
         compiled_branches=branches, compiled_branches_sha256=branches_sha256,
