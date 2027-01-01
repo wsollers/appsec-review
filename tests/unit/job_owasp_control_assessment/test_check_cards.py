@@ -10,15 +10,19 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.check_cards.__main__ import main as cards_main
 from appsec_review.check_cards.library import load_library
 from appsec_review.check_cards.mapping import load_mapping
 from appsec_review.config.owasp import CheckCards
 from appsec_review.inference import ModelResult, recording
 from appsec_review.inference.errors import ModelOutputError
 from appsec_review.jobs.artifacts import OWASP_CHECK_COVERAGE
+from appsec_review.jobs.job_owasp_control_assessment import card_offline
 from appsec_review.owasp_workbench import assessment, card_checks, card_claims, card_places, card_report
 from appsec_review.threat_model.reference import load_reference
-from tests.unit.job_owasp_control_assessment.support import NATIVE_IO_SOURCE, ScriptedAssessment, accepted_fixture, execute
+from tests.unit.job_owasp_control_assessment.support import (
+    NATIVE_IO_SOURCE, ScriptedAssessment, _base_app_config, accepted_fixture, context_for, execute,
+)
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import unknown_turn
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -354,7 +358,7 @@ def test_whatever_stays_open_is_a_named_gap_and_the_record_names_what_was_verifi
 NATIVE = {"svc/native/io.c": ("C", NATIVE_IO_SOURCE)}
 
 
-def test_the_job_asks_the_cards_verifies_their_claims_and_publishes_the_coverage(tmp_path):
+def test_the_job_asks_the_cards_verifies_their_claims_and_publishes_the_coverage(tmp_path, capsys):
     """Turned on for a restart, the cards change no question that was already paid for.
 
     V1.4.2 had a question at the place; V13.2.2 has none in the whole catalog and fails through a card alone.
@@ -395,3 +399,46 @@ def test_the_job_asks_the_cards_verifies_their_claims_and_publishes_the_coverage
     assert published.with_suffix(".md").read_text().startswith("# What was checked")
     reasons = [gap["reason"] for gap in on["publication.publish_handoff"]["gaps"]]
     assert f"check card query-injection: 1 problem(s) raised and not verified: {card_claims.NO_CONTROL}" in reasons
+
+    judged = tmp_path / "judged.json"
+    judged.write_text(json.dumps({"component:0001 V1.4.2": "real"}))
+    assert cards_main(["compare", str(fixture.run_root), str(fixture.run_root), "--attempt-without", "attempt_0001",
+                       "--judged", str(judged), "--json"]) == 0
+    compared = json.loads(capsys.readouterr().out)
+    assert compared["only_with_cards"] == ["component:0001 V1.4.2", "component:0001 V13.2.2"]
+    assert compared["with"]["judged"] == {"real": 1, "not_judged": 1} and compared["without"]["judged"] == {}
+    assert compared["with"]["raised_by_cards"] == {"confirmed": 2, "raised_not_confirmed": 1, "refuted": 0}
+    assert {name: part["calls"] for name, part in compared["with"]["cost"].items()} == {
+        "control_questions": 0, "cards": 3, "claim_reviews": 2}, "the paid answers of the first attempt were used again"
+    assert "2 controls reported as failed (1 not_judged, 1 real)" in card_offline.render_comparison(compared)
+    with pytest.raises(ValueError, match="without the check cards"):
+        card_offline.compare(fixture.run_root, fixture.run_root)
+
+
+def test_the_estimate_names_the_calls_and_the_controls_without_writing_in_the_run(tmp_path, capsys):
+    fixture, only = accepted_fixture(tmp_path, extra_files=NATIVE), {"only_controls": ["V1.4.2"]}
+    execute(fixture, ScriptedAssessment("satisfied"), asvs_level=2, changes=only)
+    document = json.loads(_base_app_config().resolved_json)
+    document["jobs"]["job_owasp_control_assessment"]["settings"].update(
+        json.loads(json.dumps(context_for(fixture, asvs_level=2, changes=only).config.settings, default=dict)))
+    stored = fixture.run_root / "data/configuration"
+    stored.mkdir(parents=True, exist_ok=True)
+    (stored / "resolved.json").write_text(json.dumps(document))
+    (stored / "manifest.json").write_text(json.dumps(
+        {"resolved_sha256": hashlib.sha256((stored / "resolved.json").read_bytes()).hexdigest()}))
+
+    def state():
+        return {path: (path.stat().st_mtime_ns, path.stat().st_size) for path in fixture.run_root.rglob("*")}
+
+    before = state()
+    assert cards_main(["estimate", str(fixture.run_root), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert state() == before
+    row = report["components"]["component:0001"]
+    assert (row["free_reading_calls"], row["checklist_calls"], row["places"], row["places_already_read"]) == (1, 2, 2, 1)
+    assert "V13.2.2" in row["controls_asked_by_cards"], "no question of the whole catalog asks for it"
+    assert "V1.4.2" not in {name for key, names in row.items() if key.startswith("controls_") and isinstance(names, list)
+                            for name in names}, "it was asked and answered"
+    assert "V9.1.1" in row["controls_without_a_place"] and "V1.1.1" in row["controls_without_a_place"]
+    limited = card_offline.estimate_run(fixture.run_root, repository_root=ROOT, max_places=1)
+    assert limited["total"]["places"] == 1 and limited["components"]["component:0001"]["items_left_out"]["limit"] > 0

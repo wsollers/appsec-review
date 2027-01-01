@@ -252,6 +252,22 @@ def free_reading(run_root: Path, receipt: str, place: str) -> FirstReading:
         f"lines {item['lines'][0]}-{item['lines'][1]}: {item['summary']}" for item in sealed["places"][place]["findings"]))
 
 
+_KINDS = {"free_reading": (READING_SCHEMA, _READING_QUESTION), "checklist": (ANSWERS_SCHEMA, _CHECKLIST_QUESTION)}
+
+
+def card_guidance(repository_root: Path, kind: str) -> tuple[str, Any, str]:
+    """The response schema, the guidance bundle and its text for a call of this kind."""
+    schema, question = _KINDS[kind]
+    bundle = compose(repository_root, role=ROLE, persona=None, response_schema=schema, review_flow=ReviewFlow.DIRECT, task={
+        "task_id": f"check-cards-{kind}", "question": question, "proof_obligations": [schema],
+        "prohibited_claims": ["compliance certification", "absence inferred from missing evidence"]})
+    return schema, bundle, render_prompt(bundle)
+
+
+def readings_in_one_call(profile: Mapping[str, Any]) -> int:
+    return max(1, int(int(profile["max_output_tokens"]) * 0.75) // READING_TOKENS)
+
+
 class _Calls:
     """The extra calls of the cards: one guidance bundle for each kind, a receipt for each call."""
 
@@ -259,14 +275,9 @@ class _Calls:
                  correlation: Mapping[str, str]) -> None:
         self.run_root, self.infer, self.profile, self.correlation = run_root, infer, profile, dict(correlation)
         self.log, self.guidance = PipelineLog(run_root), {}
-        for kind, schema, question in (("free_reading", READING_SCHEMA, _READING_QUESTION),
-                                       ("checklist", ANSWERS_SCHEMA, _CHECKLIST_QUESTION)):
-            bundle = compose(repository_root, role=ROLE, persona=None, response_schema=schema,
-                             review_flow=ReviewFlow.DIRECT, task={
-                                 "task_id": f"check-cards-{kind}", "question": question, "proof_obligations": [schema],
-                                 "prohibited_claims": ["compliance certification",
-                                                       "absence inferred from missing evidence"]})
-            self.guidance[kind] = schema, pin_bundle(run_root, bundle), render_prompt(bundle)
+        for kind in _KINDS:
+            schema, bundle, text = card_guidance(repository_root, kind)
+            self.guidance[kind] = schema, pin_bundle(run_root, bundle), text
 
     def request(self, kind: str, name: str, task: Mapping[str, Any], retry: int = 0) -> ReviewModelRequest:
         schema, pin, text = self.guidance[kind]
@@ -421,7 +432,7 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
         return {"mode": "free_reading", "contract": _READING_CONTRACT, "places": [
             {"place": f"P{number}", **sources[place.id]} for number, place in enumerate(places, 1)]}
 
-    most = max(1, int(int(profile["max_output_tokens"]) * 0.75) // READING_TOKENS)
+    most = readings_in_one_call(profile)
     groups, start = [], 0
     while start < len(unread):
         end = min(len(unread), start + most)
