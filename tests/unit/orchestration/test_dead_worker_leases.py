@@ -47,6 +47,8 @@ def step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv(OOM_QUIESCE_MAX_SECONDS_ENV, "0.05")
     monkeypatch.setenv(OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")
     monkeypatch.setenv(OOM_WORKER_START_METHOD_ENV, "fork")
+    # A test run started in the background inherits an ignored SIGINT, and then Python raises nothing for it.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     config = _load_minimal_config(tmp_path, job_blocks="""
 [jobs.job_leases]
 name = "leases"
@@ -67,7 +69,10 @@ name = "leases"
         return runner.execute_unit(job, claim, "work.execute")
 
     run.metadata = metadata
-    yield run
+    try:
+        yield run
+    finally:
+        signal.signal(signal.SIGINT, previous)
     unseal_tree(tmp_path)
 
 
