@@ -114,6 +114,20 @@ def test_an_answer_to_the_challenge_drops_only_what_was_contradicted(club, dispo
         assert not withdrawn
 
 
+@pytest.mark.parametrize(("disposition", "count"), [("narrows", 1), ("contradicts", 2)])
+def test_an_answer_to_the_challenge_that_only_repeats_a_claim_adds_none(club, disposition, count):
+    """If Blue contradicted the claim, the other wording may be what the lead makes of that."""
+    said, again = ("The copy trusts the length field of the packet", "The copy trusts the length field that the packet carries")
+    fault = "An index is read before its bound is known"
+    texts, area, _gaps, _asked = club(
+        scripted([said], None, disposition=disposition, rework=lambda prior: list(dict.fromkeys([*prior, again, fault]))),
+        rounds=0, max_reanalysis_bounces=1)
+    assert set(texts) == ({said, fault} if count == 1 else {said, again, fault})
+    repeated = area.get("repeated_propositions", [])
+    assert [row["neutral_predicate"] for row in repeated] == [again] * (2 - count)
+    assert all(row["reason"] and row["represented_by"] not in ("", row["proposition_id"]) for row in repeated)
+
+
 def test_a_full_answer_to_the_challenge_drops_nothing(club):
     """Fifteen claims came later, and an answer has room for twelve."""
     later = [many(12, 20), many(3, 40)]

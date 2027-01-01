@@ -292,7 +292,10 @@ def _build_club_bridge_fixture(
     blue_ref = _write_bound_ref(
         run_root,
         f"{club_base}/embedded_blue_challenges/challenges.json",
-        {"schema": "appsec-review/independent-club-challenge/1", "items": []},
+        {"schema": "appsec-review/independent-club-challenge/1", "items": [{
+            "proposition_id": prop.proposition_id, "disposition": "unresolved",
+            "scope_critique": "The caller's length check isn't in the sources.",
+            "alternative_explanation": "The caller could check the length."} for prop in propositions]},
     )
     followup_ref = _write_bound_ref(
         run_root,

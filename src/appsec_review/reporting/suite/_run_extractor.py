@@ -4264,13 +4264,13 @@ def _clean_tracker_stance(val: Any, isr_sealed: bool) -> str:
 
 def _set_aside_label(row: Mapping[str, Any]) -> str:
     """What a lead is called that the filter before vetting set aside; empty for every other row."""
-    from appsec_review.review.issue_stream import LABELS, Outcome
     from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
+    from appsec_review.review.verification_queue import SET_ASIDE_LABELS
 
     stage = str(row.get("live_stage") or "")
     if not stage.startswith(SAST_SET_ASIDE_PREFIX):
         return ""
-    return f"Unclear: {LABELS[Outcome(stage.removeprefix(SAST_SET_ASIDE_PREFIX))]}"
+    return f"Unclear: {SET_ASIDE_LABELS[stage.removeprefix(SAST_SET_ASIDE_PREFIX)]}"
 
 
 def _scope_notes(run_root: Path) -> list[str]:

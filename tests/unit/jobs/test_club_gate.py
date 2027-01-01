@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config.inference_review import ClubVerificationSettings
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
@@ -254,6 +255,57 @@ def test_statements_with_one_claim_id_are_rated_apart(club, tmp_path, settings, 
     assert {name: (record.outcome, record.statement) for name, record in records.items()} == {
         "twin": ("below_severity", TWIN), prop.proposition_id: ("passed", prop.neutral_predicate)}
     assert len({record.issue_id for record in records.values()} - {prop.claim_id}) == 1      # one of them keeps the claim id
+
+
+AGAIN = "dispatch_job forwards its command string into run_worker_cmd, which hands it to exec_shell_sink unchecked."
+
+
+def _publish(club: dict[str, Any], props: list[Any]) -> None:
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=props,
+        board_items=[{"area_id": area, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({*club["prop"].affected_entities, *club["prop"].admitted_evidence_ids})}
+                     for area in sorted({prop.area_id for prop in props})])
+
+
+def test_a_claim_said_twice_is_verified_once_and_both_are_reported(club, tmp_path) -> None:
+    prop = club["prop"]
+    again = replace(prop, proposition_id="prop-again", area_id="area:other", neutral_predicate=AGAIN, claim_id="claim:again")
+    _publish(club, [again, prop])
+    model = Model({AGAIN: "high", prop.neutral_predicate: "critical"}, cite="exec_shell_sink")
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+
+    assert model.verified == [prop.proposition_id]                                   # the one with the higher rating
+    checked, = report["propositions"]
+    assert checked["stands_for"] == [{
+        "proposition_id": "prop-again", "claim_id": "claim:again", "area_id": "area:other", "statement": AGAIN,
+        "affected_entities": list(prop.affected_entities), "lines": [f"{WORKER}:5"]}]
+    row, = report["not_vetted"]
+    assert (row["proposition_id"], row["outcome"], row["represented_by"], row["rating"]["floor"]) == (
+        "prop-again", "same_claim_as_another", prop.proposition_id, "high")
+    assert {name: verified.counts[name] for name in (
+        "propositions_total", "supported", "not_vetted", "same_claim_as_another")} == {
+        "propositions_total": 2, "supported": 1, "not_vetted": 1, "same_claim_as_another": 1}
+    assert [gap.rpartition(": ")[2] for gap in report["gaps"] if "without a real challenge" in gap] == [prop.proposition_id]
+
+
+def test_a_claim_left_out_by_the_settings_is_reported_as_not_verified(club, tmp_path) -> None:
+    prop = club["prop"]
+    _publish(club, [replace(prop, proposition_id="prop-other", neutral_predicate=TWIN, claim_id="claim:other"), prop])
+    ratings = {TWIN: "high", prop.neutral_predicate: "critical"}
+    club["settings"] = replace(club["settings"], club_verification=ClubVerificationSettings(max_claims=1))
+    model = Model(ratings, cite="exec_shell_sink")
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+
+    assert model.verified == [prop.proposition_id]
+    row, = report["not_vetted"]
+    assert (row["proposition_id"], row["outcome"], row["left_out_by"], row["rating"]["floor"], row["reachability"]["state"]) == (
+        "prop-other", "not_verified_by_choice", "max_claims", "high", "unknown")
+    assert verified.counts["not_verified_by_choice"] == verified.counts["not_vetted"] == 1
+    assert [gap for gap in report["gaps"] if "club_verification leaves them out" in gap] == [
+        "independent_club_verification: 1 claims of the club passed the issue gate and were not verified, because "
+        "club_verification leaves them out (max_claims = 1): 1 rated high to high with an open route"]
 
 
 class Torn(Model):

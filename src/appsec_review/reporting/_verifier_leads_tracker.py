@@ -13,6 +13,8 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.independent_club import count_places
 from appsec_review.review.risk_exceptions import keep_rows
 from appsec_review.review.shown_places import locators_to_show, row_fields, symbols_to_show
+from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
+from appsec_review.review.verification_queue import NOT_CHOSEN
 
 from ._tracker_common import (
     NOT_CHALLENGED,
@@ -652,6 +654,7 @@ def build_verifier_leads_tracker(
             "neutral_predicate": neutral_stmt,
             "same_place_as": [str(other) for other in prop.get("same_place_as") or ()],
             "same_place_lane_claims": downstream.club_lane_claims.get(prop_id, []),
+            "represented_by": downstream.club_same_claim.get(prop_id),
             "club_challenge": challenge_label,
             "blue_rationale": blue_rationale,
             "proposing_team": proposing_team,
@@ -694,10 +697,11 @@ def build_verifier_leads_tracker(
     by_proposition = {r["proposition_id"]: r for r in lead_rows}
     for row in lead_rows:
         others = [by_proposition[other] for other in row["same_place_as"] if other in by_proposition]
-        row["same_place_as"] = [
-            {key: other[key] for key in ("lead_number", "proposition_id", "status", "status_label")}
-            for other in sorted(others, key=lambda other: other["lead_number"])
-        ]
+        row["same_place_as"] = _named_leads(others)
+        row["stands_for"] = _named_leads(other for other in lead_rows if other["represented_by"] == row["proposition_id"])
+    for row in lead_rows:
+        standing = by_proposition.get(row["represented_by"] or "")
+        row["represented_by"] = _named_leads([standing])[0] if standing else None
 
     # Sort identically to reference-87-verifier-leads.html: topic (A-Z), then numeric CWE (unassigned last), then lead_number
     lead_rows.sort(
@@ -760,6 +764,10 @@ def build_verifier_leads_tracker(
             "unresolved_by_challenger": int(challenge_counts.get("Unresolved", 0)),
             "not_challenged": not_challenged,
             "set_aside_before_verification": sum(1 for r in lead_rows if r["proposition_id"] in downstream.club_set_aside),
+            "same_claim_as_another": sum(1 for r in lead_rows if r["proposition_id"] in downstream.club_same_claim),
+            "not_verified_by_choice": sum(
+                1 for r in lead_rows
+                if downstream.club_set_aside.get(r["proposition_id"]) == SAST_SET_ASIDE_PREFIX + NOT_CHOSEN),
             "withdrawn_by_club": sum(len(area["withdrawn"]) for area in withdrawn),
             "asvs_mapped": mapped_cwe_count,
             "asvs_no_exact_link": unlinked_cwe_count,
@@ -797,14 +805,33 @@ def build_verifier_leads_tracker(
     return json_doc, html_text
 
 
+def _named_leads(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: row[key] for key in ("lead_number", "proposition_id", "status", "status_label")}
+            for row in sorted(rows, key=lambda row: row["lead_number"])]
+
+
+def _lead_link(lead: Mapping[str, Any]) -> str:
+    return f'<a href="#lead-{int(lead["lead_number"])}">lead {int(lead["lead_number"])}</a> ({esc(lead["status_label"])})'
+
+
+def _render_same_claim(row: Mapping[str, Any]) -> str:
+    """The lead that was checked in place of this one, or those that this one stands for."""
+    if row["represented_by"]:
+        return (f'<br><small class="same-claim">Says the same as {_lead_link(row["represented_by"])} in other words. '
+                "This one isn't checked by itself.</small>")
+    if row["stands_for"]:
+        return (f'<br><small class="same-claim">Stands for these as well, which say the same in other words: '
+                f'{", ".join(map(_lead_link, row["stands_for"]))}.</small>')
+    return ""
+
+
 def _render_same_place(row: Mapping[str, Any]) -> str:
     """The other statements about this place, each with its own verdict, and the claims the lanes have about it.
 
     No verdict stands for another statement.
     """
     others = [
-        f'<a href="#lead-{int(other["lead_number"])}">lead {int(other["lead_number"])}</a> ({esc(other["status_label"])})'
-        for other in row["same_place_as"]
+        _lead_link(other) for other in row["same_place_as"]
     ] + [
         f'claim <code>{esc(claim["claim_id"])}</code> of the review lanes ({esc(", ".join(claim["lanes"]))})'
         for claim in row["same_place_lane_claims"]
@@ -941,8 +968,13 @@ def _render_verifier_leads_html(
     set_aside = int(summary["set_aside_before_verification"])
     sent = total - set_aside
     heading = f"{total} club leads, {sent} sent to verification" if set_aside else f"{total} leads sent to verification"
+    repeats = int(summary["same_claim_as_another"])
+    not_chosen = int(summary["not_verified_by_choice"])
+    said_twice = (f", {repeats} more say the same as another one" if repeats else "") + (
+        f", {not_chosen} more are not verified because the settings of the review left them out" if not_chosen else "")
     handed_over = (
-        f"handed over {total} propositions. The issue gate set {set_aside} of them aside, the independent verifier got {sent}."
+        f"handed over {total} propositions. The issue gate set {set_aside - repeats - not_chosen} of them aside{said_twice}, "
+        f"the independent verifier got {sent}."
         if set_aside else f"sent {total} propositions to the independent verifier."
     )
     withdrawn = int(summary["withdrawn_by_club"])
@@ -1017,7 +1049,7 @@ def _render_verifier_leads_html(
             f"<td>{render_status_pill(str(row['status']))}{render_status_chips_html(row.get('poc_status'), row.get('remediation'))}</td>"
             f'<td class="area">{esc(row["review_area"])}</td>'
             f'<td class="lead-source">{esc(row["lead_source"])}</td>'
-            f"<td>{esc(row['question'])}{_render_same_place(row)}{_render_record_details(row)}</td>"
+            f"<td>{esc(row['question'])}{_render_same_claim(row)}{_render_same_place(row)}{_render_record_details(row)}</td>"
             f"<td>{esc(row['topic'])}{cwe_html}</td>"
             f'<td class="asvs-cell">{row["asvs_html"]}</td>'
             f"<td>{esc(row['club_challenge'])}</td></tr>"

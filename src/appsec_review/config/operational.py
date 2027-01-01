@@ -386,6 +386,10 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'thinking_min_output_tokens'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'verification', 'independent_verifiers'), category='coverage', value_type='verifier_list'),
+    OperationalSetting('job_inference_security_review', ('settings', 'club_verification', 'known_route_only'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'club_verification', 'min_floor'), category='coverage', value_type='severity_or_empty'),
+    OperationalSetting('job_inference_security_review', ('settings', 'club_verification', 'min_ceiling'), category='coverage', value_type='severity_or_empty'),
+    OperationalSetting('job_inference_security_review', ('settings', 'club_verification', 'max_claims'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'caller_depth'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'max_behavior_artifact_bytes'), category='coverage', value_type='positive_integer_or_all'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'max_callers'), category='coverage', value_type='positive_integer'),
@@ -1215,6 +1219,11 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_inference_security_review', 'settings', 'packages', 'max_view_setup_lines'): 80,
     # Empty: a run frozen before the setting asked one verifier.
     ('jobs', 'job_inference_security_review', 'settings', 'verification', 'independent_verifiers'): [],
+    # Every claim of the club that passed the issue gate was verified.
+    ('jobs', 'job_inference_security_review', 'settings', 'club_verification', 'known_route_only'): False,
+    ('jobs', 'job_inference_security_review', 'settings', 'club_verification', 'min_floor'): "",
+    ('jobs', 'job_inference_security_review', 'settings', 'club_verification', 'min_ceiling'): "",
+    ('jobs', 'job_inference_security_review', 'settings', 'club_verification', 'max_claims'): 0,
 }
 
 
@@ -1306,6 +1315,9 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "third_look_reads": 4,
             "third_look_bytes": 24_576,
             "third_look_undecided": "review",
+        },
+        ("jobs", "job_inference_security_review", "settings", "club_verification"): {
+            "known_route_only": False, "min_floor": "", "min_ceiling": "", "max_claims": 0,
         },
         ("jobs", "job_inference_security_review", "settings", "pre_vetting"): {
             "model_profile": "first_check",
@@ -1750,6 +1762,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "model_list":
         from .inference_settings import valid_model_list
         return valid_model_list(value)
+    if setting.value_type == "severity_or_empty":
+        from .vetting import SEVERITY_LEVELS
+        return value == "" or value in SEVERITY_LEVELS
     if setting.value_type == "vetting_severities":
         from .vetting import valid_severities
         return valid_severities(value)

@@ -31,7 +31,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.config.inference_review import (
-    JOB_ID, InferenceSecurityReviewSettings, semantic_settings_sha256,
+    JOB_ID, ClubVerificationSettings, InferenceSecurityReviewSettings, semantic_settings_sha256,
 )
 from appsec_review.graph.contract import ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, FACT_PREDICATES_RULE
 from appsec_review.guidance import load_persona_covers, load_registry
@@ -693,6 +693,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         vetting = unit.job.config.vetting
         require_configured(vetting)
         if not vetting.filters:
+            if _settings(unit).club_verification != ClubVerificationSettings():
+                raise IntegrityError("settings.club_verification needs the ratings and routes of the issue gate, but the "
+                                     "[vetting] table of this run filters nothing")
             return None
         attempt_key = Path(unit.job.attempt_root).resolve()
         with issue_gates_lock:

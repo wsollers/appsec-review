@@ -1287,8 +1287,13 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             f"{field}.settings",
             {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "pre_vetting", "reach_judgments",
              "red_output",
-             "retry", "verification"},
+             "retry", "verification", "club_verification"},
         )
+        if "club_verification" in settings:
+            from appsec_review.config.inference_review import ClubVerificationSettings
+            section = table(settings["club_verification"], f"{field}.settings.club_verification")
+            ClubVerificationSettings.from_mapping(section, f"configuration profile {field}.settings.club_verification")
+            keys += [f"{field}.settings.club_verification.{key}" for key in section]
         if "first_check" in settings:
             from appsec_review.review.lead_triage_settings import FirstCheckSettings
             section = table(settings["first_check"], f"{field}.settings.first_check")
@@ -1958,7 +1963,8 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
         raise ValueError(
             "local exclusions may only set [exclusions], [risk_exceptions], [declared_entry_points], [timeouts], "
             "supported [jobs.<job>.exclusions], "
-            "[jobs.job_inference_security_review.settings.source_dispositions], and "
+            "[jobs.job_inference_security_review.settings.source_dispositions], "
+            "[jobs.job_inference_security_review.settings.club_verification], and "
             "[jobs.job_source_history_analysis.settings.filters]; rejected: "
             + ", ".join(sorted(str(k) for k in unknown_top))
         )
@@ -2022,12 +2028,20 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
             if "settings" in job_table:
                 jset = job_table["settings"]
                 if job_id == "job_inference_security_review":
-                    if not isinstance(jset, Mapping) or set(jset) != {"source_dispositions"}:
+                    if (not isinstance(jset, Mapping) or not jset
+                            or not set(jset) <= {"source_dispositions", "club_verification"}):
                         raise ValueError(
-                            "local exclusions [jobs.job_inference_security_review.settings] may set only source_dispositions"
+                            "local exclusions [jobs.job_inference_security_review.settings] may set only "
+                            "source_dispositions and club_verification"
                         )
-                    disp = jset["source_dispositions"]
-                    if not isinstance(disp, Mapping) or not disp or (set(disp) - _DISPOSITION_KEYS):
+                    if "club_verification" in jset:
+                        from .inference_review import ClubVerificationSettings
+                        section = f"jobs.{job_id}.settings.club_verification"
+                        ClubVerificationSettings.from_mapping(jset["club_verification"], section)
+                        keys.update(f"{section}.{name}" for name in jset["club_verification"])
+                    disp = jset.get("source_dispositions", {})
+                    if not isinstance(disp, Mapping) or ("source_dispositions" in jset and not disp) or (
+                            set(disp) - _DISPOSITION_KEYS):
                         raise ValueError(
                             "local exclusions source_dispositions may set only vendored, sdk, generated, or test"
                         )
@@ -2258,7 +2272,10 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     disp = jsettings.setdefault("source_dispositions", {})
                     if not isinstance(disp, dict):
                         raise ValueError("jobs.job_inference_security_review.settings.source_dispositions must be a table")
-                    for cat, globs in job_in["settings"]["source_dispositions"].items():
+                    if "club_verification" in job_in["settings"]:
+                        jsettings["club_verification"] = {**jsettings.get("club_verification", {}),
+                                                          **job_in["settings"]["club_verification"]}
+                    for cat, globs in job_in["settings"].get("source_dispositions", {}).items():
                         cur_globs = disp.get(cat, [])
                         if not isinstance(cur_globs, list):
                             raise ValueError(f"source_dispositions.{cat} must be a list")

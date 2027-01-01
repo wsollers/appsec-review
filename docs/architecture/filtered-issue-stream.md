@@ -384,6 +384,75 @@ evidence and the readers of its own, and one of them never decides about another
 A proposition that is set aside gets no verifier and causes no gap. The club verification report lists it under `not_vetted`
 with its rating and reason. `counts.not_vetted` counts these, and `counts.propositions_total` includes them.
 
+#### The same claim in other words
+
+A team lead that answers an area again after a challenge can state a fault anew, and two areas can find one fault. Each
+verification costs several calls of two models, so the review job sends only one of the propositions that say the same
+([`claim_repeats.py`](../../src/appsec_review/review/claim_repeats.py)). The club's result stays as it is. Two propositions
+are one claim if all of this holds:
+
+- They have the same kind of fault (`security_predicate`). The CWE may differ, for example CWE-639 and CWE-862.
+- Everything that one is about, the other one is about too. Entry points only count if there is nothing else, because they say
+  how the input gets there.
+- Their ratings name the same line, at most two lines apart, and at least 30 % of their words are the same. If one of them
+  has no rated line, 40 % of the words have to be the same.
+- Their statements don't each name a function that the other one lacks. Two claims from one template can differ in nothing else.
+
+The best one is verified: first by rating, then a known route before an open one, then one that the club challenged, then the
+one with more evidence. Every other one is compared with that one itself: if A is like B and B is like C, A and C still aren't
+one claim. A wrong join loses a finding and a missed one costs only a second check, so every doubt keeps two claims apart.
+
+This was measured on the 421 propositions of one review that passed the gate. All groups that the rule joins, and the pairs
+just below it, were read by hand:
+
+| Least share of common words at a common line | Claims saved | Wrongly joined |
+| --- | --- | --- |
+| 25 % | 52 to 54 | 0 |
+| **30 %** | 47 | 0 |
+| 35 % | 39 | 0 |
+| 40 % | 26 | 0 |
+
+Different faults at a common line had up to 23 % of their words in common. Without a common line it was up to 39 %, even for
+different faults, so the words alone don't say enough. About 25 repeats stay apart with this rule: most of them have another
+predicate, another function or few words in common.
+
+A joined proposition isn't dismissed, and it isn't checked either. It is listed under `not_vetted` with the outcome
+`same_claim_as_another` and the proposition that stands for it in `represented_by`. That one's row has the joined ones in
+`stands_for`, with their functions and lines, so a confirmed finding can name the other places. The issue gate's own record
+still says `passed`. `counts.same_claim_as_another` says how many of `counts.not_vetted` these are. If the verifiers refute the
+claim that stands for them, the joined ones have no answer of their own.
+
+#### A limit on what is verified
+
+Without a setting, every claim that passed the gate is verified once. The optional table
+`[jobs.job_inference_security_review.settings.club_verification]` leaves claims out
+([`verification_queue.py`](../../src/appsec_review/review/verification_queue.py)):
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `known_route_only` | `false` | Only claims with a known route from untrusted input. A claim about an open password or key has no such route, so this leaves it out too. |
+| `min_floor` | `""` | Only claims whose lower end of the rating is at least this severe. |
+| `min_ceiling` | `""` | The same for the upper end. |
+| `max_claims` | `0` | At most this many claims. `0` is no limit. |
+
+The claims are taken in this order: a known route before an open one, then the more severe lower end, then the more severe
+upper end, then the id. Claims that say the same count as one, with the best rating and route among them. A claim without a
+rating comes last and reaches no severity.
+
+A claim that is left out isn't dismissed. It is listed under `not_vetted` with the outcome `not_verified_by_choice`, its
+rating and route, and the setting in `left_out_by`. The reports show it as unclear and not verified. One gap counts these
+claims by rating and route, and `counts.not_verified_by_choice` has their number. The ones that say the same stay listed as
+such.
+
+The table needs the ratings, so the job refuses it when `[vetting]` filters nothing.
+
+#### Claims that the club didn't challenge
+
+Embedded Blue is meant to question every proposition before it is published. If its model refuses or leaves one out, the
+proposition goes on all the same. For the claims that are verified, a gap of the verification report gives their number and
+their ids. An entry that stands in for a missing answer isn't a challenge, and neither is an answer that only refuses the work.
+The verifiers check these claims like all others.
+
 ### Severity after vetting
 
 Vetting can change the severity. A finding whose final severity doesn't reach the setting stays an ordinary

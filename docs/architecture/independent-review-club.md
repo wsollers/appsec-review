@@ -187,10 +187,14 @@ claim, which the reconciliation says.
 
 An answer has no field for a claim that the Lead gives up. It just doesn't have it any more, or has another one (other entities,
 CWE or predicate, or another statement) in its place. The club keeps each such claim in `withdrawn_propositions` of the area's reconciliation, with
-Blue's word and the summary of the answer as the reason, unless a later answer makes the same claim in the same words again. Whether
-other words mean the same fault can't be told, so they are always a new claim, published without a challenge unless Blue is
-asked again: that takes another bounce and an answer that changes more than the words of the area's claims (entities, CWE,
-predicate or citations). The number is in the accounting and the claims are in the leads tracker.
+Blue's word and the summary of the answer as the reason, unless a later answer makes the same claim in the same words again. A claim
+in other words is a new claim, published without a challenge unless Blue is asked again: that takes another bounce and an
+answer that changes more than the words of the area's claims (entities, CWE, predicate or citations). The number is in the accounting and the claims are in the leads tracker.
+A new claim that only says once more what a claim of the area says that the answer still has isn't taken. Both must be about
+the same kind of fault and the same functions or sinks, and at least 40 % of their words must be the same
+([the same claim in other words](filtered-issue-stream.md#the-same-claim-in-other-words)). It is kept in
+`repeated_propositions` of the reconciliation, with the other one's id in `represented_by`. If Blue contradicted that other one,
+the new one may be the Lead's correction, so both are published.
 A withdrawal is a decision and not a gap, so it doesn't make the job incomplete. With `remaining_claim_rounds` the Lead can also
 withdraw a claim with a reason of its own, and one that an answer drops without a word mostly stays
 ([claims that an answer leaves out](../operations/job_independent_review_club.md#claims-that-an-answer-leaves-out)).

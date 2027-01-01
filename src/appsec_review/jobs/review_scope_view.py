@@ -73,7 +73,7 @@ MEASURES = (
     (REACHABLE_BY_MODEL, "– reachable by model judgement"),
     (REACHABILITY_UNKNOWN, "– reachability unknown"),
     (KEPT_WITHOUT_FACT, "– – a named fact is missing, kept for its weakness type"),
-    ("not_vetted_yet", "Went on, but has no vetting result"),
+    ("not_vetted_yet", "Went on, but has no vetting result of its own"),
     (NO_RECORD, "Vetted without a record of this filter"),
     ("vetted", "Vetted"),
     (FINAL_BELOW, "Severity after vetting below the setting"),

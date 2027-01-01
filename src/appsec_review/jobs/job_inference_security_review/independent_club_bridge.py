@@ -188,6 +188,14 @@ from appsec_review.review.verifier_context import VerifierContext, claim_context
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
 from appsec_review.review.verifier_facts import LIMIT_RULE_VERSIONS, VerifierFacts, checks_row, sole_answer
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
+from appsec_review.review.verification_queue import (
+    QUEUE_LABELS,
+    QueuedClaim,
+    choose,
+    claims_it_stands_for,
+    join_same_claims,
+    not_challenged_gap,
+)
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
 )
@@ -2736,6 +2744,7 @@ def preverify_independent_club_propositions(
         set_aside: list[dict[str, Any]] = []
         scoring = None
         unrated: str | None = None
+        left_out: str | None = None
         asked_again: dict[str, int] = {}
         reached: dict[int, Any] = {}
         judged: dict[int, tuple[Mapping[str, Any], ...]] = {}
@@ -2763,8 +2772,13 @@ def preverify_independent_club_propositions(
             decided = list(zip(vetted, records, strict=True))
             reached = {idx: record.reachability for (idx, _prop), record in decided}
             judged = {idx: record.places for (idx, _prop), record in decided}
-            vetted = [item for item, record in decided if record.goes_on]
-            set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
+            queue = join_same_claims(QueuedClaim(idx, prop, record) for (idx, prop), record in decided if record.goes_on)
+            chosen, not_chosen, left_out = choose(queue, settings.club_verification)
+            vetted = [(claim.index, claim.prop) for claim in chosen]
+            set_aside = sorted((
+                *(not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on),
+                *not_chosen,
+                *(row for claim in queue for row in claim.repeat_rows())), key=lambda row: row["idx"])
             scoring = budget_end(SCORING_STAGE, {
                 prop.proposition_id: record.rating.missing_because for (_idx, prop), record in decided})
 
@@ -4250,8 +4264,9 @@ def preverify_independent_club_propositions(
 
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
     preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
-    if unrated is not None:
-        preverify_gaps.append(unrated)
+    unchallenged = None if blue_challenges_ref is None else not_challenged_gap(
+        [prop for _idx, prop in vetted], blue_challenge_rows)
+    preverify_gaps.extend(text for text in (unrated, left_out, unchallenged) if text is not None)
     for work in verified_work:
         for run in work.verifiers:
             if run.outcome.record.status is not CellStatus.SUCCEEDED:
@@ -4329,9 +4344,16 @@ def preverify_independent_club_propositions(
         "preverified": _bound_artifact_ref(run_root, preverified_path),
         "propositions_total": len(propositions),
         "not_vetted": len(set_aside),
+        **_why_not_vetted(set_aside),
         "gaps": preverify_gaps,
         "terminal_status": "COMPLETED_WITH_GAPS" if preverify_gaps else "SUCCEEDED",
     }
+
+
+def _why_not_vetted(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """How many of the propositions that no verifier saw had passed the issue gate, by what kept them from it."""
+    found = Counter(str(row["outcome"]) for row in rows)
+    return {name: found[name] for name in QUEUE_LABELS if found[name]}
 
 
 def _places(rows: Iterable[Mapping[str, Any]]) -> int:
@@ -4527,6 +4549,7 @@ def finalize_independent_club_verification(
         if row.get("statement"):
             row["claim_id"] = own_id(str(row["claim_id"]), str(row["statement"]))
         row.update(_lane_claims_at_place(row, claim_ids_by_proposition, lanes_claims))
+    stands_for = claims_it_stands_for(not_vetted_rows)
     verifier_slots = panel_slots(settings)
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
@@ -4616,6 +4639,7 @@ def finalize_independent_club_verification(
               else []
           )
           lane_claims_at_place = _lane_claims_at_place(raw_item["proposition"], claim_ids_by_proposition, lanes_claims)
+          same_claims = {"stands_for": stands_for[prop.proposition_id]} if prop.proposition_id in stands_for else {}
 
           prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
           predicates_json = [
@@ -4694,6 +4718,7 @@ def finalize_independent_club_verification(
                       "relations": synthesized.relations_ref,
                       "score_packages": list(synthesized.score_refs),
                       **lane_claims_at_place,
+                      **same_claims,
                   })
                   promoted_poc_entries.append(synthesized.poc_candidate_entry)
 
@@ -4710,6 +4735,7 @@ def finalize_independent_club_verification(
               "statement": prop.neutral_predicate,
               "same_place_as": list(prop.same_place_as),
               **lane_claims_at_place,
+              **same_claims,
               "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
               "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
               "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
@@ -4772,6 +4798,7 @@ def finalize_independent_club_verification(
     counts = {
         "propositions_total": len(proposition_records) + len(not_vetted_rows),
         "not_vetted": len(not_vetted_rows),
+        **_why_not_vetted(not_vetted_rows),
         "disputed_by_blue_verified": disputed_verified_count,
         "verifier_independent": independent_count,
         "confirmed": claims_by_state[ClaimState.CONFIRMED.value],

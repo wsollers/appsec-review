@@ -14,6 +14,7 @@ from appsec_review.config import (
     local_exclusions_keys,
 )
 from appsec_review.config.timeouts import SHARED_TIMEOUT_JOBS
+from appsec_review.config.inference_review import semantic_settings_sha256
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
 from dataclasses import replace
 from appsec_review.jobs.cataloging import source_fingerprint
@@ -686,6 +687,41 @@ def test_a_host_turns_on_the_further_calls_of_the_club_as_a_same_run_change(tmp_
             (table(model).replace("models.quick_look", "models.default"), "may set only")):
         with pytest.raises(ValueError, match=message):
             frozen(body)
+
+
+def test_a_host_limits_the_verified_club_claims_as_a_same_run_change(tmp_path: Path) -> None:
+    header = "[jobs.job_inference_security_review.settings.club_verification]\n"
+    layer = tmp_path / "club.toml"
+
+    def loaded(text: str):
+        layer.write_text(text, encoding="utf-8")
+        return load_config(ROOT / "appsec-review.toml", exclusions=layer)
+
+    shipped = load_config(ROOT / "appsec-review.toml")
+    limited = loaded(header + 'known_route_only = true\nmin_ceiling = "critical"\nmax_claims = 50\n')
+    raised = loaded(header + 'known_route_only = true\nmin_ceiling = "critical"\nmax_claims = 80\n')
+    settings = [config.job("job_inference_security_review").typed_settings for config in (shipped, limited, raised)]
+    assert "club_verification" not in settings[0].as_document()
+    assert settings[1].as_document()["club_verification"] == {
+        "known_route_only": True, "min_floor": "", "min_ceiling": "critical", "max_claims": 50}
+    assert len({semantic_settings_sha256(item) for item in settings}) == 1        # the questions stay the same
+
+    frozen = [json.loads(config.resolved_json) for config in (shipped, limited, raised)]
+    for first, second in ((0, 1), (1, 2), (2, 0)):
+        changes = [item for item in operational_changes(frozen[first], frozen[second]) if item["category"] != "provenance"]
+        assert changes and {(item["job_id"], item["path"][:2]) for item in (
+            {**item, "path": tuple(item["path"])} for item in changes)} == {
+            ("job_inference_security_review", ("settings", "club_verification"))}
+
+    both = loaded(header + "max_claims = 5\n"
+                  '[jobs.job_inference_security_review.settings.source_dispositions]\nvendored = ["external/sdk/**"]\n')
+    job = both.job("job_inference_security_review").settings
+    assert job["club_verification"]["max_claims"] == 5 and "external/sdk/**" in job["source_dispositions"]["vendored"]
+
+    for body in ("max_claims = -1", "max_claims = true", 'min_floor = "severe"', "min_ceiling = 1", "known_route_only = 1",
+                 "first = 3"):
+        with pytest.raises(ValueError, match="club_verification"):
+            loaded(header + body + "\n")
 
 
 def test_local_exclusions_raise_code_graph_and_export_limits(tmp_path: Path) -> None:

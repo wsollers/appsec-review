@@ -942,9 +942,11 @@ remaining_claim_rounds = 3
   Neither can take the place of the other.
 - **Answers to a challenge.** With this setting a claim that such an answer drops without a word stays, with Blue's word on it,
   unless Blue contradicted it or a new claim about the same function or sink takes its place. If the answer has 12 claims or
-  more, a contradicted one stays too, because there may have been no room for it.
+  more, a contradicted one stays too, because there may have been no room for it. With or without the setting, a claim that only
+  says an unchanged claim of the same answer in other words isn't added, unless Blue contradicted the unchanged one.
 - **What is recorded.** `remaining_claims` in the area's record has the counts and what was merged. A withdrawn claim is in
-  `withdrawn_propositions` with `answer_outcome = "withdrawn_by_lead"` and the reason.
+  `withdrawn_propositions` with `answer_outcome = "withdrawn_by_lead"` and the reason. A claim of an answer to a challenge that
+  only repeats another one is in `repeated_propositions`, with that one's id in `represented_by`.
 
 These gaps, with counts, are recorded with and without the setting:
 
