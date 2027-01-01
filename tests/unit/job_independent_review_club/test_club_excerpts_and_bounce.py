@@ -811,7 +811,7 @@ def test_paraphrased_propositions_settle_via_unchanged_digest_and_speculative_un
                     "reconciliation_summary": "lookup_record interpolates key into SQL.",
                     "propositions": [
                         {
-                            "neutral_predicate": "lookup_record interpolates key directly into SELECT SQL.",
+                            "neutral_predicate": "lookup_record interpolates key directly into SELECT SQL at sql://winter:tea-at-noon@db.example.",
                             "security_predicate": "sql_injection",
                             "cwe_id": "CWE-89",
                             "affected_entities": [sym_lbl, sink_lbl],
@@ -883,3 +883,7 @@ def test_paraphrased_propositions_settle_via_unchanged_digest_and_speculative_un
     assert settled["area:speculative"].bounce_index == 0
     assert settled["area:speculative"].detail == "no_actionable_blue_challenge"
     assert len(result.verifier_propositions) == 2
+    # A password that a claim quotes is hidden when the claim is formed, and is no marker of a hidden statement either.
+    assert [p.neutral_predicate for p in result.verifier_propositions if "sql://" in p.neutral_predicate] == [
+        "lookup_record interpolates key directly into SELECT SQL at sql://winter:<redacted:11 chars>@db.example."]
+    assert "tea-at-noon" not in json.dumps([p.to_dict() for p in result.verifier_propositions])

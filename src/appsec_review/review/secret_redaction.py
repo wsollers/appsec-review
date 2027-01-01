@@ -137,11 +137,12 @@ _CODE_BEARER = re.compile(
 )
 _BASIC_AUTH_URL = re.compile(r"(?P<head>https?://[^/\s:@\"'`]+:)(?P<value>[^@\s/\"'`]+)(?=@)")
 # The part before ``@`` in a URL of any scheme: the password after ``user:``, or all of it. A password may hold a
-# slash that should have been escaped; ``host:8080/path@tag`` is not one.
+# slash that should have been escaped; ``host:8080/path@tag`` is not one. An apostrophe inside a word ends no string.
 _URL_LOGIN = re.compile(
-    r"(?P<head>://(?:[^/\s:@\"'`]{0,256}:)?)(?P<value>[^/\s\"'`]{1,1024})(?=@)"
-    r"|(?P<slash_head>://[^/\s:@\"'`]{0,256}:)(?P<slash_value>(?![0-9]+/)[^\s\"'`@]{1,1024})(?=@)"
+    r"(?P<head>://(?:[^/\s:@\"'`]{0,256}:)?)(?P<value>(?:[^/\s\"'`]|(?<=\w)'(?=\w)){1,1024})(?=@)"
+    r"|(?P<slash_head>://[^/\s:@\"'`]{0,256}:)(?P<slash_value>(?![0-9]+/)(?:[^\s\"'`@]|(?<=\w)'(?=\w)){1,1024})(?=@)"
 )
+_PORT_AND_QUERY = re.compile(r"[0-9]{1,5}[/?#].*")
 _TEMPLATE_VALUE = re.compile(r"(?:%[a-z]|%?\([^()]*\)s?|\$?\{+[^{}]*\}+|\$[A-Za-z_][A-Za-z0-9_]*|<[^<>]*>|[:*])+")
 _KNOWN_SECRET_TOKEN = re.compile(
     r"\b(?:"
@@ -310,11 +311,30 @@ def _redact_url_logins(text: str) -> str:
             return match.group(0)
         return match.group(kind + "head") + placeholder(len(value))
 
-    basic = _BASIC_AUTH_URL.sub(
+    if "@" not in text:
+        return text
+    # First the pattern that reads a password up to the last ``@`` before the host.
+    return _BASIC_AUTH_URL.sub(
         lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
-        text,
+        _URL_LOGIN.sub(_sub, text),
     )
-    return _URL_LOGIN.sub(_sub, basic) if "@" in basic else basic
+
+
+def redact_address_passwords(text: str) -> str:
+    """Hide the password in every ``scheme://user:password@host``, and change nothing else.
+
+    For a statement that a model wrote and that was never masked. The full rules for prose can also hide long names,
+    which would change what is claimed.
+    """
+    def _sub(match: re.Match[str]) -> str:
+        kind = "slash_" if match.group("value") is None else ""
+        head, value = match.group(kind + "head"), match.group(kind + "value")
+        if (not head.endswith(":") or "?" in head or "#" in head or _already(value)
+                or _TEMPLATE_VALUE.fullmatch(value) or _PORT_AND_QUERY.fullmatch(value)):
+            return match.group(0)
+        return head + placeholder(len(value))
+
+    return _URL_LOGIN.sub(_sub, text) if "://" in text and "@" in text else text
 
 
 def _redact_command_options(text: str, secrets: tuple[str, ...] = ()) -> str:

@@ -178,6 +178,7 @@ from appsec_review.review.models import (
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of, not_checked
 from appsec_review.review.references import load_cwe_reference
+from appsec_review.review.secret_redaction import redact_address_passwords
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
     CooperatingStagePipeline,
@@ -8625,7 +8626,7 @@ class ClubManager:
                 with self._lock:
                     self._lead_blue_disagreements_preserved += 1
 
-            neutral_text = str(prop["neutral_predicate"]).strip()
+            neutral_text = redact_address_passwords(str(prop["neutral_predicate"]).strip())
             # Ensure no opaque club identifier leaked into neutral_predicate itself.
             for id_marker in identity_markers:
                 if id_marker in neutral_text:
@@ -8649,7 +8650,7 @@ class ClubManager:
             )
             prop_markers: set[str] = set(identity_markers)
             for snippet in narrative_candidates:
-                clean_snip = " ".join(snippet.split()).strip()
+                clean_snip = redact_address_passwords(" ".join(snippet.split()).strip())
                 if len(clean_snip) >= _MIN_MARKER_CHARS and clean_snip not in preview_view_json:
                     prop_markers.add(clean_snip[:240])
 
