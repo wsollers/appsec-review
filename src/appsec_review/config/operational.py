@@ -812,6 +812,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'cannot_verify_review_share'), category='coverage', value_type='share'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'first_pass_profile'), category='coverage', value_type='identifier_or_empty'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'failure_verifier_profile'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'check_cards', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'check_cards', 'max_places'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low'), category='coverage', value_type='control_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'medium'), category='coverage', value_type='control_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low_effort'), category='coverage', value_type='group_effort'),
@@ -1361,6 +1363,8 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "low": [], "medium": [], "low_effort": "full", "medium_effort": "full", "high_effort": "full",
             "sample_share": 0.1, "model_profile": "",
         },
+        # A run without check cards asked none of their questions.
+        ("jobs", "job_owasp_control_assessment", "settings", "check_cards"): {"enabled": False, "max_places": 0},
         # The optional cheaper model of the OWASP workbench; a run without it has none.
         ("jobs", "job_owasp_control_assessment", "settings", "models", "quick"): {
             "enabled": False,
