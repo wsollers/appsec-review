@@ -320,7 +320,7 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/10`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/11`, `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`
@@ -333,6 +333,12 @@ verifier cells. The view:
   type the function's signature and body name that the accepted index or the lead's file declares; source is read
   through the accepted index (`RetrievalCore.read_source_lines`) and verified against the indexed file hash, and a
   type that cannot be located is a material gap;
+- in a lead package, shows the source of the functions that the lead's function calls at or before the lead's line
+  (`review/setup_functions.py`), so that a reviewer sees where a length, a pointer or a buffer comes from. Functions that
+  give or take a value used at the line come first, then the nearest calls. Which function a call leads to comes from the code
+  graph, and otherwise from the class, the receiver's type and the arguments in the source index. Such a source row has the
+  role `called:<name>` and `called` with the line of the call, the reason it is shown and how the call was resolved. When
+  several definitions remain, none is shown: a material gap names the candidates. What was cut or left out for size is a gap too;
 - shows inline only the coverage gaps that bear on the package (its partition or unit, or naming its paths,
   function, build unit, a lead or a sink: `package-gap-view/1`). Every other gap stays in the stored package and is
   written once to a hash-referenced `gaps.jsonl` listed under `files` with its count and SHA-256, reachable with
@@ -375,13 +381,15 @@ on it gives its single entries, which can be cited like any other. The first pag
 Every view is validated against [review-package-view.schema.json](../schemas/review-package-view.schema.json) when it
 is built (`build_view`, `review/schemas.py`). A violation raises `IntegrityError`; it is never turned into a gap.
 
-The three view bounds live next to the package bounds:
+The view bounds live next to the package bounds:
 
 | Setting | Meaning | Bounds |
 |---|---|---|
 | `max_view_bytes` | byte budget of one view | 4096–1048576 |
 | `max_view_source_lines` | longest function excerpt in lines | 10–2000 |
 | `max_view_type_declarations` | type declarations embedded in a view | 0–32 |
+| `max_view_setup_bytes` | source of the functions called at or before the lead's line, per view; 0 shows none | 0–262144 |
+| `max_view_setup_lines` | longest excerpt of one of these functions | 1–1000 |
 
 ## Assembly and admission gates
 

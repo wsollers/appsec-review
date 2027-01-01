@@ -3819,6 +3819,10 @@ max_slice_lines_per_function = 40
 max_view_bytes = 73728
 max_view_source_lines = 800
 max_view_type_declarations = 6
+# Functions that a lead's function calls at or before the lead's line (review.setup_functions): what sets up the values
+# used there comes first. Bytes for all of them in one view, 0 for none, and lines of one. The rest is a named gap.
+max_view_setup_bytes = 8192
+max_view_setup_lines = 80
 
 # Source dispositions (T-165; review/dispositions.py). Every accepted source file is first_party unless a glob
 # below names it vendored, sdk, generated or test, tested in that order (path_globs.py semantics: "**/"
@@ -4113,6 +4117,13 @@ model_profile = "first_check"
 max_function_lines = 160
 max_excerpt_lines = 80
 max_context_lines = 400
+# The functions that prepare the values at the reported line (review/setup_functions.py): a length getter, an allocator,
+# a lookup that can return null. max_setup_bytes and max_setup_lines (of one function) are for the first look,
+# max_context_setup_bytes for the second one, where they take the place of the nearest called functions. What is left
+# out is named in the request. 0 = none.
+max_setup_bytes = 2048
+max_setup_lines = 40
+max_context_setup_bytes = 8192
 
 # Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
 # bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are

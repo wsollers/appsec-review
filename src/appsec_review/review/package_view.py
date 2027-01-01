@@ -1,4 +1,4 @@
-"""The model-facing view of a review package (``package-view/10``, review-protocol-v2.md section 4).
+"""The model-facing view of a review package (``package-view/11``, review-protocol-v2.md section 4).
 
 The stored package is hash-pinned and keeps every identity and every gap. A review cell is shown a *view* of
 it, built at cell time and never stored as an identity: labelled sections (``L`` lead, ``S`` source, ``K`` sink,
@@ -14,6 +14,10 @@ application assigns in a fixed order, so one package always yields the same labe
   row per function, with ``...| n line(s) elided`` markers and per-line ``reasons``; the lead's line is always
   shown. A call-depth bound keeps the whole function extent. What the view does not show of the lead's own
   function is written to ``function_source.jsonl`` (counted under ``files``, reachable with ``expand``).
+* After that come functions which the lead's function calls at or before the lead's line, the ones that set up what
+  the line uses first (``review.setup_functions``), one ``called:`` row each, with the line of the call, what the
+  function has to do with the lead's line and how the call was resolved. What is left out, cut or not resolved is a
+  gap. ``max_view_setup_bytes`` bounds them for the whole package; 0 shows none.
 * A hunt package shows the source windows it is assigned (``scope.source_windows``, ``review.source_windows``), one
   ``unit`` row each. Together a unit's packages show every line of its program source.
 * Coverage gaps that do not bear on the lead stay in the stored package and are written once to a
@@ -70,6 +74,7 @@ from appsec_review.review.packages import (
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
 from appsec_review.review.scope import ScopeGap
 from appsec_review.review.secret_redaction import redact_source_line, redact_source_text
+from appsec_review.review.setup_functions import SetupFunctions
 from appsec_review.review.slicing.contract import GAP_PATH_UNAVAILABLE, SLICE_PRODUCER
 from appsec_review.review.slicing.spans import function_extents, macro_extent
 from appsec_review.review.source_windows import (
@@ -79,7 +84,7 @@ from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, T
 from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
-VIEW_RULE = "appsec-review/package-view/10"
+VIEW_RULE = "appsec-review/package-view/11"
 GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
@@ -137,11 +142,14 @@ class ViewLimits:
     max_bytes: int = 48 * 1024
     max_source_lines: int = 160
     max_type_declarations: int = 6
+    max_setup_bytes: int = 0
+    max_setup_lines: int = 80
 
     @classmethod
     def from_settings(cls, packages: Any) -> "ViewLimits":
         return cls(int(packages.max_view_bytes), int(packages.max_view_source_lines),
-                   int(packages.max_view_type_declarations))
+                   int(packages.max_view_type_declarations), int(packages.max_view_setup_bytes),
+                   int(packages.max_view_setup_lines))
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,8 +289,8 @@ def is_material_gap(gap: Mapping[str, Any], *, partition_key: str, unit_key: str
 
 
 class _Builder:
-    def __init__(self, package: Mapping[str, Any], core: Any, limits: ViewLimits):
-        self.package, self.core, self.limits = package, core, limits
+    def __init__(self, package: Mapping[str, Any], core: Any, limits: ViewLimits, setup: SetupFunctions | None = None):
+        self.package, self.core, self.limits, self.setup = package, core, limits, setup
         self.neighborhood: Mapping[str, Any] = package.get("neighborhood") or {}
         self._locations: dict[str, Mapping[str, Any] | None] = {}
         self._lines: dict[str, tuple[Mapping[str, Any] | None, str | None]] = {}
@@ -471,6 +479,7 @@ class _Builder:
                     first, last, _open = self._extent(lines, function, path)
                     self._continue(function, path, location["file_sha256"], lines, first, last, shown, gaps)
                 rows.extend(self.member_rows(members, path, shown, gaps))
+                rows.extend(self._setup_rows(leads, rows, gaps))
                 return rows, gaps
 
         if function and function.get("path") == path and function.get("file_sha256") not in (None, location["file_sha256"]):
@@ -510,7 +519,46 @@ class _Builder:
         self.locator_paths.add(path)
         rows.extend(self._type_rows(path, lines, first, last, ref, gaps))
         rows.extend(self.member_rows(members, path, list(range(first, last + 1)), gaps))
+        rows.extend(self._setup_rows(leads, rows, gaps))
         return rows, gaps
+
+    def _setup_rows(self, leads: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]], gaps: list[str]
+                    ) -> list[dict[str, Any]]:
+        """The functions called before the lead's line, and before the lines of the leads that share its package."""
+        room = self.limits.max_setup_bytes
+        if self.setup is None or room <= 0:
+            return []
+        rows: list[dict[str, Any]] = []
+        seen = [(str(row["path"]), *map(int, str(row["lines"]).split("-"))) for row in shown if row["role"] != "slice"]
+        asked: set[tuple[str, int]] = set()
+        said = set(gaps)
+        for lead in leads:
+            where = lead.get("where") or {}
+            at = str(where.get("path") or ""), int(where.get("line") or 0)
+            if not all(at) or at in asked:
+                continue
+            if len(asked) > MAX_MEMBER_WINDOWS:
+                gaps.append("called functions: only looked up for the first leads of this package")
+                break
+            asked.add(at)
+            found = self.setup.find(*at, max_bytes=room, max_lines=self.limits.max_setup_lines, shown=seen)
+            for item in found.blocks:
+                room -= item.size
+                seen.append((item.path, item.first, item.last))
+                text = [self._line(item.path, number, line) for number, line in enumerate(item.lines, item.first)]
+                rows.append({
+                    "ref": str(shown[0]["ref"]),           # the lead's function: its own identity may not be granted
+                    "role": f"called:{item.name or 'a function'}", "path": item.path, "lines": f"{item.first}-{item.last}",
+                    "file_sha256": item.sha256, "truncated": item.last < item.end, "text": text,
+                    "called": {"line": item.called_at, "why": item.why, "resolved": item.how}})
+                self.locator_paths.add(item.path)
+            where_from = "" if len(asked) == 1 else f" (for line {at[1]} of {at[0]})"
+            for gap in found.gaps:
+                text = f"called functions{where_from}: {gap}"
+                if text not in said:
+                    said.add(text)
+                    gaps.append(text)
+        return rows
 
     def _extent(self, lines: Sequence[str], function: Mapping[str, Any], path: str) -> tuple[int, int, bool]:
         """The whole function; when its end cannot be found, as much of it as one view shows."""
@@ -2176,8 +2224,12 @@ def build_view(
     limits: ViewLimits = ViewLimits(),
     *,
     scanner_blind: bool = False,
+    setup: SetupFunctions | None = None,
 ) -> PackageView:
-    """Build the labelled, budgeted view of ``package`` (routing fields are set by the caller per cell)."""
+    """Build the labelled, budgeted view of ``package`` (routing fields are set by the caller per cell).
+
+    ``setup`` finds the functions called before a lead's line; without it the view has none.
+    """
     raw_package = package
     granted_entity_ids = set((raw_package.get("retrieval") or {}).get("entity_ids") or ())
     if scanner_blind:
@@ -2186,7 +2238,7 @@ def build_view(
     embedded = ({(role, ref) for role, ref in package["embedded_context"]} if "embedded_context" in package else None)
     if embedded is not None:
         package = {**package, "context": [entry for entry in listed if (entry["role"], entry["id"]) in embedded]}
-    builder = _Builder(package, core, limits)
+    builder = _Builder(package, core, limits, setup)
     nb = builder.neighborhood
     leads = builder.leads()
     paged = builder.paged_leads()

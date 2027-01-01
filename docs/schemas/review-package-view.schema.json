@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/review-package-view.schema.json",
-  "title": "Review package view (package-view/10; reads /4 to /9)",
+  "title": "Review package view (package-view/11; reads /4 to /10)",
   "description": "The labelled, budgeted, model-facing view of a stored review package (review/package_view.py, review-protocol-v2.md section 4). Built at cell time and never stored as an identity; build_view validates every view against this schema. Persona and stack profile are routing fields the caller sets per cell.",
   "type": "object",
   "additionalProperties": false,
@@ -14,7 +14,7 @@
     "rule": {"enum": ["appsec-review/package-view/4", "appsec-review/package-view/5",
                       "appsec-review/package-view/6", "appsec-review/package-view/7",
                       "appsec-review/package-view/8", "appsec-review/package-view/9",
-                      "appsec-review/package-view/10"]},
+                      "appsec-review/package-view/10", "appsec-review/package-view/11"]},
     "protocol": {"const": "review-protocol/2"},
     "kind": {"type": ["string", "null"]},
     "lane": {"type": ["string", "null"]},
@@ -275,14 +275,14 @@
       }
     },
     "source_row": {
-      "description": "A span of accepted source text. A slice row shows only the dataflow slice's lines, with elision markers, and maps each shown line to its reasons. A unit row is one of the source windows a hunt package is assigned.",
+      "description": "A span of accepted source text. A slice row shows only the dataflow slice's lines, with elision markers, and maps each shown line to its reasons. A unit row is one of the source windows a hunt package is assigned. A called row is a function that the lead's function calls at or before the lead's line.",
       "type": "object",
       "additionalProperties": false,
       "required": ["label", "ref", "role", "path", "lines", "file_sha256", "truncated", "text"],
       "properties": {
         "label": {"type": "string", "pattern": "^S[1-9][0-9]*$"},
         "ref": {"type": "string", "minLength": 1},
-        "role": {"type": "string", "pattern": "^(function|slice|cited_source|member|unit|type:.+)$"},
+        "role": {"type": "string", "pattern": "^(function|slice|cited_source|member|unit|type:.+|called:.+)$"},
         "path": {"type": "string", "minLength": 1},
         "lines": {"type": "string", "pattern": "^[1-9][0-9]*-[1-9][0-9]*$"},
         "file_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$"},
@@ -292,6 +292,16 @@
           "type": "object",
           "propertyNames": {"pattern": "^[1-9][0-9]*$"},
           "additionalProperties": {"type": "string"}
+        },
+        "called": {
+          "description": "Why a called row is shown: the line of the call in the lead's function, what the function has to do with the lead's line, and how the call was resolved to it.",
+          "type": "object", "additionalProperties": false,
+          "required": ["line", "why", "resolved"],
+          "properties": {
+            "line": {"type": ["integer", "null"], "minimum": 1},
+            "why": {"type": "string"},
+            "resolved": {"type": "string"}
+          }
         }
       },
       "if": {"properties": {"role": {"const": "slice"}}},

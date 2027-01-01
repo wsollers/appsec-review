@@ -130,7 +130,7 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
     held = given or {}
     rows: list[Mapping[str, Any]] = []
     notes: list[str] = []
-    graph = _Graph(core)
+    graph = RecordedCalls(core)
     checks = _checks(reader, functions or _aimed(reader, places, aims), places if functions else (), notes,
                      lambda file, first, last, word: _callers(reader, graph, known_callers, file, first, last, word)[1])
     # Without checks elsewhere the claimed functions have all of the room.
@@ -230,7 +230,7 @@ def _claimed(reader: SourceReads, places: Sequence[Place], texts: Sequence[str])
 # -- calls ---------------------------------------------------------------------------------------------
 
 
-def _calls_of(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | None, known_callees: KnownCallees | None,
+def _calls_of(reader: SourceReads, graph: RecordedCalls, known_callers: KnownCallers | None, known_callees: KnownCallees | None,
               file: Any, first: int, last: int, name: str, room: int) -> dict[str, Any]:
     word = short_name(name)
     before = reader.ran_out()
@@ -255,7 +255,7 @@ def _calls_of(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | 
     return entry
 
 
-def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | None, file: Any, first: int, last: int,
+def _callers(reader: SourceReads, graph: RecordedCalls, known_callers: KnownCallers | None, file: Any, first: int, last: int,
              word: str) -> tuple[list[dict[str, Any]], int]:
     """The known callers, the established ones first, and how many more are known (-1: there may be more)."""
     known = known_callers(file.path, first, last, word) if known_callers is not None else None
@@ -292,7 +292,7 @@ def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | N
     return _with_text(reader, found, word), -1 if found or not whole else 0
 
 
-def _callees(reader: SourceReads, graph: _Graph, known_callees: KnownCallees | None, file: Any, first: int, last: int,
+def _callees(reader: SourceReads, graph: RecordedCalls, known_callees: KnownCallees | None, file: Any, first: int, last: int,
              word: str) -> tuple[list[dict[str, Any]], int]:
     known = known_callees(file.path, first, last, word) if known_callees is not None else None
     if known is not None and (known.callees or known.open):
@@ -340,7 +340,7 @@ def _with_text(reader: SourceReads, calls: list[dict[str, Any]], word: str) -> l
                                            call["path"], call["line"] or 0, call["caller"]))
 
 
-class _Graph:
+class RecordedCalls:
     """The calls in the merged code graph. A lookup that can't be finished leaves its list incomplete."""
 
     def __init__(self, core: Any) -> None:
@@ -423,4 +423,4 @@ def _bytes(value: Any) -> int:
     return len(json.dumps(value, sort_keys=True, default=str))
 
 
-__all__ = ["CALLS", "HANDED_SOURCE", "ROUTE", "SOURCE_NOTES", "VerifierContext", "claim_context", "handed_source_room"]
+__all__ = ["CALLS", "HANDED_SOURCE", "ROUTE", "SOURCE_NOTES", "RecordedCalls", "VerifierContext", "claim_context", "handed_source_room"]

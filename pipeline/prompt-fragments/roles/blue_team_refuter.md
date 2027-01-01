@@ -77,10 +77,12 @@ A weaker position is a qualification, and no answer is unresolved:
 {"action": "final", "result": {"stance": "unresolved", "why": "No guard in the package bounds out.name."}}
 ```
 
-You may cite a label and ask for more; you may not ask for a path:
+You may cite a label and ask for more. Where your answer depends on a function whose code is not shown, for example one that allocates, sets or checks a
+value used at the reported line, read it with `read_source`: it takes a file and line, or a name.
 
 ```json
-{"action": "retrieve", "requests": [{"tool": "expand", "parameters": {"label": "G2"}}]}
+{"action": "retrieve", "requests": [{"tool": "expand", "parameters": {"label": "G2"}},
+  {"tool": "read_source", "parameters": {"name": "relay"}}]}
 ```
 
 Separate CI configuration example: S1 is a workflow with omitted token permissions. That

@@ -404,10 +404,10 @@ def test_admission_summary_uses_real_grant_and_bundle_without_affecting_cell_ide
     receipt = json.loads(outcome.receipt_paths[0].read_text())
     counts = dict(Counter(row["availability"] for row in populations[0].values()))
     assert set(counts) == {"available", "partial", "not_admitted", "unavailable"}
-    assert receipt["admission"] == {"candidate_tool_count": 3, "admitted_tool_count": 2,
+    assert receipt["admission"] == {"candidate_tool_count": 4, "admitted_tool_count": 3,
                                     "omitted_unavailable_tools": ["query_syntax"], "dataset_availability_counts": counts,
                                     "query_sources": ["alternate_cpg"], "attached_skills": ["base-skill", "selected-skill"],
                                     "query_procedures": {"selected-skill": ["alternate_cpg"]}}
-    assert cell.capability.tools == ("expand", "query_cpg_slice")
+    assert cell.capability.tools == ("expand", "query_cpg_slice", "read_source")
     assert receipt["cell_id"] == cell_fingerprint(replace(cell.spec, admission=None), cell.capability)
     assert "attached_skills" not in json.dumps(infer.requests[0].task_input)

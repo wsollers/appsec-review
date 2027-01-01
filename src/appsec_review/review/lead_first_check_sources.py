@@ -1,10 +1,11 @@
 """Source evidence for the first check of leads (``review.lead_first_check``).
 
 The first look at a lead shows the whole function around its line when the language's text
-rule knows it and it is short enough, and otherwise a window around the line. The second look, for
+rule knows it and it is short enough, and otherwise a window around the line, and with it the functions that prepare the
+values used at the line, as far as ``max_setup_bytes`` allows (``review.setup_functions``). The second look, for
 leads the model could not judge from that or would set aside without having seen all of their own code, is a larger
-packet that the application assembles: the function in full, however long, the definitions of the functions it calls
-near the line, its callers and the types it names, as far as the accepted indexes hold them, and a note of what is
+packet that the application assembles: the function in full, however long, the functions called up to the line in the
+order of what they have to do with it, its callers and the types it names, as far as the accepted indexes hold them, and a note of what is
 left out. Without a function it shows the whole file. The model gets no retrieval tool: a review cell's bounded
 queries are authorized by the review package they belong to, and a lead that is only checked has no package.
 
@@ -152,6 +153,8 @@ class Look:
     artifact: Mapping[str, Any] | None = None       # context of a binary or non-text lead
     record: Mapping[str, Any] | None = None         # the producer's record of a lead that code does not settle
     not_shown: tuple[str, ...] = ()                 # what the look leaves out or could not supply
+    # What a called function has to do with the lead's line, by the key of its block: the blocks are shared by leads.
+    calls: tuple[tuple[tuple[str, str, int, int], str], ...] = ()
 
     @property
     def source(self) -> str:
@@ -169,6 +172,12 @@ class Look:
     def whole(self) -> bool:
         """Whether an answer about the lead saw all of its own code."""
         return bool(self.own) and all(block.whole and not block.cut for block in self.own)
+
+    @property
+    def called_before(self) -> list[str]:
+        """What the called functions that are shown have to do with the line."""
+        shown = {block.key for block in self.blocks}
+        return [text for key, text in self.calls if key in shown]
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +223,7 @@ class _Packet:
     room: int
     blocks: list[SourceBlock] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    calls: list[tuple[tuple[str, str, int, int], str]] = field(default_factory=list)
 
     @property
     def path(self) -> str:
@@ -338,21 +348,56 @@ class AcceptedLookSources:
             return look
         block, _extent = self._main_block(lead, file, whole=self.settings.max_function_lines,
                                           window=self.settings.max_excerpt_lines)
-        return replace(look, blocks=(block,))
+        setup = self._setup(lead, file, block, self.settings.max_setup_bytes, self.settings.max_setup_lines)
+        if setup is None:
+            return replace(look, blocks=(block,))
+        shown, calls, gaps = setup
+        return replace(look, blocks=(block, *shown), calls=calls, not_shown=gaps)
 
     def second_look(self, lead: Lead) -> Look:
         file, look = self._own_evidence(lead, entries=None)
         if file is None or look.blocks:
             return look
+        self._prepare()
+        bound = self.settings.max_context_lines
+        main, extent = self._main_block(lead, file, whole=None, window=bound)
+        packet = self._related(lead, file, main, extent)
+        return replace(look, blocks=(main, *packet.blocks), calls=tuple(packet.calls),
+                       not_shown=tuple(note[:300] for note in packet.notes))
+
+    def _prepare(self) -> None:
         with self._lock:
             if not self._prepared:      # once, outside the time limit of a single lookup
                 self.core.warm_shard_digests()
                 self.core.prepare_graph_lookup()
                 self._prepared = True
-        bound = self.settings.max_context_lines
-        main, extent = self._main_block(lead, file, whole=None, window=bound)
-        related, not_shown = self._related(lead, file, main, extent)
-        return replace(look, blocks=(main, *related), not_shown=not_shown)
+
+    def _setup(self, lead: Lead, file: _File, main: SourceBlock, max_bytes: int, max_lines: int
+               ) -> tuple[tuple[SourceBlock, ...], tuple[tuple[tuple[str, str, int, int], str], ...], tuple[str, ...]] | None:
+        """The functions that prepare the values at the line, what each has to do with it, and what is left out."""
+        from appsec_review.review.setup_functions import SUFFIXES, setup_functions
+        from appsec_review.review.source_reads import source_reads      # both build on this module
+        if (not max_bytes or lead.family == "secret" or lead.start_line is None
+                or PurePosixPath(file.path).suffix.casefold() not in SUFFIXES):
+            return None
+        reader = source_reads(self.core, job_id=self.job_id)
+        if reader is None:
+            return None
+        self._prepare()
+        found = setup_functions(reader).find(
+            file.path, int(lead.start_line), max_bytes=max_bytes, max_lines=max_lines, related_only=True,
+            shown=((main.path, main.first_line, main.last_line),))
+        blocks, calls = [], []
+        for item in found.blocks:
+            lines = item.lines
+            if item.path in self.secret_paths:
+                lines = tuple(redact_source_line(text) for text in lines)
+            block = SourceBlock("callee", item.path, item.first, lines, item.name or None, item.partial)
+            at = f", called at line {item.called_at}" if item.called_at is not None else ""
+            doubt = f"; {item.doubt}" if item.doubt else ""
+            blocks.append(block)
+            calls.append((block.key, f"{item.name or 'a function'} ({item.path}:{item.first}){at}: {item.why}{doubt}"[:300]))
+        return tuple(blocks), tuple(calls), found.gaps
 
     def _own_evidence(self, lead: Lead, *, entries: int | None) -> tuple[_File | None, Look]:
         """The lead's file, and the part of its look that is not code: its record, or why it has no source."""
@@ -571,7 +616,7 @@ class AcceptedLookSources:
 
     # -- related code -----------------------------------------------------------------------------------
     def _related(self, lead: Lead, file: _File, main: SourceBlock, extent: spans.Extent | None
-                 ) -> tuple[tuple[SourceBlock, ...], tuple[str, ...]]:
+                 ) -> "_Packet":
         """Callees, callers and types around the lead; together at most ``max_context_lines`` lines besides its own.
 
         Whatever a section finds and does not show is counted in ``not_shown``.
@@ -582,9 +627,13 @@ class AcceptedLookSources:
             packet.notes.append("called functions and callers: no enclosing function is known")
         else:
             subjects, cut = self._subjects(file, extent)
-            if subjects:
+            setup = self._setup(lead, file, main, self.settings.max_context_setup_bytes, MAX_CALLEE_LINES)
+            if setup is not None:
+                self._called_before(packet, *setup)
+            elif subjects:
                 self._callees(packet, subjects, line, cut)
-                self._callers(packet, subjects, file.path, cut)
+            if subjects or setup is not None:
+                self._callers(packet, subjects, file, extent, cut)
             elif cut is not None:
                 packet.notes.append(
                     f"called functions and callers: lookup unanswered for the enclosing function, {cut}")
@@ -594,7 +643,16 @@ class AcceptedLookSources:
         if extent is None:                  # a file: the types near the line are enough
             first, last = _window(line, self.settings.max_context_lines, first, last)
         self._types(packet, file, first, last)
-        return tuple(packet.blocks), tuple(note[:300] for note in packet.notes)
+        return packet
+
+    @staticmethod
+    def _called_before(packet: "_Packet", blocks: Sequence[SourceBlock], calls: Sequence[Any], gaps: Sequence[str]) -> None:
+        section = _Section("called functions", len(blocks), "")
+        for block in blocks:
+            packet.take(section, block.name or "", block, keep=CALLER_ROOM)
+        packet.close(section, None)
+        packet.calls.extend(calls)
+        packet.notes.extend(f"called functions: {gap}" for gap in gaps)
 
     def _subjects(self, file: _File, extent: spans.Extent) -> tuple[tuple[str, ...], str | None]:
         """The identities the code graph holds for the enclosing function, and why there may be more."""
@@ -680,11 +738,14 @@ class AcceptedLookSources:
         return self._block("callee", file, first, last, name=symbol.name,
                            partial=f"the first {MAX_CALLEE_LINES} lines of the function" if truncated else None), None
 
-    def _callers(self, packet: "_Packet", subjects: Sequence[str], path: str, cut: str | None) -> None:
+    def _callers(self, packet: "_Packet", subjects: Sequence[str], file: _File, extent: spans.Extent, cut: str | None) -> None:
         calls, unknown, cut = self._calls("callers", subjects, CALLER_PAGES, cut)
+        path = file.path
         sites: dict[tuple[str, int], Mapping[str, Any]] = {}
         for call in sorted(calls, key=lambda row: row["identity"]):
             sites.setdefault((str(call["location"]["path"]), int(call["location"]["start_line"])), call)
+        from_text, possible = ({}, 0) if sites else self._callers_from_text(file, extent)
+        sites.update(from_text)
         section = _Section("call sites of the enclosing function", MAX_CALLERS, "without readable source")
         for site in sorted(sites, key=lambda site: (site[0] != path, site)):
             if section.full:
@@ -694,14 +755,37 @@ class AcceptedLookSources:
         by_name = sum(1 for call in calls if (call.get("matched_symbol") or {}).get("exact") is False)
         if not sites and cut is None:
             section.extra.append(f"none in the accepted code graph; {GRAPH_MISSES}")
+        if from_text:
+            section.extra.append("they come from the merged code graph" + (
+                f", where {possible} of {len(from_text)} are only possible" if possible else ""))
         if by_name:
             section.extra.append(f"{by_name} found by name only and may call another function of that name")
         if unknown:
             section.extra.append(f"{unknown} indirect calls with an unknown target may reach it too")
         packet.close(section, cut)
 
+    def _callers_from_text(self, file: _File, extent: spans.Extent
+                           ) -> tuple[dict[tuple[str, int], Mapping[str, Any]], int]:
+        """The callers in the merged code graph, which also has the calls read from the source text."""
+        from appsec_review.review.source_reads import source_reads
+        from appsec_review.review.verifier_context import RecordedCalls
+        reader = source_reads(self.core, job_id=self.job_id) if self.settings.max_context_setup_bytes else None
+        if reader is None:
+            return {}, 0
+        calls, _whole = RecordedCalls(self.core).callers(file.path, file.sha256, extent.begins, extent.last, _tail(extent.name))
+        # Rank 3: nothing but the name says that the call leads here.
+        known = {(call.path, call.line): call for call in reversed(calls)
+                 if call.sited and call.path and call.line and call.rank < 3}
+        sites = {}
+        for (path, line), call in known.items():
+            source = reader.file(path)[0]
+            sites[path, line] = {
+                "location": {"path": path, "start_line": line}, "payload": {"result": {"caller": {"display": call.caller}}},
+                "file": source if source is not None and source.sha256 == call.sha256 else None}
+        return sites, sum(1 for call in known.values() if call.rank)
+
     def _caller_block(self, call: Mapping[str, Any]) -> SourceBlock | None:
-        file, _reason = self._related_file(str(call["location"]["path"]), call["identity"])
+        file = call["file"] if "file" in call else self._related_file(str(call["location"]["path"]), call["identity"])[0]
         line = int(call["location"]["start_line"])
         if file is None or not 1 <= line <= len(file.lines):
             return None
