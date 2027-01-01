@@ -273,7 +273,7 @@ def test_non_empty_findings_top_n_ranking_stats_nested_dossier_and_escaping(tmp_
     assert 'data-empty-findings="true"' not in html
     assert 'data-stat="# findings"' in html
     assert '<div class="v">4</div>' in html
-    assert "3 confirmed ? 1 supported" in html
+    assert "3 confirmed · 1 supported" in html
     assert "Showing top 2 of 4 (top-n=2)" in html
     assert "2 omitted" in html
 
