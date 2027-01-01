@@ -25,6 +25,7 @@ _ALLOWED_KEYS = frozenset({
     "max_total_bytes",
     "max_single_file_bytes",
     "timeout_seconds",
+    "max_rate_limit_wait_seconds",
 })
 
 
@@ -97,6 +98,7 @@ class ResultsRepositoryPushSettings:
     max_total_bytes: int = 536_870_912
     max_single_file_bytes: int = DEFAULT_MAX_SINGLE_FILE_BYTES
     timeout_seconds: int = 600
+    max_rate_limit_wait_seconds: int = 14_400
 
     def __post_init__(self) -> None:
         if type(self.enabled) is not bool:
@@ -128,6 +130,10 @@ class ResultsRepositoryPushSettings:
         if type(self.timeout_seconds) is not int or not 10 <= self.timeout_seconds <= 7200:
             raise ValueError(
                 "jobs.job_results_repository_push.settings.timeout_seconds must be an integer in [10, 7200]"
+            )
+        if type(self.max_rate_limit_wait_seconds) is not int or not 60 <= self.max_rate_limit_wait_seconds <= 86_400:
+            raise ValueError(
+                "jobs.job_results_repository_push.settings.max_rate_limit_wait_seconds must be an integer in [60, 86400]"
             )
 
     @classmethod

@@ -34,6 +34,7 @@ from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 
+from .github_api import GITHUB_API_ORIGIN, GitHubClient, HttpRequester, HttpResponse, publish_files
 from .settings import (
     ALLOWED_REPOSITORY_OWNER,
     ALLOWED_REPOSITORY_RE,
@@ -46,7 +47,6 @@ SCHEMA = "appsec-review/results-repository-push/1"
 EXPORT_MANIFEST_SCHEMA = "appsec-review/results-repository-export-manifest/1"
 RECEIPT_FILENAME = "results-repository-push.json"
 EXPORT_MANIFEST_FILENAME = "export-manifest.json"
-GITHUB_API_ORIGIN = "https://api.github.com"
 
 PRODUCES = (RESULTS_REPOSITORY_PUSH_RECEIPT,)
 CONSUMES = (
@@ -107,7 +107,6 @@ _HARD_CLONE_ERROR_PATTERNS = (
 )
 
 GitRunner = Callable[..., subprocess.CompletedProcess[str]]
-HttpRequester = Callable[[str, str, bytes | None, Mapping[str, str], int], tuple[int, bytes]]
 
 
 def _default_git_runner(
@@ -135,16 +134,16 @@ def _default_http_requester(
     body: bytes | None,
     headers: Mapping[str, str],
     timeout: int,
-) -> tuple[int, bytes]:
+) -> HttpResponse:
     if not url.startswith(f"{GITHUB_API_ORIGIN}/repos/{ALLOWED_REPOSITORY_OWNER}/"):
         raise ValueError("results_repository_push refuses HTTP requests outside william-sollers_xbox/")
     req = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
+            return int(resp.status), dict(resp.headers.items()), resp.read()
     except urllib.error.HTTPError as err:
-        payload = err.read() if hasattr(err, "read") else b""
-        return int(err.code), payload
+        with err:
+            return int(err.code), dict(err.headers.items()), err.read()
 
 
 def _validate_safe_segment(value: Any, label: str) -> str:
@@ -360,172 +359,6 @@ def _cleanup_temp_tree(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-def _publish_via_github_api(
-    *,
-    repository: str,
-    branch: str,
-    archive_subpath: str,
-    staged_payloads: Sequence[tuple[str, bytes]],
-    manifest_bytes: bytes,
-    token: str,
-    timeout_seconds: int,
-    requester: HttpRequester,
-    secrets_to_redact: Sequence[str],
-) -> str:
-    validate_allowed_repository(repository, enabled=True)
-    if not repository.startswith(f"{ALLOWED_REPOSITORY_OWNER}/"):
-        raise ValueError("results_repository_push refuses destinations outside william-sollers_xbox/")
-    if not token:
-        raise RuntimeError(
-            "results_repository_push requires a non-empty GitHub token in the configured token_env"
-        )
-    api_base = f"{GITHUB_API_ORIGIN}/repos/{repository}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Content-Type": "application/json",
-        "User-Agent": "appsec-review-results-push/1",
-    }
-    quoted_branch = urllib.parse.quote(branch, safe="/")
-
-    def call_json(
-        method: str,
-        subpath: str,
-        payload: Mapping[str, Any] | None = None,
-        *,
-        allow_statuses: Sequence[int] = (200, 201),
-    ) -> tuple[int, dict[str, Any]]:
-        url = f"{api_base}{subpath}"
-        raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8") if payload is not None else None
-        last_status = 0
-        last_bytes = b""
-        for attempt in range(3):
-            last_status, last_bytes = requester(method, url, raw_body, headers, timeout_seconds)
-            if last_status in allow_statuses:
-                doc = json.loads(last_bytes.decode("utf-8")) if last_bytes else {}
-                return last_status, doc if isinstance(doc, dict) else {}
-            if last_status in (429, 502, 503, 504) and attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
-                continue
-            break
-        preview = _redact_secrets(last_bytes.decode("utf-8", errors="replace").strip(), secrets_to_redact)[:512]
-        raise RuntimeError(
-            f"results_repository_push GitHub API {method} {subpath} returned HTTP {last_status}"
-            + (f": {preview}" if preview else "")
-        )
-
-    manifest_repo_path = f"{archive_subpath}/{EXPORT_MANIFEST_FILENAME}"
-    status, ref_doc = call_json(
-        "GET", f"/git/ref/heads/{quoted_branch}", allow_statuses=(200, 404, 409)
-    )
-    parent_sha: str | None = None
-    if status == 200:
-        parent_sha = str(((ref_doc.get("object") or {}).get("sha") or "")).strip().lower()
-    elif status in (404, 409):
-        # Empty repository or new branch: check if default branch exists when status == 404, else bootstrap via Contents API
-        if status == 404:
-            repo_status, repo_doc = call_json("GET", "", allow_statuses=(200,))
-            default_branch = str(repo_doc.get("default_branch") or "main")
-            def_status, def_ref = call_json(
-                "GET",
-                f"/git/ref/heads/{urllib.parse.quote(default_branch, safe='/')}",
-                allow_statuses=(200, 404, 409),
-            )
-            if def_status == 200:
-                base_sha = str(((def_ref.get("object") or {}).get("sha") or "")).strip().lower()
-                call_json(
-                    "POST",
-                    "/git/refs",
-                    {"ref": f"refs/heads/{branch}", "sha": base_sha},
-                    allow_statuses=(201,),
-                )
-                parent_sha = base_sha
-        if parent_sha is None:
-            quoted_manifest = urllib.parse.quote(manifest_repo_path, safe="/")
-            _, boot_doc = call_json(
-                "PUT",
-                f"/contents/{quoted_manifest}",
-                {
-                    "message": f"Initialize review results archive for {archive_subpath}",
-                    "content": base64.b64encode(manifest_bytes).decode("ascii"),
-                    "branch": branch,
-                },
-                allow_statuses=(200, 201),
-            )
-            boot_sha = str(((boot_doc.get("commit") or {}).get("sha") or "")).strip().lower()
-            if _COMMIT_SHA_RE.fullmatch(boot_sha) is None:
-                raise RuntimeError("results_repository_push initial Contents API commit returned no valid SHA")
-            if not staged_payloads:
-                return boot_sha
-            parent_sha = boot_sha
-
-    if not parent_sha or _COMMIT_SHA_RE.fullmatch(parent_sha) is None:
-        raise RuntimeError("results_repository_push could not resolve parent commit SHA on target branch")
-
-    all_items: list[tuple[str, bytes]] = [
-        *((f"{archive_subpath}/{rel_posix}", data) for rel_posix, data in staged_payloads),
-        (manifest_repo_path, manifest_bytes),
-    ]
-    blob_entries: list[dict[str, str]] = []
-    for repo_path, data in all_items:
-        _, blob_doc = call_json(
-            "POST",
-            "/git/blobs",
-            {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"},
-            allow_statuses=(201,),
-        )
-        blob_sha = str(blob_doc.get("sha") or "").strip().lower()
-        if _COMMIT_SHA_RE.fullmatch(blob_sha) is None:
-            raise RuntimeError(f"results_repository_push blob upload failed for {repo_path}")
-        blob_entries.append({
-            "path": repo_path,
-            "mode": "100644",
-            "type": "blob",
-            "sha": blob_sha,
-        })
-
-    cur_parent = parent_sha
-    for _optimistic in range(3):
-        _, commit_info = call_json("GET", f"/git/commits/{cur_parent}", allow_statuses=(200,))
-        base_tree_sha = str(((commit_info.get("tree") or {}).get("sha") or "")).strip().lower()
-        if _COMMIT_SHA_RE.fullmatch(base_tree_sha) is None:
-            raise RuntimeError("results_repository_push parent commit lacks a valid tree SHA")
-        _, tree_doc = call_json(
-            "POST",
-            "/git/trees",
-            {"base_tree": base_tree_sha, "tree": blob_entries},
-            allow_statuses=(201,),
-        )
-        new_tree_sha = str(tree_doc.get("sha") or "").strip().lower()
-        if new_tree_sha == base_tree_sha:
-            return cur_parent
-        _, new_commit_doc = call_json(
-            "POST",
-            "/git/commits",
-            {
-                "message": f"Publish review results for {archive_subpath}",
-                "tree": new_tree_sha,
-                "parents": [cur_parent],
-            },
-            allow_statuses=(201,),
-        )
-        new_commit_sha = str(new_commit_doc.get("sha") or "").strip().lower()
-        if _COMMIT_SHA_RE.fullmatch(new_commit_sha) is None:
-            raise RuntimeError("results_repository_push commit creation returned an invalid SHA")
-        upd_status, _ = call_json(
-            "PATCH",
-            f"/git/refs/heads/{quoted_branch}",
-            {"sha": new_commit_sha, "force": False},
-            allow_statuses=(200, 422),
-        )
-        if upd_status == 200:
-            return new_commit_sha
-        _, refreshed = call_json("GET", f"/git/ref/heads/{quoted_branch}", allow_statuses=(200,))
-        cur_parent = str(((refreshed.get("object") or {}).get("sha") or "")).strip().lower()
-    raise RuntimeError("results_repository_push failed to advance branch ref after concurrent updates")
-
-
 def _validate_config(context: JobContext, _result: Mapping[str, Any] | None) -> None:
     ResultsRepositoryPushSettings.from_mapping(context.config.settings)
     if context.config.steps:
@@ -580,6 +413,8 @@ def build_job(
     *,
     git_runner: GitRunner | None = None,
     http_requester: HttpRequester | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.time,
 ) -> Job:
     requester = http_requester if http_requester is not None else _default_http_requester
 
@@ -648,16 +483,27 @@ def build_job(
         manifest_bytes = canonical_json(export_manifest)
 
         if git_runner is None:
-            commit_sha = _publish_via_github_api(
+            client = GitHubClient(
                 repository=repository,
-                branch=settings.branch,
-                archive_subpath=archive_subpath,
-                staged_payloads=staged_payloads,
-                manifest_bytes=manifest_bytes,
                 token=token,
                 timeout_seconds=settings.timeout_seconds,
+                max_wait_seconds=settings.max_rate_limit_wait_seconds,
                 requester=requester,
-                secrets_to_redact=secrets_to_redact,
+                redact=lambda text: _redact_secrets(text, secrets_to_redact),
+                sleep=sleep,
+                clock=clock,
+                on_wait=lambda seconds, reason: unit.job.events.write(
+                    "RESULTS_REPOSITORY_PUSH_WAITING", wait_seconds=round(seconds), reason=reason
+                ),
+            )
+            commit_sha = publish_files(
+                client,
+                branch=settings.branch,
+                archive_subpath=archive_subpath,
+                files=[
+                    *((f"{archive_subpath}/{rel_posix}", data) for rel_posix, data in staged_payloads),
+                    (f"{archive_subpath}/{EXPORT_MANIFEST_FILENAME}", manifest_bytes),
+                ],
             )
         else:
             git_env = {k: v for k, v in os.environ.items() if k != settings.token_env}

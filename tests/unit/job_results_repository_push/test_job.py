@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -11,6 +13,7 @@ import stat
 import subprocess
 from types import MappingProxyType
 from typing import Any
+import urllib.error
 
 import pytest
 
@@ -39,6 +42,13 @@ from appsec_review.jobs.job_results_repository_push import (
     SCHEMA,
     build_job,
 )
+from appsec_review.jobs.job_results_repository_push.github_api import (
+    BOOTSTRAP_FILENAME,
+    GitHubClient,
+    MAX_TREE_CONTENT_BYTES,
+    publish_files,
+)
+from appsec_review.jobs.job_results_repository_push.job import _redact_secrets
 from appsec_review.observability import EventLog
 from appsec_review.orchestration.topology import describe_wave1
 from appsec_review.private_index import PRIVATE_JOBS
@@ -52,6 +62,182 @@ from appsec_review.storage import RunStore, atomic_bytes, atomic_json
 from appsec_review.storage.validation_snapshot import POST_GATHER_JOBS
 
 ROOT = Path(__file__).resolve().parents[3]
+TOKEN = "ghp_unit_secret_xyz"
+ARCHIVE = "runs/run-1"
+Answer = tuple[int, dict[str, str], bytes]
+
+
+class _FakeGitHub:
+    """The Git database API of one repository in memory, with its own clock. ``fault`` may answer a request first."""
+
+    def __init__(self, *, branches: dict[str, dict[str, bytes]] | None) -> None:
+        self.now = 1_800_000_000.0
+        self.slept: list[float] = []
+        self.requests: list[tuple[float, str, str]] = []
+        self.objects: dict[str, Any] = {}
+        self.branches: dict[str, str] = {}
+        self.fault: Callable[[str, str, dict[str, Any]], Answer | None] = lambda *_: None
+        for name, files in (branches or {}).items():
+            self.branches[name] = self.commit(files, [])
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        assert seconds > 0
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def _put(self, kind: str, value: Any, raw: bytes) -> str:
+        sha = hashlib.sha1(f"{kind} {len(raw)}\0".encode() + raw).hexdigest()
+        self.objects[sha] = value
+        return sha
+
+    def blob(self, data: bytes) -> str:
+        return self._put("blob", data, data)
+
+    def tree(self, files: dict[str, str]) -> str:
+        """``files`` maps full paths to blob SHAs; a tree object is its direct entries."""
+        entries: dict[str, tuple[str, str]] = {}
+        folders: dict[str, dict[str, str]] = {}
+        for path, sha in files.items():
+            name, _, rest = path.partition("/")
+            if rest:
+                folders.setdefault(name, {})[rest] = sha
+            else:
+                entries[name] = ("blob", sha)
+        entries.update((name, ("tree", self.tree(content))) for name, content in folders.items())
+        return self._put("tree", entries, json.dumps(entries, sort_keys=True).encode())
+
+    def flat(self, tree: str, prefix: str = "") -> dict[str, str]:
+        found: dict[str, str] = {}
+        for name, (kind, sha) in self.objects[tree].items():
+            found.update(self.flat(sha, f"{prefix}{name}/") if kind == "tree" else {prefix + name: sha})
+        return found
+
+    def commit(self, files: dict[str, bytes], parents: list[str]) -> str:
+        return self._commit(self.tree({path: self.blob(data) for path, data in files.items()}), parents)
+
+    def _commit(self, tree: str, parents: list[str]) -> str:
+        value = {"tree": tree, "parents": parents}
+        return self._put("commit", value, json.dumps(value).encode())
+
+    def files(self, branch: str = "main") -> dict[str, bytes]:
+        tree = self.objects[self.branches[branch]]["tree"]
+        return {path: self.objects[sha] for path, sha in self.flat(tree).items()}
+
+    def count(self) -> Counter[str]:
+        return Counter(f"{method} {path}" for _, method, path in self.requests if method != "GET")
+
+    def __call__(
+        self, method: str, url: str, body: bytes | None, headers: Mapping[str, str], timeout: int
+    ) -> Answer:
+        base = "https://api.github.com/repos/william-sollers_xbox/appsec-review-run-data"
+        assert url.startswith(base) and headers["Authorization"] == f"Bearer {TOKEN}"
+        path = url.removeprefix(base)
+        payload = json.loads(body) if body else {}
+        self.requests.append((self.now, method, path))
+        answer = self.fault(method, path, payload)
+        if answer is not None:
+            return answer
+        status, document = self._answer(method, path, payload)
+        return status, {"X-RateLimit-Remaining": "4000"}, json.dumps(document).encode()
+
+    def _answer(self, method: str, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if (method, path) == ("GET", ""):
+            return 200, {"default_branch": "main"}
+        if not self.branches and not path.startswith("/contents/"):
+            return 409, {"message": "Git Repository is empty."}
+        if method == "GET" and path.startswith("/git/ref/heads/"):
+            sha = self.branches.get(path.removeprefix("/git/ref/heads/"))
+            return (200, {"object": {"sha": sha}}) if sha else (404, {"message": "Not Found"})
+        if method == "GET" and path.startswith("/git/commits/"):
+            return 200, {"tree": {"sha": self.objects[path.rsplit("/", 1)[1]]["tree"]}}
+        if method == "GET" and path.startswith("/git/trees/"):
+            sha, _, recursive = path.removeprefix("/git/trees/").partition("?")
+            listed = [(name, kind, entry) for name, (kind, entry) in self.objects[sha].items()]
+            if recursive:
+                listed = [(name, "blob", entry) for name, entry in self.flat(sha).items()]
+            return 200, {"truncated": False, "tree": [
+                {"path": name, "type": kind, "sha": entry, "mode": "100644" if kind == "blob" else "040000"}
+                for name, kind, entry in listed
+            ]}
+        if (method, path) == ("POST", "/git/blobs"):
+            return 201, {"sha": self.blob(base64.b64decode(payload["content"], validate=True))}
+        if (method, path) == ("POST", "/git/trees"):
+            files = self.flat(payload["base_tree"])
+            for entry in payload["tree"]:
+                assert ("content" in entry) != ("sha" in entry)
+                if entry.get("sha", "") is None:
+                    del files[entry["path"]]
+                    continue
+                sha = entry.get("sha") or self.blob(entry["content"].encode("utf-8"))
+                assert sha in self.objects
+                files[entry["path"]] = sha
+            return 201, {"sha": self.tree(files)}
+        if (method, path) == ("POST", "/git/commits"):
+            return 201, {"sha": self._commit(payload["tree"], payload["parents"])}
+        if (method, path) == ("POST", "/git/refs"):
+            name = payload["ref"].removeprefix("refs/heads/")
+            if name in self.branches:
+                return 422, {"message": "Reference already exists"}
+            self.branches[name] = payload["sha"]
+            return 201, {}
+        if method == "PATCH":
+            name = path.removeprefix("/git/refs/heads/")
+            assert payload["force"] is False
+            head = self.branches[name]
+            if payload["sha"] != head and head not in self.objects[payload["sha"]]["parents"]:
+                return 422, {"message": "Update is not a fast forward"}
+            self.branches[name] = payload["sha"]
+            return 200, {}
+        if method == "PUT" and path.startswith("/contents/"):
+            assert not self.branches
+            name = path.removeprefix("/contents/")
+            self.branches[payload["branch"]] = self.commit({name: base64.b64decode(payload["content"])}, [])
+            return 201, {}
+        raise AssertionError(f"unexpected request: {method} {path}")
+
+
+def _publish(
+    github: _FakeGitHub,
+    files: dict[str, bytes],
+    *,
+    branch: str = "main",
+    max_wait_seconds: int = 14_400,
+    waits: list[tuple[float, str]] | None = None,
+) -> str:
+    reported = waits if waits is not None else []
+    client = GitHubClient(
+        repository="william-sollers_xbox/appsec-review-run-data",
+        token=TOKEN,
+        timeout_seconds=600,
+        max_wait_seconds=max_wait_seconds,
+        requester=github,
+        redact=lambda text: _redact_secrets(text, [TOKEN]),
+        sleep=github.sleep,
+        clock=github.clock,
+        on_wait=lambda seconds, reason: reported.append((seconds, reason)),
+    )
+    return publish_files(
+        client,
+        branch=branch,
+        archive_subpath=ARCHIVE,
+        files=[(f"{ARCHIVE}/{path}", data) for path, data in files.items()],
+    )
+
+
+def _first(answers: list[Answer | Exception], method: str, path: str) -> Callable[..., Answer | None]:
+    """Answer the first matching requests from ``answers`` and let every other request through."""
+    def fault(got_method: str, got_path: str, _payload: dict[str, Any]) -> Answer | None:
+        if not answers or (got_method, got_path) != (method, path):
+            return None
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return fault
 
 
 def _publish_upstream_job(
@@ -273,6 +459,10 @@ def test_settings_strict_types_bounds_and_unknown_keys() -> None:
 
     with pytest.raises(ValueError, match="timeout_seconds"):
         ResultsRepositoryPushSettings.from_mapping({"enabled": False, "timeout_seconds": 5})
+
+    for bad_wait in (59, 86_401, True, 600.0):
+        with pytest.raises(ValueError, match="max_rate_limit_wait_seconds"):
+            ResultsRepositoryPushSettings.from_mapping({"enabled": False, "max_rate_limit_wait_seconds": bad_wait})
 
     for bad_branch in ("../main", "/main", "main/", "main.lock", "-bad", "a//b", ".hidden"):
         with pytest.raises(ValueError, match="branch"):
@@ -732,31 +922,7 @@ def test_github_rest_api_push_without_git_binary_and_single_file_size_handling(
         )
         (inst / "current").symlink_to("attempt_0001")
 
-    calls: list[tuple[str, str]] = []
-    blob_counter = 0
-
-    def fake_http(method: str, url: str, body: bytes | None, headers: Mapping[str, str], timeout: int) -> tuple[int, bytes]:
-        nonlocal blob_counter
-        assert url.startswith("https://api.github.com/repos/william-sollers_xbox/appsec-review-run-data")
-        assert headers.get("Authorization") == "Bearer ghp_unit_secret_xyz"
-        calls.append((method, url))
-        if method == "GET" and url.endswith("/git/ref/heads/main"):
-            return 409, b'{"message":"Git Repository is empty."}'
-        if method == "PUT" and "/contents/" in url:
-            return 201, json.dumps({"commit": {"sha": "1" * 40}}).encode("utf-8")
-        if method == "POST" and url.endswith("/git/blobs"):
-            blob_counter += 1
-            return 201, json.dumps({"sha": f"{blob_counter:040x}"}).encode("utf-8")
-        if method == "GET" and "/git/commits/" in url:
-            return 200, json.dumps({"tree": {"sha": "2" * 40}}).encode("utf-8")
-        if method == "POST" and url.endswith("/git/trees"):
-            return 201, json.dumps({"sha": "3" * 40}).encode("utf-8")
-        if method == "POST" and url.endswith("/git/commits"):
-            return 201, json.dumps({"sha": "4" * 40}).encode("utf-8")
-        if method == "PATCH" and url.endswith("/git/refs/heads/main"):
-            return 200, json.dumps({"object": {"sha": "4" * 40}}).encode("utf-8")
-        raise AssertionError(f"unexpected call: {method} {url}")
-
+    github = _FakeGitHub(branches=None)
     monkeypatch.setenv("APPSEC_XBOX_PUSH_TOKEN", "ghp_unit_secret_xyz")
     push_cfg = replace(
         cfg.job("job_results_repository_push"),
@@ -772,11 +938,259 @@ def test_github_rest_api_push_without_git_binary_and_single_file_size_handling(
         runtime=replace(cfg.runtime, runs_dir=tmp_path / "runs"),
         jobs=MappingProxyType({**cfg.jobs, "job_results_repository_push": push_cfg}),
     )
-    outcome = JobRunner(cfg2).run(build_job(http_requester=fake_http), run_id=run_id)
+    outcome = JobRunner(cfg2).run(
+        build_job(http_requester=github, sleep=github.sleep, clock=github.clock), run_id=run_id
+    )
     assert outcome["status"]["status"] == "COMPLETED_WITH_GAPS"
     receipt = json.loads(next(run_root.rglob("results-repository-push.json")).read_text(encoding="utf-8"))
-    assert receipt["commit_sha"] == "4" * 40
+    assert receipt["commit_sha"] == github.branches["main"]
     pushed_paths = [f["path"] for f in receipt["files"]]
     assert any(p.endswith("big-compressible.sarif.gz") for p in pushed_paths)
     assert len(receipt["omitted_oversize_files"]) == 1
     assert receipt["omitted_oversize_files"][0]["path"].endswith("huge-already.gz")
+
+
+OLD = {"README.md": b"kept\n", f"{ARCHIVE}/older.txt": b"kept too\n"}
+
+
+def test_many_files_need_few_requests_and_arrive_byte_for_byte() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    files = {
+        **{f"findings/{i:04d}/report.md": f"finding {i}\n".encode() for i in range(500)},
+        "crlf.txt": b"a\r\nb\r",
+        "unicode.json": '\ufeff{"x":"\u00e9\u2028\U0001f600"}'.encode(),
+        "empty.txt": b"",
+        "latin1.txt": b"caf\xe9\n",
+        "nul.txt": b"a\0b",
+        "report.pdf": b"%PDF-1.4 \xff\xfe",
+        "copy/report.pdf": b"%PDF-1.4 \xff\xfe",
+    }
+    before = github.branches["main"]
+    commit = _publish(github, files)
+    assert github.files() == {**OLD, **{f"{ARCHIVE}/{path}": data for path, data in files.items()}}
+    assert github.branches["main"] == commit and github.objects[commit]["parents"] == [before]
+    assert github.count() == {
+        "POST /git/blobs": 3, "POST /git/trees": 3, "POST /git/commits": 1, "PATCH /git/refs/heads/main": 1,
+    }
+    assert github.requests[-1][1:] == ("PATCH", "/git/refs/heads/main")
+
+    github.requests.clear()
+    assert _publish(github, files) == commit
+    assert github.count() == {}
+
+
+def test_tree_requests_are_bounded_by_content_size_and_long_text_is_a_blob() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    part = MAX_TREE_CONTENT_BYTES // 2
+    files = {f"{i}.txt": bytes([65 + i]) * part for i in range(5)}
+    files["long.txt"] = b"x" * (MAX_TREE_CONTENT_BYTES + 1)
+    _publish(github, files)
+    assert github.count()["POST /git/trees"] == 3
+    assert github.count()["POST /git/blobs"] == 1
+    assert github.files()[f"{ARCHIVE}/long.txt"] == files["long.txt"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_wait"),
+    [
+        ((403, {"Retry-After": "90"}, b'{"message":"You have exceeded a secondary rate limit"}'), 90),
+        ((429, {"retry-after": "1700"}, b""), 1700),
+        ((403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800002000"}, b'{"message":"no"}'), 2000),
+        ((403, {"X-RateLimit-Remaining": "17"}, b'{"message":"You have exceeded a secondary rate limit"}'), 60),
+        ((429, {}, b""), 60),
+    ],
+    ids=["403-retry-after", "429-retry-after", "403-reset", "403-secondary-text", "429-bare"],
+)
+def test_rate_limit_answers_are_waited_out_as_told(answer: Answer, expected_wait: int) -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    github.fault = _first([answer], "POST", "/git/blobs")
+    waits: list[tuple[float, str]] = []
+    _publish(github, {"a.pdf": b"\xff"}, waits=waits)
+    sent = [at for at, _, path in github.requests if path == "/git/blobs"]
+    assert len(sent) == 2 and expected_wait <= sent[1] - sent[0] <= expected_wait + 2
+    assert [reason.startswith("GitHub rate limit") for _, reason in waits] == [True]
+
+
+def test_reads_are_retried_too_and_repeated_secondary_limits_wait_longer() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    limited = (403, {}, b'{"message":"secondary rate limit"}')
+    github.fault = _first([limited] * 3, "GET", "/git/ref/heads/main")
+    _publish(github, {"a.txt": b"a"})
+    assert github.slept[:3] == [60, 120, 240]
+
+
+def test_permission_refusal_is_final_and_says_what_is_needed() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    before = dict(github.branches)
+    github.fault = lambda method, _path, _payload: (
+        403,
+        {"X-RateLimit-Remaining": "4999", "X-Accepted-GitHub-Permissions": "contents=write"},
+        f'{{"message":"Resource not accessible by personal access token","echo":"{TOKEN}"}}'.encode(),
+    ) if method == "POST" else None
+    with pytest.raises(RuntimeError, match=r"not a rate limit.*contents=write.*Resource not accessible") as caught:
+        _publish(github, {"a.txt": b"a"})
+    assert TOKEN not in str(caught.value)
+    assert github.slept == [] and github.branches == before
+
+
+def test_total_wait_is_bounded_and_a_wait_beyond_it_is_not_started() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    before = dict(github.branches)
+    limited = (429, {"Retry-After": "3000"}, b"")
+    github.fault = _first([limited] * 9, "POST", "/git/trees")
+    with pytest.raises(RuntimeError, match=r"max_rate_limit_wait_seconds \(7200\)"):
+        _publish(github, {"a.txt": b"a"}, max_wait_seconds=7200)
+    assert sum(github.slept) == 6000
+    assert github.branches == before
+
+
+def test_server_and_transport_errors_back_off_exponentially_and_then_fail_without_the_token() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    before = dict(github.branches)
+    failures: list[Answer | Exception] = [
+        (502, {}, b"bad gateway"), urllib.error.URLError("reset"), TimeoutError("timed out"),
+    ]
+    github.fault = _first(list(failures), "POST", "/git/blobs")
+    _publish(github, {"a.pdf": b"\xff"})
+    assert github.slept[:3] == [1, 2, 4]
+
+    github = _FakeGitHub(branches={"main": OLD})
+    github.fault = _first([OSError(f"broken Bearer {TOKEN}")] * 99, "POST", "/git/commits")
+    with pytest.raises(RuntimeError, match="failed 8 times") as caught:
+        _publish(github, {"a.txt": b"a"})
+    assert TOKEN not in str(caught.value) and caught.value.__context__ is None
+    assert github.branches == before
+
+    github.fault = _first([ValueError(f"Invalid header value b'Bearer {TOKEN}'")], "GET", "/git/ref/heads/main")
+    with pytest.raises(RuntimeError, match="could not be sent") as caught:
+        _publish(github, {"a.txt": b"a"})
+    assert TOKEN not in str(caught.value) and caught.value.__cause__ is None
+
+
+def test_a_tree_request_that_is_too_large_for_the_server_is_split() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    github.fault = lambda _method, path, payload: (
+        (502, {}, b"") if path == "/git/trees" and len(payload["tree"]) > 3 else None
+    )
+    files = {f"{i}.txt": str(i).encode() for i in range(10)}
+    _publish(github, files)
+    assert {f"{ARCHIVE}/{path}": data for path, data in files.items()}.items() <= github.files().items()
+
+
+def test_uploads_are_paced_below_the_minute_and_hour_limits() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    waits: list[tuple[float, str]] = []
+    _publish(github, {f"{i}.pdf": b"\xff%d" % i for i in range(1000)}, waits=waits)
+    sent = [at for at, method, _ in github.requests if method != "GET"]
+    assert len(sent) == 1007
+    assert min(later - earlier for earlier, later in zip(sent, sent[1:])) >= 1
+    assert all(later - earlier >= 3600 for earlier, later in zip(sent, sent[480:]))
+    assert sum(github.slept) < 7300
+    assert len(waits) == 2 and all("pacing" in reason for _, reason in waits)
+
+
+def test_an_upload_that_cannot_finish_in_the_allowed_time_is_not_started() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    with pytest.raises(RuntimeError, match="1007 content-creating requests.*the upload was not started"):
+        _publish(github, {f"{i}.pdf": b"\xff%d" % i for i in range(1000)}, max_wait_seconds=3600)
+    assert github.count() == {}
+
+
+def test_a_branch_that_moved_is_built_upon_without_sending_content_again() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    trees: list[list[dict[str, Any]]] = []
+
+    def fault(method: str, path: str, payload: dict[str, Any]) -> None:
+        if path == "/git/trees" and method == "POST":
+            trees.append(payload["tree"])
+        if path == "/git/commits" and len(trees) == 1:
+            github.branches["main"] = github.commit({**OLD, "other.txt": b"other"}, [github.branches["main"]])
+
+    github.fault = fault
+    commit = _publish(github, {"a.txt": b"a", "b.pdf": b"\xff"})
+    assert github.branches["main"] == commit
+    assert github.files() == {
+        **OLD, "other.txt": b"other", f"{ARCHIVE}/a.txt": b"a", f"{ARCHIVE}/b.pdf": b"\xff",
+    }
+    assert github.count()["POST /git/blobs"] == 1
+    assert ["content" in entry for entry in trees[1]] == [False, False]
+
+
+def test_a_lost_answer_to_the_last_request_makes_no_second_commit() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    lost = [True]
+
+    def fault(method: str, _path: str, payload: dict[str, Any]) -> None:
+        if method == "PATCH" and lost:
+            lost.clear()
+            github.branches["main"] = payload["sha"]
+            raise TimeoutError("timed out")
+
+    github.fault = fault
+    assert _publish(github, {"a.txt": b"a"}) == github.branches["main"]
+    assert github.count()["POST /git/commits"] == 1
+
+
+def test_a_missing_branch_appears_only_with_the_finished_commit() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+    main = github.branches["main"]
+    github.fault = lambda _method, path, _payload: (422, {}, b"no") if path == "/git/commits" else None
+    with pytest.raises(RuntimeError, match="HTTP 422"):
+        _publish(github, {"a.txt": b"a"}, branch="results")
+    assert github.branches == {"main": main}
+
+    github.fault = lambda *_: None
+    commit = _publish(github, {"a.txt": b"a"}, branch="results")
+    assert github.branches == {"main": main, "results": commit}
+    assert github.files("results") == {**OLD, f"{ARCHIVE}/a.txt": b"a"}
+
+
+def test_an_empty_repository_shows_only_a_placeholder_until_the_finished_commit_removes_it() -> None:
+    github = _FakeGitHub(branches=None)
+    github.fault = lambda _method, path, _payload: (422, {}, b"no") if path == "/git/commits" else None
+    with pytest.raises(RuntimeError, match="HTTP 422"):
+        _publish(github, {"a.txt": b"a"})
+    assert list(github.files()) == [BOOTSTRAP_FILENAME]
+
+    github.fault = lambda *_: None
+    _publish(github, {"a.txt": b"a"})
+    assert github.files() == {f"{ARCHIVE}/a.txt": b"a"}
+
+
+def test_text_that_github_stores_differently_is_sent_again_as_a_blob() -> None:
+    github = _FakeGitHub(branches={"main": OLD})
+
+    def fault(method: str, path: str, payload: dict[str, Any]) -> None:
+        if (method, path) == ("POST", "/git/trees"):
+            for entry in payload["tree"]:
+                if "content" in entry:
+                    entry["content"] = entry["content"].replace("\r\n", "\n")
+
+    github.fault = fault
+    _publish(github, {"a.txt": b"a\r\n", "b.txt": b"b\n"})
+    assert github.files()[f"{ARCHIVE}/a.txt"] == b"a\r\n"
+    assert github.count()["POST /git/blobs"] == 1
+
+
+def test_an_archive_listing_that_github_truncates_is_read_folder_by_folder() -> None:
+    files = {"a.txt": b"a", "findings/1/report.md": b"1"}
+    github = _FakeGitHub(branches={"main": {f"{ARCHIVE}/{path}": data for path, data in files.items()}})
+    archive = github.tree({path: github.blob(data) for path, data in files.items()})
+    github.fault = _first([(200, {}, b'{"truncated":true,"tree":[]}')], "GET", f"/git/trees/{archive}?recursive=1")
+    assert _publish(github, files) == github.branches["main"]
+    assert github.count() == {}
+
+
+def test_a_long_wait_is_an_event_of_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APPSEC_XBOX_PUSH_TOKEN", TOKEN)
+    run_root = tmp_path / "runs" / "2026-12-25-0010"
+    _stage_minimal_required_upstreams(run_root)
+    ctx = _make_job_context(tmp_path, run_root, {"max_rate_limit_wait_seconds": 600})
+    github = _FakeGitHub(branches={"main": OLD})
+    github.fault = _first([(429, {"Retry-After": "300"}, TOKEN.encode())], "POST", "/git/trees")
+    job = build_job(http_requester=github, sleep=github.sleep, clock=github.clock)
+    job.units[0].handler(_make_unit_context(ctx))
+    log = (ctx.attempt_root / "logs" / "events.jsonl").read_text(encoding="utf-8")
+    waits = [e for e in map(json.loads, log.splitlines()) if e["event"] == "RESULTS_REPOSITORY_PUSH_WAITING"]
+    assert [event["wait_seconds"] for event in waits] == [300]
+    assert TOKEN not in log

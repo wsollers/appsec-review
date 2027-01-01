@@ -5031,6 +5031,8 @@ max_files = 10000
 max_total_bytes = 536870912
 max_single_file_bytes = 99614720
 timeout_seconds = 600
+# All waiting for GitHub's rate limits and for retries in one push.
+max_rate_limit_wait_seconds = 14400
 
 [jobs.job_results_repository_push.steps.publish]
 workers = 1
