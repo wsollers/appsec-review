@@ -497,7 +497,7 @@ def build_verifier_leads_tracker(
                 if not isinstance(rp, Mapping) or (r_id, rp_i) in used_team_props:
                     continue
                 score = 0
-                if str(rp.get("neutral_predicate") or "").strip() == neutral_stmt and neutral_stmt:
+                if clean_tracker_str(rp.get("neutral_predicate") or "").strip() == neutral_stmt and neutral_stmt:
                     score += 100
                 if str(rp.get("security_predicate") or "") == sec_pred:
                     score += 20

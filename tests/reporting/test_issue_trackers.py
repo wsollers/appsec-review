@@ -2093,3 +2093,10 @@ def test_what_the_club_withdrew_is_shown_by_area_and_is_no_lead(tmp_path: Path) 
     assert "open_report opens any path, number 5." in section and "&lt;b&gt;open_report&lt;/b&gt; gets a fixed name." in section
     assert section.count("The only caller passes a constant.") == 3
     assert '<a href="#withdrawn">3 more</a> were withdrawn after the club' in table
+
+
+def test_tracker_text_hides_a_password_in_an_address() -> None:
+    from appsec_review.reporting._tracker_common import clean_tracker_str
+
+    assert "tea-at-noon" not in clean_tracker_str("fetches ftp://winter:tea-at-noon@files.example/in")
+    assert clean_tracker_str("see http://host.example:8080/a@b") == "see http://host.example:8080/a@b"

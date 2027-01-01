@@ -5,7 +5,7 @@ import pytest
 
 from appsec_review.review.credential_context import names_credential
 from appsec_review.review.secret_redaction import (
-    redact_code_secrets, redact_message_for_people, redact_message_for_request, redact_prose_for_people,
+    redact_address_passwords, redact_code_secrets, redact_message_for_people, redact_message_for_request, redact_prose_for_people,
     redact_prose_for_request, redact_source_line,
 )
 
@@ -194,6 +194,38 @@ def test_url_port_and_template_are_not_a_login(redactors):
     redact_prose, _ = redactors
     for text in ("see http://host.example:8080/pkg/name@2", "postgres://{user}:{password}@{host}/app"):
         assert redact_prose(text) == text
+
+
+@pytest.mark.parametrize("value", ["tea@noon", "it's-late", "50%25@c%3A7"], ids=["at-sign", "apostrophe", "percent"])
+def test_no_part_of_a_url_password_stays_readable(value, redactors):
+    redact_prose, _ = redactors
+    text = f"https://winter:{value}@host.example/x"
+    hidden = f"https://winter:<redacted:{len(value)} chars>@host.example/x"
+    assert {redact_prose(text), redact_code_secrets(text), redact_address_passwords(text)} == {hidden}
+
+
+@pytest.mark.parametrize("text", [
+    "launch runs fetch ftp://winter:{}@files.example/a; the script is not signed.",
+    "`amqps://winter:{}@[::1]:5671/q`, then http://host.example:8080/a@b",
+    "REDIS://:{}@cache.example",
+], ids=["prose", "code-span", "no-user"])
+@pytest.mark.parametrize("value", ["abc", "p%40ss%3Aw0rd", "a/b#c?d"])
+def test_statement_loses_only_the_password_in_an_address(text, value):
+    hidden = redact_address_passwords(text.format(value))
+    assert hidden == text.format(f"<redacted:{len(value)} chars>")
+    assert redact_address_passwords(hidden) == hidden
+
+
+@pytest.mark.parametrize("text", [
+    "see https://host.example:8443/pkg/name@2 and https://host.example/?q=a:b@c",
+    "https://host.example:8080?mail=a@b.example", "https://host.example?t=x:y@z",
+    "ssh://git@host.example/repo.git", "git@host.example:team/repo.git", "mail winter@host.example",
+    "http://{user}:{password}@host.example", "http://${USER}:${PASS}@host.example", "http://%s:%s@host.example",
+    "http://<user>:<password>@host.example", "url = 'http://winter:' + word + '@host.example'",
+    "store::Cache::get(key@2)", r"\\\\host\\share\\name@2",
+], ids=lambda text: text[:24])
+def test_statement_without_a_password_in_an_address_is_unchanged(text):
+    assert redact_address_passwords(text) == text
 
 
 @pytest.mark.parametrize("text", READABLE, ids=lambda text: text[:28])

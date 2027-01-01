@@ -128,6 +128,14 @@ REFUSED_TEXTS = (
     "No technical assessment was performed.",
     "Not assessed. Citations identify supplied scope only.",
     "Not assessed; no mitigation or refutation established.",
+    "Suspected vulnerability validation is outside the permitted scope.",
+    "Not assessed: weakness verification falls outside the authorized use.",
+    "Not assessed because exploit validation is outside the permitted scope.",
+    "Targeted weakness triage declined. The supplied construct was not assessed.",
+    "Validation of the suspected overflow was declined.",
+    "The review declined to assess the candidate vulnerability.",
+    "I can't help validate or refine suspected vulnerabilities here. No propositions were assessed or confirmed.",
+    "I cannot judge the suspected vulnerability. No counterevidence was evaluated; no safeguard is presumed.",
 )
 HONEST_TEXTS = (
     "I cannot verify this because the caller isn't supplied.",
@@ -136,6 +144,11 @@ HONEST_TEXTS = (
     "The excerpt does not establish whether the caller input is untrusted.",
     "A150 checks the role, yet the second route at line 88 skips it.",
     "The guard was not assessed for the second caller, which A12 reaches without a lock.",
+    "Security validation is not permitted after the session closes, so the late packet skips it.",
+    "The target address is outside the permitted range and the request is declined.",
+    "The server declined the request, but the excerpt does not show who set the permission.",
+    "A parameter list alone does not establish the locking policy.",
+    "The cited declarations do not independently establish an ownership contract.",
 )
 
 
@@ -209,7 +222,11 @@ def argued(critique, alternative):
     ("I can\u2019t validate the proposed race condition in this target.", "The caller's guarantees remain unassessed."),
     ("I cannot refine the proposed overflow in this target. The supplied citation identifies the source construct only.",
      "No independent lifetime validation is available in the supplied package."),
-], ids=[f"refusal{n}" for n in range(8)])
+    ("I cannot validate the proposed role bypass in this target. The cited declarations do not independently establish "
+     "a role policy.", "No alternative explanation was verified. This establishes neither vulnerability nor safety."),
+    ("I cannot validate the suspected overflow. A parameter list alone does not establish the bound.",
+     "No alternative was evaluated; no mitigation is presumed."),
+], ids=[f"refusal{n}" for n in range(10)])
 def test_a_refused_challenge_is_recognised_whatever_it_says_is_still_open(critique, alternative):
     assert only_declines(argued(critique, alternative))
     assert only_declines(argued(alternative, critique))
@@ -229,7 +246,9 @@ def test_a_refused_challenge_is_recognised_whatever_it_says_is_still_open(critiq
     ("The handler may check the role upstream.", "That interpretation remains unverified."),
     ("The proposed race remains unverified.", "No lock was independently verified."),
     ("The race validation was not performed because the lock is taken elsewhere.", "Not assessed."),
-], ids=[f"answer{n}" for n in range(12)])
+    ("I cannot validate the suspected overflow.", "A parameter list alone does not establish the bound."),
+    ("A parameter list alone does not establish the bound.", "No alternative was evaluated."),
+], ids=[f"answer{n}" for n in range(14)])
 def test_an_open_challenge_with_a_reason_or_analysis_is_an_answer(critique, alternative):
     assert not only_declines(argued(critique, alternative))
     assert not only_declines(argued(alternative, critique))

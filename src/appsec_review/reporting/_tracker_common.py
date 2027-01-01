@@ -21,7 +21,9 @@ from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
-from appsec_review.review.secret_redaction import redact_diff_for_people, redact_source_for_people
+from appsec_review.review.secret_redaction import (
+    redact_address_passwords, redact_diff_for_people, redact_source_for_people,
+)
 from appsec_review.review.shown_places import PlacesByClaim, shown_places_so_far
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.verifier_facts import VerifierFacts, objection_of, objection_words, unread_of
@@ -118,7 +120,7 @@ def normalize_redacted_text(value: str | None) -> str | None:
 def clean_tracker_str(value: Any) -> str:
     if value is None:
         return ""
-    return _REDACTED_MARKER_RE.sub("[REDACTED]", str(value))
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", redact_address_passwords(str(value)))
 
 
 def is_epoch_placeholder(timestamp: str | None) -> bool:
