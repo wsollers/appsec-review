@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import posixpath
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any
@@ -171,6 +172,7 @@ class Selection:
     count_gaps: Mapping[str, tuple[str, ...]]
     built: tuple[BuiltFile, ...] = ()
     unmatched_findings: tuple[str, ...] = ()  # of an unknown component, in no file with a place
+    urgency: Mapping[str, int] = field(default_factory=dict)  # of each location, see ``select``; 0 is first
 
     @cached_property
     def sources(self) -> dict[str, str]:
@@ -340,21 +342,20 @@ def select(library: Library, locations: Iterable[Location], *, settings: Setting
                     unseen = member.place in unknown_reach
                     volume[card.id, member.id] = reason, detail + "; reachability unknown" * unseen, unseen
 
-    def urgency(entry: Location) -> tuple[int, int, str]:
+    def urgency(entry: Location) -> int:
         """What a limit takes first: a verified finding, another reason, a card that is always asked, the rest.
 
         In the rest, a place that input from outside might reach comes before one that it does not.
         """
         found = set().union(*why_asked[entry.id].values())
-        step = (0 if entry.id in verified else 1 if found - {"always_ask", "reachability_unknown"}
+        return (0 if entry.id in verified else 1 if found - {"always_ask", "reachability_unknown"}
                 else 2 if "always_ask" in found else 3 if found else 4)
-        return step, entry.rank, entry.id
 
-    places.sort(key=urgency)
-    due, asked_locations = [], 0
+    steps = {entry.id: urgency(entry) for entry in places}
+    places.sort(key=lambda entry: (steps[entry.id], entry.rank, entry.id))
+    due = []
     for entry in places:
-        rows, asked = [], 0
-        room = settings.max_locations is None or asked_locations < settings.max_locations
+        asked = 0
         for card in applies[entry.id]:
             for item in card.items:
                 if item.owner == "tool":
@@ -362,22 +363,129 @@ def select(library: Library, locations: Iterable[Location], *, settings: Setting
                 left_out, detail, unseen = volume.get((card.id, entry.id), ("", "", False))
                 if not card.speaks(entry.language):
                     left_out, detail, unseen = "language_unsupported", entry.language, False
-                elif not left_out and not room:
-                    left_out, detail = "limit", f"max_locations={settings.max_locations}"
                 elif not left_out and asked >= settings.max_items:
                     left_out, detail = "limit", f"max_items={settings.max_items}"
                 asked += not left_out
-                rows.append(Due(entry.id, entry.component, card.id, item.id, item.owner, left_out, detail, unseen))
-        asked_locations += bool(asked)
-        due.extend(rows)
+                due.append(Due(entry.id, entry.component, card.id, item.id, item.owner, left_out, detail, unseen))
     with_file = {file.component for file in files}
     for card in library.cards:
         for component in sorted(with_file | {name for card_id, name in grouped if card_id == card.id}):
             due.extend(Due(f"component:{component}", component, card.id, item.id, item.owner)
                        for item in card.items if item.owner == "tool")
-    return Selection(library.sha256, settings, tuple(places),
-                     tuple(entry.id for entry in places if not applies[entry.id]), tuple(groups), tuple(due), gaps,
-                     files, tuple(sorted(unmatched)))
+    chosen = Selection(library.sha256, settings, tuple(places),
+                       tuple(entry.id for entry in places if not applies[entry.id]), tuple(groups), tuple(due), gaps,
+                       files, tuple(sorted(unmatched)), steps)
+    return chosen if settings.max_locations is None else limited(library, chosen, settings.max_locations)
+
+
+@dataclass(slots=True)
+class _Source:
+    """One piece of source, which several components may own, as a limit sees it."""
+    components: set[str]
+    step: int
+    rank: int
+    tie: bytes
+    serves: set[tuple[str, str]] = field(default_factory=set)  # the open controls it is asked about, by component
+
+    @property
+    def order(self) -> tuple[int, int, int, bytes]:
+        return self.step, self.rank, -len(self.serves), self.tie
+
+
+def limited(library: Library, selection: Selection, most: int, *, answered: Mapping[str, Collection[str]] | None = None,
+            open_controls: Collection[tuple[str, str]] = (), places_per_control: int = 3) -> Selection:
+    """The selection with at most ``most`` places asked. Every item that this leaves out is named, never dropped.
+
+    Source that several components own counts once, and a place whose items are all in ``answered`` not at all.
+    ``open_controls`` holds the (component, control) pairs that nothing has answered yet. Each of them gets
+    ``places_per_control`` places first, those with a reason before others. Then come the other places with a reason,
+    then the rest, both with the controls in turn. Places that serve no open control come last, with the components in
+    turn. Within a turn the controls follow the priority of the release.
+    """
+    selection = replace(selection, settings=replace(selection.settings, max_locations=most))
+    known = {entry.id: entry for entry in selection.locations}
+    wanted = set(open_controls)
+    sources: dict[tuple, _Source] = {}
+    source_of: dict[str, tuple] = {}
+    named: dict[tuple, tuple[str, ...]] = {}
+    for name, items in selection.questions.items():
+        entry, done = known[name], (answered or {}).get(name, ())
+        items = tuple(item for item in items if item not in done)
+        if not items:
+            continue
+        key = source_of[name] = entry.place, entry.source_sha256
+        source = sources.get(key)
+        if source is None:
+            # The tie is broken by the content of the name, so that no folder or component is always first.
+            tie = hashlib.sha256(json.dumps([*entry.place, entry.anchor]).encode()).digest()
+            source = sources[key] = _Source(set(), selection.urgency[name], entry.rank, tie)
+        source.components.add(entry.component)
+        source.step, source.rank = min(source.step, selection.urgency[name]), min(source.rank, entry.rank)
+        asks = items, entry.facts, entry.language
+        if asks not in named:
+            named[asks] = tuple(sorted({
+                control for item in items for control in (*library.items[item].controls, *library.items[item].partial)
+                if library.control_applies(control, entry.facts, entry.language)}))
+        source.serves.update(pair for control in named[asks] if (pair := (entry.component, control)) in wanted)
+    if len(sources) <= most:
+        return selection
+    kept = _share_out(library, sources, most, places_per_control)
+    return replace(selection, due=tuple(
+        replace(row, left_out="limit", detail=f"max_locations={most}")
+        if row.owner == "inference" and not row.left_out and row.subject in source_of
+        and source_of[row.subject] not in kept and row.item not in (answered or {}).get(row.subject, ()) else row
+        for row in selection.due))
+
+
+def _share_out(library: Library, sources: Mapping[tuple, _Source], most: int, places_per_control: int) -> set[tuple]:
+    """The pieces of source that a limit keeps, in the order that ``limited`` describes."""
+    ranked = sorted(sources, key=lambda key: sources[key].order, reverse=True)  # the best one is popped first
+    by_need: dict[tuple[str, str], list[tuple]] = defaultdict(list)
+    by_component: dict[str, list[tuple]] = defaultdict(list)
+    for key in ranked:
+        for pair in sources[key].serves:
+            by_need[pair].append(key)
+        for component in sources[key].components:
+            by_component[component].append(key)
+    priority = {control: number for number, control in enumerate(library.priority)}
+    kept: set[tuple] = set()
+    served: dict[tuple[str, str], int] = defaultdict(int)
+    given: dict[str, int] = defaultdict(int)
+
+    def take(waiting: list[tuple], with_reason: bool) -> bool:
+        while waiting and waiting[-1] in kept:
+            waiting.pop()
+        if not waiting or len(kept) >= most or with_reason and sources[waiting[-1]].step > 1:
+            return False
+        key = waiting.pop()
+        kept.add(key)
+        for pair in sources[key].serves:
+            served[pair] += 1
+        for component in sources[key].components:
+            given[component] += 1
+        return True
+
+    def in_turn(lists: Mapping[Any, list[tuple]], so_far: Mapping[Any, int], order: Any, *, enough: int | None = None,
+                with_reason: bool = False) -> None:
+        """Always serve the list that got least so far, until none of them has a place to give."""
+        turns = [(so_far[name], order(name), name) for name in lists]
+        heapq.heapify(turns)
+        while turns and len(kept) < most:
+            had, place, name = heapq.heappop(turns)
+            if so_far[name] != had:
+                heapq.heappush(turns, (so_far[name], place, name))
+            elif (enough is None or had < enough) and take(lists[name], with_reason):
+                heapq.heappush(turns, (so_far[name], place, name))
+
+    def control_first(pair: tuple[str, str]) -> tuple[int, str]:
+        return priority.get(pair[1], len(priority)), pair[1]
+
+    in_turn(by_need, served, control_first, enough=places_per_control)
+    for with_reason in (True, False):
+        in_turn(by_need, served, control_first, with_reason=with_reason)
+    for with_reason in (True, False):
+        in_turn(by_component, given, lambda _: 0, with_reason=with_reason)
+    return kept
 
 
 def _function(evidence: Mapping[str, Any]) -> str:

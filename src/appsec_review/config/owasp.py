@@ -121,6 +121,8 @@ class CheckCards:
     enabled: bool = False
     # Ask at most this many places; 0 asks at all of them. The others are recorded as not checked.
     max_places: int = 0
+    # With a limit, each control that no control question answered gets this many places before anything else.
+    min_places_per_control: int = 3
 
     @classmethod
     def parse(cls, value: object) -> "CheckCards":
@@ -132,6 +134,8 @@ class CheckCards:
             raise ValueError("OWASP check_cards.enabled must be true or false")
         if type(result.max_places) is not int or result.max_places < 0:
             raise ValueError("OWASP check_cards.max_places must be a whole number, 0 for no limit")
+        if type(result.min_places_per_control) is not int or result.min_places_per_control < 1:
+            raise ValueError("OWASP check_cards.min_places_per_control must be a whole number above 0")
         return result
 
 

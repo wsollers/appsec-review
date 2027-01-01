@@ -1131,7 +1131,8 @@ def _ask_check_cards(unit: UnitContext, infer: Infer, max_workers: int | None,
             base, library, load_mapping(library), load_reference(unit.job.repository_root), settings=typed, packages=packages,
             batch_results=batches, results=results, components={str(row["component_id"]) for row in rows if row["outcome"] != "not_applicable"},
             reach=lambda path, lines, name: _reach_of(callers, path, lines, name),
-            count_gaps={"*": callers.gaps} if callers.gaps else None, asvs_level=int(settings["asvs_level"]))
+            count_gaps={"*": callers.gaps} if callers.gaps else None, asvs_level=int(settings["asvs_level"]),
+            assessed={(str(row["component_id"]), _control_name(row)) for row in rows if row["outcome"] != "not_applicable"})
         asked = card_checks.ask_cards(
             todo, repository_root=unit.job.repository_root, run_root=unit.job.run_root, resolver=base, infer=infer,
             profile=worker, run=run, correlation={

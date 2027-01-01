@@ -5,7 +5,7 @@ Both read the sealed results of ``job_owasp_control_assessment``, call no model 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -13,15 +13,15 @@ from statistics import fmean
 from typing import Any
 
 from appsec_review.check_cards.answers import BatchLimits, estimate
-from appsec_review.check_cards.library import load_library
+from appsec_review.check_cards.library import Library, load_library
 from appsec_review.check_cards.mapping import load_mapping
-from appsec_review.check_cards.selection import Location
-from appsec_review.config.owasp import CheckCards, parse_resolved_settings as parse_settings
+from appsec_review.check_cards.selection import Selection
+from appsec_review.config.owasp import parse_resolved_settings as parse_settings
 from appsec_review.graph.settings import run_configuration
 from appsec_review.observability.events import PipelineLog
 from appsec_review.owasp_workbench.batching import estimate_tokens
 from appsec_review.owasp_workbench.card_checks import (
-    READING_TOKENS, Plan, assessor_reading, card_guidance, control_questions, plan, readings_in_one_call,
+    READING_TOKENS, assessor_reading, card_guidance, control_questions, plan, questions_at, readings_in_one_call,
 )
 from appsec_review.owasp_workbench.card_report import tokens
 from appsec_review.owasp_workbench.evidence import EvidenceResolver
@@ -64,9 +64,10 @@ def run_settings(run_root: Path) -> Mapping[str, Any]:
     return settings
 
 
-def _cost(todo: Plan, places: Iterable[Location], sizes: Mapping[str, int], read: set[str],
-          profile: Mapping[str, Any], frames: Mapping[str, int]) -> dict[str, int]:
-    asked = [place for place in places if todo.to_ask(place.id)]
+def _cost(library: Library, selection: Selection, answered: Mapping[str, Collection[str]], sizes: Mapping[str, int],
+          read: Collection[str], profile: Mapping[str, Any], frames: Mapping[str, int]) -> dict[str, int]:
+    """The cost of asking a selection in which every location has something to ask."""
+    asked = selection.locations
     first = [sizes[place.id] for place in asked if place.id not in read]
     limit, calls, held, used = int(profile["max_input_tokens"]), 0, 0, 0
     for size in first:
@@ -74,11 +75,11 @@ def _cost(todo: Plan, places: Iterable[Location], sizes: Mapping[str, int], read
             calls, held, used = calls + 1, 0, frames["free_reading"]
         held, used = held + 1, used + size
     lists = estimate(
-        todo.library, replace(todo.selection, locations=tuple(asked)), BatchLimits(
+        library, selection, BatchLimits(
             max_output_tokens=int(profile["max_output_tokens"]), max_input_tokens=max(1, limit - frames["checklist"])),
         # The checklist also repeats what was recorded at the place.
         source_tokens=round(fmean(sizes[place.id] for place in asked)) + READING_TOKENS if asked else 0,
-        answered=todo.answered)
+        answered=answered)
     return {"places": len(asked), "places_already_read": len(asked) - len(first), "items": lists["items"],
             "items_over_the_limit": lists["items_over_the_limit"],
             "calls": calls + lists["questions"], "free_reading_calls": calls, "checklist_calls": lists["questions"],
@@ -92,11 +93,16 @@ def estimate_run(run_root: Path, *, repository_root: Path, attempt: str | None =
     """What the cards would ask in each component of a finished run, and which controls would be asked for the first time.
 
     The estimate has no claims in it: how many problems a model raises, and so how many reviews follow, is not known
-    before. Whether outside input reaches a place is not worked out either; it only matters when a limit acts.
+    before. Whether outside input reaches a place is not worked out either; it only matters when a limit acts. Then the
+    job may keep other places than the estimate, but not more.
+
+    Source that several components own is read and asked once. The total counts it once. A component counts all that is
+    asked about its own source, so the components add up to more than the total.
     """
     run_root = Path(run_root).resolve()
     folder, stored = _attempt(run_root, attempt), settings or run_settings(run_root)
-    typed = replace(parse_settings(stored), check_cards=CheckCards(enabled=True, max_places=max_places))
+    typed = parse_settings(stored)
+    typed = replace(typed, check_cards=replace(typed.check_cards, enabled=True, max_places=max_places))
     profile, library = stored["model"], load_library()
     manifest = _sealed(folder, "load_inputs/characterization")["retrieval_manifest"]
     review = _sealed(folder, _RESULT)
@@ -113,42 +119,61 @@ def estimate_run(run_root: Path, *, repository_root: Path, attempt: str | None =
             dispositions=typed.source_dispositions, selection=core.selection), max_source_lines=typed.max_source_lines)
         todo = plan(resolver, library, load_mapping(library), load_reference(repository_root), settings=typed,
                     packages=packages, batch_results=review["batch_results"], results=review["verified_results"],
-                    components={str(row["component_id"]) for row in rows}, asvs_level=level)
+                    components={str(row["component_id"]) for row in rows}, asvs_level=level,
+                    assessed={(str(row["component_id"]), _control(row)) for row in rows})
         places = [place for place in todo.selection.locations if todo.to_ask(place.id)]
-        sizes = {}
-        for place in places:
+        once, sizes, read = todo.once, {}, set()
+        for place in once.selection.locations:
             entry = todo.found.places[place.id]
-            sizes[place.id] = estimate_tokens(resolver.materialize(
+            size = estimate_tokens(resolver.materialize(
                 entry.identity, component_id=place.component, locator=entry.locator)["excerpt"])
+            sizes.update(dict.fromkeys(once.owners[place.id], size))
+            if assessor_reading(run_root, place.id, questions_at(todo, place.id)):
+                read.update(once.owners[place.id])
     finally:
         core.close()
-    read = {place.id for place in places if assessor_reading(run_root, place.id, todo.questions.get(place.id, ()))}
-
     before = control_questions(packages, review["batch_results"], review["verified_results"])
-    items, full, part = library.items, defaultdict(set), defaultdict(set)
+    places_of: dict[str, list[Any]] = defaultdict(list)
     for place in places:
-        for item in todo.to_ask(place.id):
-            for found, names in ((full, items[item].controls), (part, items[item].partial)):
-                found[place.component].update(
-                    name for name in names if library.control_applies(name, place.facts, place.language))
-    left_out = Counter((due.component, due.left_out) for due in todo.selection.due if due.left_out)
+        places_of[place.component].append(place)
+    located, asks, cut = {place.id: place for place in todo.selection.locations}, defaultdict(set), defaultdict(set)
+    left_out: dict[str, Counter[str]] = defaultdict(Counter)
+    limited: dict[tuple[str, str], list[str]] = defaultdict(list)
+    items = library.items
+    for due in todo.selection.due:
+        if due.left_out:
+            left_out[due.component][due.left_out] += 1
+        if due.left_out == "limit":
+            limited[due.component, due.card].append(due.subject)
+        elif due.left_out or due.item not in todo.to_ask(due.subject):
+            continue
+        place = located[due.subject]
+        for kind, names in (("full", items[due.item].controls), ("part", items[due.item].partial)):
+            (cut if due.left_out else asks)[due.component, kind].update(
+                name for name in names if library.control_applies(name, place.facts, place.language))
     carded = {name for item in items.values() for name in (*item.controls, *item.partial)}
     components = {}
     for component in sorted({str(row["component_id"]) for row in rows}):
         done = [item for item in before.get(component, ()) if item.state == "answered"]
         unasked = {_control(row) for row in rows if row["component_id"] == component and row["standard"] == "ASVS"} - {
             item.key.split(" ")[0] for item in done}
-        new, in_part = unasked & full[component], unasked & part[component] - full[component]
+        new = unasked & asks[component, "full"]
+        in_part = unasked & asks[component, "part"] - new
+        by_limit = unasked & (cut[component, "full"] | cut[component, "part"]) - new - in_part
         components[component] = {
-            **_cost(todo, [place for place in places if place.component == component], sizes, read, profile, frames),
-            "items_left_out": {reason: count for (name, reason), count in sorted(left_out.items()) if name == component},
+            **_cost(library, replace(todo.selection, locations=tuple(places_of[component])), todo.answered, sizes, read,
+                    profile, frames),
+            "items_left_out": dict(sorted(left_out[component].items())),
+            "left_out_by_the_limit": {card: {"places": len(set(subjects)), "items": len(subjects)}
+                                      for (name, card), subjects in sorted(limited.items()) if name == component},
             "control_questions_answered": len(done), "controls_not_asked": len(unasked),
             "controls_asked_by_cards": sorted(new), "controls_asked_by_cards_in_part": sorted(in_part),
-            "controls_without_a_place": sorted((unasked & carded) - new - in_part),
+            "controls_left_out_by_the_limit": sorted(by_limit),
+            "controls_without_a_place": sorted((unasked & carded) - new - in_part - by_limit),
             "controls_without_a_card": sorted(unasked - carded)}
     return {"schema": "appsec-review/check-cards-estimate/1", "run_id": run_root.name, "attempt": folder.name,
             "card_release": library.release_id, "max_places": max_places, "model": str(profile["model"]),
-            "components": components, "total": _cost(todo, places, sizes, read, profile, frames),
+            "components": components, "total": _cost(library, once.selection, {}, sizes, read, profile, frames),
             "gaps": sorted({reason for found in todo.found.gaps.values() for reason in found})}
 
 
@@ -212,15 +237,20 @@ def render_estimate(report: Mapping[str, Any]) -> str:
                 f"{row['input_tokens']:,} input and {row['output_tokens']:,} output tokens")
 
     out = [f"{report['run_id']} {report['attempt']}, cards {report['card_release']}, model {report['model']}",
-           line("All components", report["total"])]
+           line("All components", report["total"]),
+           "Source that several components own counts once above, and in each of them below."]
     for name, row in sorted(report["components"].items(), key=lambda item: (-item[1]["calls"], item[0])):
         out += [line(name, row),
                 f"  {row['controls_not_asked']} controls had no answered question; the cards ask "
                 f"{len(row['controls_asked_by_cards'])} of them, and {len(row['controls_asked_by_cards_in_part'])} in part",
+                f"  Not asked, left out by the limit: {' '.join(row['controls_left_out_by_the_limit']) or 'none'}",
                 f"  Not asked, no place found: {' '.join(row['controls_without_a_place']) or 'none'}",
                 f"  Not asked, no card has a question: {' '.join(row['controls_without_a_card']) or 'none'}"]
         if row["items_left_out"]:
             out.append("  Left out: " + ", ".join(f"{count} {reason}" for reason, count in row["items_left_out"].items()))
+        if row["left_out_by_the_limit"]:
+            out.append("  Not checked because of the limit: " + ", ".join(
+                f"{card} {found['items']} at {found['places']} places" for card, found in row["left_out_by_the_limit"].items()))
     out += [f"Places may be missing: {reason}" for reason in report["gaps"]]
     return "\n".join([*out, "Not included: reasoning tokens, retries, and the review of each problem that is raised."])
 

@@ -3433,9 +3433,12 @@ model_profile = ""
 # before it counts. Off: no request, output or gap changes. It is paid work on top of the assessment:
 # `python -m appsec_review.check_cards estimate` tells how much for a given run. See docs/architecture/check-cards.md.
 enabled = false
-# Ask at most this many places; 0 asks at all of them. First come places with a finding or another special reason, then
-# those of the controls in `priority` of the card release, in that order. Each place left out is recorded as not checked.
+# Ask at most this many places; 0 asks at all of them. Source that several components own counts once. First every
+# control without an answered control question gets min_places_per_control places, those that outside input reaches
+# before others. Then come the other places that outside input reaches, then the rest. Places that only concern controls
+# with an answer come last. Every place left out is recorded as not checked, by component and card.
 max_places = 0
+min_places_per_control = 3
 
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 enabled = true

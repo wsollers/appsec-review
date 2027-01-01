@@ -154,6 +154,7 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
             "how_found": dict(sorted((how_found or {}).items())),
             "count_gaps": {name: list(reasons) for name, reasons in selection.count_gaps.items()}},
         "total": total.row("total"), "unfinished": _unfinished(selection, final),
+        "left_out_by_a_limit": _left_out_by_a_limit(selection, final),
         "components": _split(by_component, "component"),
         "cards": [{
             "card": card.id, "title": card.title, "version": card.version, "always_ask": card.always_ask_reason,
@@ -203,6 +204,17 @@ def _unfinished(selection: Selection, final: Mapping[tuple[str, str], Answer]) -
             "checklists": [{"component": key[0], "subject": key[1], "items": sum(found.values()),
                             "expected": expected[key], "reasons": dict(sorted(found.items()))}
                            for key, found in sorted(reasons.items())]}
+
+
+def _left_out_by_a_limit(selection: Selection, final: Mapping[tuple[str, str], Answer]) -> list[dict[str, Any]]:
+    """What nobody was asked because a limit acted, for each component and card."""
+    found: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+    for due in selection.due:
+        answer = final[due.subject, due.item]
+        if answer.outcome == "not_checked" and answer.reason == "limit":
+            found[due.component, due.card, answer.detail].append(due.subject)
+    return [{"component": component, "card": card, "limit": detail, "places": len(set(subjects)), "items": len(subjects)}
+            for (component, card, detail), subjects in sorted(found.items())]
 
 
 _WHERE = ("place_and_weakness_answered", "weakness_answered_only_in_part", "weakness_has_card_place_not_answered",
@@ -339,6 +351,10 @@ def render(record: Mapping[str, Any]) -> str:
              group["places_left_out_reach_unknown"], group["setting"],
              "complete" if group["count_complete"] else "incomplete: " + "; ".join(group["count_gaps"])]
             for group in record["groups"] if group["places_left_out"]))]
+    out += ["## Left out because a limit was reached", "", "Nobody was asked these questions. They say nothing about the "
+            "places.", "", *_table(["Component", "Card", "Limit", "Places", "Questions"], (
+                [row["component"], row["card"], row["limit"], row["places"], row["items"]]
+                for row in record["left_out_by_a_limit"]))]
     out += ["## Places in a language the card does not cover", "", *_table(["Card", "Component", "Places"], (
         [group["card"], group["component"], group["places_language_unsupported"]]
         for group in record["groups"] if group["places_language_unsupported"]))]

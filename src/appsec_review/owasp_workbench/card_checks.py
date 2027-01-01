@@ -7,8 +7,9 @@ sent. Whatever comes back settles the items and changes nothing that was accepte
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -22,7 +23,7 @@ from appsec_review.check_cards.answers import (
 )
 from appsec_review.check_cards.library import Library
 from appsec_review.check_cards.mapping import CardMapping, ProcedureResult, reuse
-from appsec_review.check_cards.selection import Finding, Location, Selection, Settings, select
+from appsec_review.check_cards.selection import Finding, Location, Selection, Settings, limited, select
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.guidance.compose import render_prompt
 from appsec_review.inference import Infer, ReviewModelRequest
@@ -89,6 +90,13 @@ class Asked:
 
 
 @dataclass(frozen=True, slots=True)
+class Asking:
+    """What is really read and sent. The prompts name no component, so an answer holds for every owner of the source."""
+    selection: Selection  # each piece of source once, with the items that are open for any of its owners
+    owners: Mapping[str, tuple[str, ...]]  # the places, one for each component, that an entry of it stands for
+
+
+@dataclass(frozen=True)
 class Plan:
     """What the cards ask in one run, before any call is made."""
     library: Library
@@ -105,6 +113,27 @@ class Plan:
 
     def to_ask(self, place: str) -> tuple[str, ...]:
         return tuple(item for item in self.selection.asked(place) if item not in self.settled.get(place, {}))
+
+    @cached_property
+    def once(self) -> Asking:
+        """The places to ask, with source that several components own only once."""
+        shared: dict[tuple, list[Location]] = defaultdict(list)
+        for place in self.selection.locations:
+            if self.to_ask(place.id):
+                shared[place.place, place.source_sha256].append(place)
+        first = {min(place.id for place in places): places for places in shared.values()}
+        stands_for = {place.id: name for name, places in first.items() for place in places}
+        component = {place.id: place.component for place in self.selection.locations if place.id in first}
+        rows: dict[tuple[str, str], Any] = {}
+        for row in self.selection.due:
+            name = stands_for.get(row.subject)
+            if name and row.owner == "inference" and row.item in self.to_ask(row.subject):
+                rows.setdefault((name, row.item), replace(row, subject=name, component=component[name]))
+        order = {item: number for number, item in enumerate(self.library.items)}
+        return Asking(
+            replace(self.selection, locations=tuple(place for place in self.selection.locations if place.id in first),
+                    due=tuple(sorted(rows.values(), key=lambda row: (row.subject, order[row.item])))),
+            {name: tuple(sorted(place.id for place in places)) for name, places in first.items()})
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,8 +215,13 @@ def plan(resolver: EvidenceResolver, library: Library, mapping: CardMapping, cat
          settings: OwaspSettings, packages: Mapping[str, Sequence[Mapping[str, Any]]],
          batch_results: Sequence[Mapping[str, Any]], results: Sequence[Mapping[str, Any]],
          components: Iterable[str] | None = None, reach: Reach | None = None,
-         count_gaps: Mapping[str, Iterable[str]] | None = None, asvs_level: int = 2) -> Plan:
-    """The places, the items due at each and the ones that already have an answer. Makes no model call."""
+         count_gaps: Mapping[str, Iterable[str]] | None = None, asvs_level: int = 2,
+         assessed: Collection[tuple[str, str]] | None = None) -> Plan:
+    """The places, the items due at each and the ones that already have an answer. Makes no model call.
+
+    ``assessed`` holds the (component, control) pairs that the run assesses. When a limit acts, those without an
+    answered control question come first. Without it every control of a card counts as assessed in every component.
+    """
     found = card_places(resolver, library, catalog, components=components, reach=reach)
     asked = control_questions(packages, batch_results, results)
     gaps: dict[str, set[str]] = defaultdict(set)
@@ -199,7 +233,7 @@ def plan(resolver: EvidenceResolver, library: Library, mapping: CardMapping, cat
                 for component, items in asked.items() for item in items
                 if item.result and item.result.get("final_outcome") == "not_satisfied"]
     selection = select(library, found.locations, findings=failures, count_gaps=gaps, settings=Settings(
-        max_locations=settings.check_cards.max_places or None, review_level=asvs_level))
+        review_level=asvs_level))
     by_file: dict[tuple[str, str], list[Asked]] = defaultdict(list)
     for component, items in asked.items():
         for item in items:
@@ -222,6 +256,15 @@ def plan(resolver: EvidenceResolver, library: Library, mapping: CardMapping, cat
         if reused:
             shown[place.id] = tuple(dict.fromkeys(piece for result in accepted.values() for piece in result.shown))
         confirmed |= {(place.id, item) for item, answer in reused.items() if answer.outcome == "problem_found"}
+    if settings.check_cards.max_places:
+        if assessed is None:
+            assessed = {(component, control) for component in {place.component for place in selection.locations}
+                        for item in library.items.values() for control in (*item.controls, *item.partial)}
+        answered = {(component, item.key.split(" ")[0]) for component, items in asked.items() for item in items
+                    if item.state == "answered"}
+        selection = limited(library, selection, settings.check_cards.max_places, answered=settled,
+                            open_controls=set(assessed) - answered,
+                            places_per_control=settings.check_cards.min_places_per_control)
     return Plan(library, found, selection, questions, settled, shown, frozenset(confirmed))
 
 
@@ -391,12 +434,12 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
               profile: Mapping[str, Any], correlation: Mapping[str, str],
               run: Run = lambda work, items: [work(item) for item in items]) -> CardAnswers:
     """Read, seal, ask and settle. ``run`` maps the calls over their inputs, in parallel if the caller wants."""
-    library, selection = todo.library, todo.selection
+    library, selection, owners = todo.library, todo.once.selection, todo.once.owners
     calls = _Calls(repository_root=repository_root, run_root=run_root, infer=infer, profile=profile,
                    correlation=correlation)
     limit = int(profile["max_input_tokens"])
     answers = [answer for found in todo.settled.values() for answer in found.values()]
-    answers += settle_tools(library, selection, {})
+    answers += settle_tools(library, todo.selection, {})
     attempts: list[dict[str, Any]] = []
     receipts: dict[str, None] = {}
     sources: dict[str, dict[str, Any]] = {}
@@ -404,13 +447,21 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
     unread: list[Location] = []
     locations = {place.id: place for place in selection.locations}
 
+    def for_every_owner(given: Iterable[Answer]) -> None:
+        """An answer about the source is one for each component that owns it and asks the item."""
+        answers.extend(replace(answer, subject=owner) for answer in given for owner in owners[answer.subject]
+                       if answer.item in todo.to_ask(owner))
+
     def open_items(place: str, reason: str, detail: str = "") -> None:
-        answers.extend(Answer(library.sha256, place, item, "not_checked", "inference", reason, detail,
-                              source_sha256=locations[place].source_sha256) for item in todo.to_ask(place))
+        for_every_owner(Answer(library.sha256, place, item, "not_checked", "inference", reason, detail,
+                               source_sha256=locations[place].source_sha256) for item in selection.asked(place))
+
+    def same_source(places: Iterable[str]) -> dict[str, Any]:
+        others = {place: [name for name in owners[place] if name != place] for place in places}
+        others = {place: names for place, names in others.items() if names}
+        return {"same_source": others} if others else {}
 
     for place in selection.locations:
-        if not todo.to_ask(place.id):
-            continue
         entry = todo.found.places[place.id]
         try:
             record = resolver.materialize(entry.identity, component_id=place.component, locator=entry.locator)
@@ -422,7 +473,7 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
         last = place.lines[0] + record["excerpt"].count("\n")
         sources[place.id] = {"path": place.path, "lines": [place.lines[0], min(last, place.lines[1])],
                              "function": entry.function, "source": _numbered(record["excerpt"], place.lines[0])}
-        known = assessor_reading(run_root, place.id, todo.questions.get(place.id, ()))
+        known = assessor_reading(run_root, place.id, questions_at(todo, place.id))
         if known:
             read[place.id] = known
         else:
@@ -452,7 +503,7 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
         sealed = calls.seal("free_reading", name, {
             "state": state, "model": str(profile["model"]),
             "places": {place: {**sources[place], "source_sha256": locations[place].source_sha256, "findings": found}
-                       for place, found in rows.items()}})
+                       for place, found in rows.items()}, **same_source(rows)})
         return places, state, sealed, set(rows), made
 
     for places, state, sealed, done, made in run(read_freely, groups):
@@ -471,9 +522,8 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
     # The guidance and the frame of the task share the input limit with the checklist.
     frame = estimate_tokens(calls.request("checklist", "size", {"mode": "checklist", "checklist": "", "places": []}))
     questions, unasked = build_questions(library, selection, evidence, BatchLimits(
-        max_output_tokens=int(profile["max_output_tokens"]), max_input_tokens=max(1, limit - frame)),
-        answered=todo.answered)
-    answers += unasked
+        max_output_tokens=int(profile["max_output_tokens"]), max_input_tokens=max(1, limit - frame)))
+    for_every_owner(unasked)
 
     def put(question: Question) -> tuple[Question, Any, str, str, list[dict[str, Any]]]:
         places = {name: part.location.id for name, part in question.parts.items()}
@@ -486,7 +536,7 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
             "state": state, "model": str(profile["model"]), "question_sha256": hashlib.sha256(
                 question.text.encode()).hexdigest(), "card_release_sha256": question.release, "places": places,
             "readings": {place: {"sha256": read[place][0].sha256, "receipts": list(read[place][1])}
-                         for place in places.values()}, "reply": reply})
+                         for place in places.values()}, **same_source(places.values()), "reply": reply})
         return question, reply, state, sealed, made
 
     missing: list[str] = []
@@ -496,7 +546,7 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
         attempts += made
         receipts[sealed] = None
         done = settle(question, reply, state)
-        answers += done.answers
+        for_every_owner(done.answers)
         missing += done.anything_else_missing
         unmatched += len(done.unmatched)
         for place, concerns in done.anything_else.items():
@@ -515,11 +565,14 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
                            "summary": item["summary"]} for item in json.loads(
                                (run_root / receipt).read_text(encoding="utf-8"))["places"][place]["findings"]]
     notes.sort(key=lambda item: (item["place"], item["from"], item["lines"], item["summary"]))
-    findings = tuple(Finding(f"card-note-{digest(note)[:16]}", "owasp_check_cards", component=locations[note["place"]].component,
-                             path=locations[note["place"]].path, lines=tuple(note["lines"]),
-                             saw_cards=note["from"] == "checklist") for note in notes)
-    shown = {place: (*todo.shown.get(place, ()), *(evidence[place].shown if place in evidence else ()))
-             for place in {*todo.shown, *evidence}}
+    component_of = {place.id: place.component for place in todo.selection.locations}
+    findings = tuple(Finding(f"card-note-{digest({**note, 'place': owner})[:16]}", "owasp_check_cards",
+                             component=component_of[owner], path=locations[note["place"]].path,
+                             lines=tuple(note["lines"]), saw_cards=note["from"] == "checklist")
+                     for note in notes for owner in owners[note["place"]])
+    notes = [{**note, "components": sorted({component_of[owner] for owner in owners[note["place"]]})} for note in notes]
+    shown_now = {owner: given.shown for place, given in evidence.items() for owner in owners[place]}
+    shown = {place: (*todo.shown.get(place, ()), *shown_now.get(place, ())) for place in {*todo.shown, *shown_now}}
     result = CardAnswers(
         tuple(answers), shown, findings, tuple(notes), tuple(sorted(set(missing))), unmatched, tuple(attempts),
         tuple(receipts), {"free_readings": len(groups), "checklists": len(questions),
@@ -528,6 +581,11 @@ def ask_cards(todo: Plan, *, repository_root: Path, run_root: Path, resolver: Ev
                           "places_read_freely": sum(1 for _, sealed in read.values() if sealed[0] in receipts)})
     check_read_first(run_root, result.receipts)
     return result
+
+
+def questions_at(todo: Plan, place: str) -> list[Asked]:
+    """The control questions that cover a piece of source, of every component that owns it."""
+    return [asked for owner in todo.once.owners[place] for asked in todo.questions.get(owner, ())]
 
 
 def check_read_first(run_root: Path, receipts: Iterable[str]) -> None:
