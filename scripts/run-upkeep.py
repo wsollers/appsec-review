@@ -416,22 +416,27 @@ def copied_sources(folder: Path) -> Path | None:
     return copied_sources(folder.parent) if folder != folder.parent else None
 
 
-def own_version(path: Path) -> Path | None:
+@cache
+def lines_in(path: Path) -> frozenset[str] | None:
+    """The lines of a file of this checkout; read once, because reading it takes long if it is on a Windows disk."""
+    return frozenset(path.read_text(encoding="utf-8", errors="replace").splitlines()) if path.is_file() else None
+
+
+def own_version(path: Path) -> frozenset[str] | None:
     """This checkout's version of a file from the docs, sources or tests of a copy of this repository."""
     top = copied_sources(path.parent)
     if top is None or path.suffix == ".toml":
         return None
     rel = path.relative_to(top)
-    return OWN_CHECKOUT / rel if rel.parts[0] in {"docs", "src", "tests"} and (OWN_CHECKOUT / rel).is_file() else None
+    return lines_in(OWN_CHECKOUT / rel) if rel.parts[0] in {"docs", "src", "tests"} else None
 
 
-def without_examples(path: Path, own: Path) -> Iterator[str]:
+def without_examples(path: Path, known: frozenset[str]) -> Iterator[str]:
     """The run IDs in a file, except the examples this repository itself has in it.
 
     An ID is an example only if its whole line stands in this checkout's version too and nothing in front of it
     looks like the place of a run. Anything else may be a run that somebody uses.
     """
-    known = set(own.read_text(encoding="utf-8", errors="replace").splitlines())
     before = ""
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         for match in RUN_ID.finditer(line):
@@ -450,7 +455,7 @@ def run_ids_below(root: Path) -> Iterator[tuple[str, Path]]:
         try:
             if path.is_symlink():
                 text += f" {os.readlink(path)} {os.path.realpath(path)}"
-            elif path.is_file() and (own := own_version(path)):
+            elif path.is_file() and (own := own_version(path)) is not None:
                 text += " ".join(["", *without_examples(path, own)])
             elif path.is_file():
                 info = path.stat()
