@@ -26,7 +26,7 @@ from appsec_review.review.team_contracts import (
 )
 from tests.config_support import toml_document
 
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "12afea772e200ff6d43e037b999873f3affcca8fff256fbc24da4614321d8cd1"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "12267e69e32d0df4491a52849d41ded9eb9910b9fa27c50779bb2cd0e1e95dc5"
 
 
 def _raw_inference_settings() -> dict:

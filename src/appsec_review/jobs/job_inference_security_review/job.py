@@ -112,6 +112,7 @@ from appsec_review.review.lead_first_check import (
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
 from appsec_review.review.lead_gate import gate_leads
+from appsec_review.review.lead_third_look import load_third_look_guidance
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, SharedArtifacts
 from appsec_review.review.lead_triage import (
     assessments_from_document, disabled_document, handoff_summary, load_triage_guidance,
@@ -905,6 +906,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             (would_admit if check else admitted)[lead.observation_id] = admission_reasons(lead, policy)
         guidance = load_first_check_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
+        third = {}
+        if settings.first_check.third_look:
+            third_guidance = load_third_look_guidance(repo(unit))
+            pin_bundle(unit.job.run_root, third_guidance.bundle, files={"prompt.md": third_guidance.text})
+            third = {"third_guidance": third_guidance,
+                     "third_profile": settings.models[settings.first_check.third_look_profile]}
         sources = AcceptedLookSources(
             core, settings=settings.first_check, job_id=JOB_ID,
             secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
@@ -914,7 +921,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                guidance=guidance, vetting=unit.job.config.vetting,
                                total=ScoringTotal(unit.job.run_root, settings.first_check.max_questions, unit.job.events.write),
                                on_estimate=lambda estimate: unit.job.events.write(
-                                   "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **turn)
+                                   "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **third, **turn)
 
     def triaged_collection(unit: UnitContext, scope: AcceptedScope):
         """The lead collection with the triage step's assessed severities (the scanner's own when triage is off) and

@@ -742,6 +742,9 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         for name in ("max_setup_bytes", "max_context_setup_bytes"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]
+        if not settings.first_check.third_look:
+            for name in [name for name in document["first_check"] if name.startswith("third_look")]:
+                del document["first_check"][name]
         if settings.first_check.check_admitted == "none":
             del document["first_check"]["check_admitted"]
     judge = settings.roles.get(Role.ADJUDICATION_JUDGE)
@@ -1182,6 +1185,13 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     if first_check.enabled and models[first_check.model_profile].max_queries != 0:
         raise ValueError(f"{_PREFIX}.models.{first_check.model_profile}.max_queries must be 0: the first check "
                          "grants no retrieval")
+    if first_check.enabled and first_check.third_look:
+        name = first_check.third_look_profile
+        if name not in models:
+            raise ValueError(f"{_PREFIX}.first_check.third_look_profile names an unconfigured model profile: {name}")
+        if models[name].max_queries != 0:
+            raise ValueError(f"{_PREFIX}.models.{name}.max_queries must be 0: the third look asks for source in its "
+                             "answer")
     pre_vetting = PreVettingSettings.from_mapping(settings.get("pre_vetting"), f"{_PREFIX}.pre_vetting")
     if "pre_vetting" in settings:
         if pre_vetting.model_profile not in models:

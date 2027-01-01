@@ -190,7 +190,7 @@ leaves it open, a range:
 | `true_but_harmless_not_admitted` | the report is right, nothing follows from it, and the rating is below the setting; or `admit_true_but_harmless = false` while all levels are vetted | `not_admitted`, `residual_coverage: first_check_true_but_harmless` |
 | `does_not_look_real` | the evidence shown speaks against it; for a serious report two conversations say so | `not_admitted`, `residual_coverage: first_check_does_not_look_real` |
 | `does_not_look_real_admitted` | the same, with `admit_not_real = true` | admitted with the reason `first_check_does_not_look_real` |
-| `undecided` | still "needs more context" after the second look | admitted with the reason `first_check_undecided`, and a gap |
+| `undecided` | still "needs more context" after the last look | admitted with the reason `first_check_undecided`, and a gap; while `[vetting] severities` leaves a level out, [`third_look_undecided`](#the-third-look) decides |
 | `no_source` | the lead points at no source text, and its record does not settle it | admitted with the reason `first_check_no_source`, and a gap |
 | `undecided_not_admitted` | undecided although the lead's own function was shown whole, with `admit_undecided = false` | `not_admitted`, `residual_coverage: first_check_undecided`, and a gap |
 | `unchecked` | no usable answer, no second answer where "does not look real" needs one, or the source could not be read | admitted with the reason `first_check_unchecked`, and a gap that names the cause |
@@ -200,13 +200,14 @@ leaves it open, a range:
 
 While `[vetting] severities` leaves a level out, only leads with a valid rating get a package. So `undecided`, `no_source`,
 `unchecked` and `admitted_unrated` are then what the first check itself says of a lead, and one without a rating ends as
-`not_scored`. That includes the exploration reserve. Only two kinds get a package without a rating: a KEV-listed lead,
-because it is never rated below high, and one about a password or key that lies open.
+`not_scored`. That includes the exploration reserve. Only three kinds get a package without a rating: a KEV-listed lead,
+because it is never rated below high, one about a password or key that lies open, and one that stays undecided after the
+third look, with `third_look_undecided = "review"`.
 
 **Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record.
-A restart asks again only if there was no usable answer, for example after an outage. "Needs more context" on both looks is an
-answer: it is stored, and a restart with the same evidence, instructions and model takes it over without a new question. The
-gap `first_check_undecided` gives the number of such leads. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
+A restart asks again only if there was no usable answer, for example after an outage. "Needs more context" is an
+answer: every look is stored, and a restart with the same evidence, instructions and model takes it over without a new question. What
+happens to a lead that stays undecided after the [third look](#the-third-look) is a setting, and the gaps give the numbers. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
 its score, is listed in the reports, and waits: it gets no package, and no model is asked about the missing fact or the file.
 [`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches the first two, and
 `allow_files_not_built` the third.
@@ -267,7 +268,31 @@ can return null, the other functions that set a member. What gives a value used 
 nothing to do with the line isn't shown. `called_before` in the request says for each of them on which line it is called, why it
 is there and how sure the link is. When several definitions fit, none is shown, and the request names the candidates. The first
 look has `max_setup_bytes` for this, with `max_setup_lines` per function, and the second one `max_context_setup_bytes`; 0 turns it off. What didn't
-fit or wasn't found is in `not_shown`. The estimate printed before the check counts the first looks and second opinions, not the second looks.
+fit or wasn't found is in `not_shown`. The estimate printed before the check counts the first looks and second opinions, not the second and third looks.
+
+#### The third look
+
+A lead that is still `needs_more_context` gets a third look ([`review/lead_third_look.py`](../../src/appsec_review/review/lead_third_look.py)).
+Here the model says which fact is missing and asks for source itself: up to `third_look_reads` lookups per round, by place
+or by name, as `read_source` offers them to the review teams. A name gives its definitions and the lines that use it, so it also finds
+callers. The next request shows the results, up to `third_look_bytes` per round. After `third_look_rounds` requests it has to answer.
+One request holds `third_look_batch_size` leads, and the model is `models.third_look`. Refusals, retries, the outage model
+and second opinions work as in the first look. In the telemetry the calls have their own row, `lead_third_look`.
+
+A lead that is undecided even then isn't dropped. Its row has the missing fact in `missing`, and
+`third_look_undecided` decides what happens to it:
+
+- `"review"` (the default): it goes to the full review if its scanner's own severity is vetted or unknown. `undecided_review` is
+  true in its row.
+- `"hold"`: it is held as `not_scored`.
+
+A lead with a lower severity is held either way. The gaps of the job give both numbers, and the document has them as
+`counts.undecided_to_review` and `counts.undecided_held`. Leads that are known to be exploited or about an open password or key go on as
+before. With `[vetting] reachable_only`, an undecided lead that goes on is still checked for a route from untrusted input.
+
+A call that failed or was refused is never "undecided", and an answer that only declines the work counts as refused. It is asked again or goes to the other model. After that the lead is
+`unchecked` with the cause, and a restart asks about it again. `third_look = false` turns this look off. Then a lead that two
+looks left open is held without a rating.
 
 A failed batch is split down to single leads, and a missing, repeated, invalid or uncited item is asked again. Only
 then is the lead `unchecked`; it is never recorded as `does_not_look_real`. A rate limit is waited out and is not a
@@ -385,7 +410,7 @@ The number is what the run asks at most for the leads and claims it knows at tha
   differ between `#if` branches. All other stored answers stay valid.
 - A second opinion counts from the start wherever it is possible, and is taken off again when the first rating needs none.
   When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
-- A second look at a lead counts once the first one asked for more source.
+- A second look at a lead counts once the first one asked for more source. The rounds of the third look don't count.
 - Questions that are repeated after an unusable answer, reachability questions and the severity triage don't count.
 
 The claims of a package are known only after its hunt. So a limit that is too low can stop a run whose hunt is already
@@ -423,8 +448,9 @@ CERT tag asked for (`second_opinions_by_cert_severity`). `critical_types_set_asi
 critical impact, the leads that a model's answer set aside, by state: what a rule that always keeps such types would
 have brought back. A lead with two such CWEs counts under both; `counts.set_aside_critical_type` counts it once, and its
 row names them in `critical_types`. Leads rated by their CVSS score are not part of it. The run log has the same numbers
-(`INFERENCE_REVIEW_LEADS_FIRST_CHECKED`). Model calls, tokens and cost appear under the task
-`lead_first_check`, apart from the severity turns.
+(`INFERENCE_REVIEW_LEADS_FIRST_CHECKED`). Model calls, tokens and cost appear under the tasks
+`lead_first_check` and `lead_third_look`, apart from the severity turns. `third_looks`, `third_looks_settled` and
+`third_looks_failed` count the leads of the third look.
 
 The run-owned `lead-triage.json` artifact records every deterministic decision, bounded model batch,
 request hash, attempt, result, unresolved gap, pinned guidance identity, model profile, and catalog
@@ -498,7 +524,7 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
   `budget` are worth a rerun; for `request_too_large` lower the line bounds or raise the profile's input limit; for
   `missing_item`, `duplicate_item`, `invalid_item`, `uncited_item`, `unbacked_rating` (a rating below the setting
   that names no shown source line), `invalid_output`, `refused` and `model_token_limit` inspect the recorded attempts;
-- `first_check_undecided:needs_more_context`: the second look was not enough;
+- `first_check_undecided:needs_more_context`: the last look was not enough; the row's `missing` names the fact;
 - `first_check_undecided:no_further_source`: the accepted evidence holds no more source for this lead;
 - `first_check_undecided:own_code_not_whole`: not all of the lead's own code could be shown, so the answer can't set the lead aside.
   A higher input limit of the profile helps;

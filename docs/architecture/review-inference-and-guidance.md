@@ -199,7 +199,7 @@ strategy/persona pairs over consolidated sibling-operation packages (`max_operat
 unclamped multi-wave `hunt_plan` areas), while Lead packages consolidate up to `max_leads_per_package = 16`
 after parallel `lead_triage` (`binary-hardening-rules/1` + YAML/HCL/Dockerfile/JSON
 manifest excerpts) and the first check of every lead in scope
-(`lead_first_check`; see [Lead severity triage](../operations/lead-severity-triage.md)). Selected judges see anonymized red/blue positions. Their verdicts and cited
+(`lead_first_check`, and `lead_third_look` for the leads it leaves open; see [Lead severity triage](../operations/lead-severity-triage.md)). Selected judges see anonymized red/blue positions. Their verdicts and cited
 relations are retained, but judges do not set claim state.
 
 [Deterministic adjudication](../../src/appsec_review/review/adjudication.py) counts only

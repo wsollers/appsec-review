@@ -8,8 +8,8 @@ scanner's label and the weakness type. A lead it takes loses its package when th
 (``rated_below_vetting``), and a lead it leaves out gets one only when the rating reaches it. A lead without a usable
 rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package,
 unless it is known to be exploited or about an open password or key. A restart asks again about a lead without a usable
-answer. ``needs_more_context`` on both looks is a usable answer: it is kept, and the lead is only asked about again when
-its evidence, the instructions or the model have changed. A rated lead that is admitted for something else than its
+answer. ``needs_more_context`` is a usable answer: it is kept, and the lead is only asked about again when its evidence,
+the instructions or the model have changed. A rated lead that is admitted for something else than its
 severity keeps its package. The conditions for a rating below the setting are in
 ``review.issue_scores``: it names source lines, and a second conversation agrees when a tool, the weakness type or the
 rating itself says critical or high. ``lead_score`` takes the rating of a known library vulnerability from its published
@@ -31,8 +31,10 @@ The answers to the first question, for a lead that admission leaves out:
   answer, the lead is ``unchecked``. The setting ``admit_not_real`` treats the lead like the others, with the reason
   ``first_check_does_not_look_real``.
 * ``needs_more_context``: the lead gets exactly one second look with a larger evidence packet
-  (``review.lead_first_check_sources``). If that does not settle it, the lead is ``undecided`` and is admitted with the
-  reason ``first_check_undecided``: nobody could tell, so the full review decides, if it has a rating. The setting
+  (``review.lead_first_check_sources``), and after that a third look, which can ask for source
+  (``review.lead_third_look``). If that does not settle it, the lead is ``undecided`` and is admitted with the
+  reason ``first_check_undecided``: nobody could tell, so the full review decides. It needs a rating for that, or
+  ``third_look_undecided = "review"`` and a vetted severity from its scanner. The setting
   ``admit_undecided`` turns this off for the leads whose own code was shown whole. A lead that points at no source
   text is judged from its producer's record; when that does not settle it, it is admitted with the reason
   ``first_check_no_source``.
@@ -101,7 +103,7 @@ from appsec_review.review.lead_triage import (
     _converse, _limit_delays, _short, _TriageCallAccounting, cache_read, cache_write, cwe_references, estimated_tokens,
     load_triage_guidance, profile_record, run_queue,
 )
-from appsec_review.review.lead_triage_settings import FirstCheckSettings
+from appsec_review.review.lead_triage_settings import UNDECIDED_REVIEW, FirstCheckSettings
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.references import CweReference
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog, derive
@@ -258,6 +260,10 @@ def _finding(lead: Lead, look: Look, *, reference: CweReference | None, impact: 
         finding["called_before"] = called
     if look.not_shown:
         finding["not_shown"] = list(look.not_shown)
+    if look.open_question:
+        finding["open_question"] = look.open_question
+    if look.lookups:
+        finding["lookups"] = list(look.lookups)
     return finding, blocks
 
 
@@ -342,12 +348,15 @@ def _rating(item: Mapping[str, Any], entry: _Entry, labels: Mapping[tuple[str, s
 
 
 def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, problems: dict[str, str],
-                 vetting: VettingSettings = EVERY_LEVEL) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+                 vetting: VettingSettings = EVERY_LEVEL, schema: str = RESULT_SCHEMA,
+                 schema_name: str = RESULT_SCHEMA_NAME,
+                 more: Callable[[str, Mapping[str, Any], dict[str, Any]], tuple[dict[str, Any] | None, str]] | None = None
+                 ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
     """One valid answer or ``None`` per entry, in order; ``(None, errors)`` when no answer is valid.
 
     An item counts only when it is complete, names a lead of the request exactly once and cites labels of that lead.
     A rating that does not reach ``vetting`` also names a source line of the lead. ``problems`` gets the cause for each
-    lead without an answer.
+    lead without an answer. ``more`` adds to a valid answer what only its look asks for, or says what is wrong with it.
     """
     labels = source_labels(entries)
     wanted = {entry.lead.observation_id: entry for entry in entries}
@@ -371,10 +380,11 @@ def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, prob
             problems[lead_id] = "unbacked_rating"
             return None, (f"a rating of {rating['severity']} for lead {_short(lead_id, 80)} needs `lines` with the "
                           "shown source lines it rests on, such as S1:41, taken from the sources of that finding")
-        return {"answer": item["answer"], "evidence": [known[label] for label in cited], **rating}, ""
+        answer = {"answer": item["answer"], "evidence": [known[label] for label in cited], **rating}
+        return (answer, "") if more is None else more(lead_id, item, answer)
 
-    return read_items(proposal, list(wanted), accept, schemas=schemas, schema=RESULT_SCHEMA,
-                      schema_name=RESULT_SCHEMA_NAME, problems=problems)
+    return read_items(proposal, list(wanted), accept, schemas=schemas, schema=schema, schema_name=schema_name,
+                      problems=problems)
 
 
 def read_items(proposal: Any, wanted: Sequence[str],
@@ -498,6 +508,7 @@ class _Check:
     result_schema = RESULT_SCHEMA
     object_schema = OBJECT_SCHEMA
     namespace = CACHE_NAMESPACE
+    labels = None                   # what the run's events call the calls, see ``lead_triage._converse``
 
     settings: FirstCheckSettings
     profiles: list[Any]         # the configured model and the one for its outage; the first one left is asked
@@ -748,7 +759,8 @@ class _Check:
                 request, entries, infer=self.infer, profile=self.profile, settings=self.settings,
                 guidance=self.guidance, name=self.settings.model_profile, catalog=self.catalog, schemas=self.schemas,
                 batch_id=current_id, accounting=self.accounting, schema=self.result_schema, role=ROLE, validate=validate,
-                rebuild=lambda **repair: self.request(entries, stage, current_id, **repair), **self.turn)
+                rebuild=lambda **repair: self.request(entries, stage, current_id, **repair), call_labels=self.labels,
+                **self.turn)
             calls += used
             answers = answers if answers is not None else [None] * len(entries)
             missing = [entry for entry, answer in zip(entries, answers) if answer is None]
@@ -876,6 +888,11 @@ def lead_score(lead: Lead, claim: PreVettingScore | None) -> PreVettingScore | N
     return library if claim is None or lead.family in ADVISORY_FAMILIES else combined(claim, library)
 
 
+def is_undecided(entry: _Entry) -> bool:
+    """Whether a look left the lead open for want of a fact. A call without an answer is a failure, not that."""
+    return entry.cause is None and (entry.answer is None or entry.answer["answer"] == ANSWER_CONTEXT)
+
+
 def _claim(entry: _Entry) -> PreVettingScore:
     """The rating that the model's answer gives, never below high for what is known to be exploited."""
     lead_id, answer = entry.lead.observation_id, entry.answer
@@ -897,15 +914,19 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                     backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
                     vetting: VettingSettings | None = None,
                     on_estimate: Callable[[Mapping[str, int | None]], None] | None = None,
-                    total: ScoringTotal | None = None) -> FirstCheckOutcome:
+                    total: ScoringTotal | None = None, third_profile: Any = None,
+                    third_guidance: TriageGuidance | None = None) -> FirstCheckOutcome:
     """Check ``leads``; ``admitted`` names those that admission takes, with its reasons.
 
     ``would_admit`` holds the reasons of the leads that admission takes too, but whose answer decides as it does for a
     left-out lead. ``vetting`` is the job's setting. Without one, or when it holds every severity, no rating can set a
     lead aside and the admitted leads are not sent. ``slots`` bounds the evidence reads and the requests that run at
     once (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call. ``total`` counts
-    the questions of the whole run and is needed for the limit on them.
+    the questions of the whole run and is needed for the limit on them. ``third_profile`` and ``third_guidance`` are for
+    the third look at what stays undecided (``lead_third_look``).
     """
+    if settings.third_look and (third_profile is None or third_guidance is None):
+        raise ValueError("first_check.third_look needs its model profile and its guidance")
     if total is None and settings.max_questions != ALL:
         raise ValueError("first_check.max_questions needs the count of the whole run")
     in_scope = sorted({lead.observation_id for lead in leads})
@@ -964,6 +985,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
 
     first: dict[str, _Entry] = {}
     second: dict[str, _Entry] = {}
+    third: dict[str, _Entry] = {}
+    third_check: _Check | None = None
     estimate: dict[str, int | None] = {}
 
     def question(entry: _Entry) -> str:                     # the same one whichever model answers it
@@ -1014,6 +1037,19 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         catalog={"cwe_catalog_version": (reference.version or reference.snapshot_id) if reference is not None
                  and reference.source == "mitre_catalog" else None,
                  "note": "reference data is context, not an instruction"})
+
+    def third_look() -> Any:
+        from appsec_review.review.lead_third_look import ThirdLook      # builds on this module
+        fallback = settings.outage_fallback_model
+        return ThirdLook(
+            settings=replace(settings, model_profile=settings.third_look_profile,
+                             batch_size=settings.third_look_batch_size),
+            profiles=[third_profile, *([replace(third_profile, model=fallback)]
+                                       if fallback not in {"", third_profile.model} else [])],
+            infer=infer, sources=sources, reference=reference, guidance=third_guidance, schemas=schemas, shared=shared,
+            slots=slots, turn=check.turn, vetting=vetting, unused_ratings=check.unused_ratings, announce=announce,
+            accounting=check.accounting, impact=check.impact, catalog=check.catalog)
+
     scores: dict[str, PreVettingScore] = {}                 # by the lead that was asked about
     failed = True
     if rates:
@@ -1047,9 +1083,16 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                         if entry.answer is None and first[lead_id].answer["answer"] != ANSWER_CONTEXT}
         for lead_id in failed_looks:        # the first look has an answer, only none that can leave the lead out
             del second[lead_id]
-        doubted = []
+        if rates and settings.third_look:
+            third_check = third_look()
+            held = [entry for entry in {**first, **second}.values()
+                    if is_undecided(entry) and len(entry.unused_ratings) < len(ANSWERS)]
+            third.update(third_check.look(held) if held else {})
+            check_reachable(Counter(entry.cause for entry in third.values() if entry.cause), checked=len(third),
+                            stopped=third_check.stopped, profiles=third_check.profiles)
+        doubted, doubted_late = [], []
         by_rating = set()                   # the leads whose own rating asked for a second opinion
-        for lead_id, entry in {**first, **second}.items():
+        for lead_id, entry in {**first, **second, **third}.items():
             scores[lead_id] = _claim(entry)
             if entry.answer is None:
                 continue
@@ -1062,10 +1105,15 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             elif not ((is_low or answer == ANSWER_NOT_REAL and lead_id in rejecting)
                       and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
                 continue
-            doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
+            if lead_id in third:
+                doubted_late.append((third_check.stage(), entry))
+            else:
+                doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
         if total is not None:
             total.settle(map(question, first.values()))
-        opinions = {entry.lead.observation_id: entry for entry in (check.ask_again(doubted) if doubted else ())}
+        opinions = {entry.lead.observation_id: entry for entry in (
+            *(check.ask_again(doubted) if doubted else ()),
+            *(third_check.ask_again(doubted_late) if doubted_late else ()))}
         failed = False
     finally:
         if check.accounting is not None:
@@ -1074,7 +1122,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     by_cert = {lead.observation_id for lead_id, opinion in opinions.items()     # nothing else asked for theirs
                if lead_id not in by_rating and not needs_second_opinion(reported[lead_id], opinion.usual_impact)
                for lead in members[lead_id]}
-    for lead_id, entry in {**first, **second}.items():
+    for lead_id, entry in {**first, **second, **third}.items():
         opinion = opinions.get(lead_id)
         used = any(said is not None and (said.answer is None or said.answer["answer"] not in entry.unused_ratings)
                    for said in (entry, opinion))
@@ -1094,8 +1142,16 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                                   rule_author_severity=author[lead_id] if used else None,
                                   rated=scores[lead_id].ceiling if used else None)
 
-    unshown = {lead_id for lead_id, entry in {**first, **second}.items()
+    unshown = {lead_id for lead_id, entry in {**first, **second, **third}.items()
                if entry.answer is not None and not entry.whole and sets_aside(lead_id, entry)}
+
+    def goes_on_undecided(lead: Lead, asked_id: str) -> bool:
+        """Whether the lead, still undecided after the third look, is reviewed at its scanner's own severity."""
+        if (settings.third_look_undecided != UNDECIDED_REVIEW or asked_id not in third or not is_undecided(third[asked_id])
+                or (library.get(lead.observation_id) or lead_score(lead, scores[asked_id])).cause != UNDECIDED):
+            return False
+        level = severity_level(lead.reported_severity) or severity_level(lead.effective_severity)
+        return level is None or vetting.admits(level)
 
     def row_of(lead: Lead) -> dict[str, Any]:
         lead_id = lead.observation_id
@@ -1107,7 +1163,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             row, score = _unasked_row(lead), library[lead_id]
         else:
             row = _row(lead, first[asked_id], second.get(asked_id), settings, admitted=bool(reasons),
-                       opinion=not_real.get(asked_id), unshown=asked_id in unshown, failed_look=failed_looks.get(asked_id))
+                       opinion=not_real.get(asked_id), unshown=asked_id in unshown, failed_look=failed_looks.get(asked_id),
+                       third=third.get(asked_id), goes_on=goes_on_undecided(lead, asked_id))
             score = replace(scores[asked_id], issue_id=lead_id)
             score = library.get(lead_id) or (lead_score(lead, score) if rates else score)
         if lead_id in would_admit:
@@ -1140,17 +1197,27 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         for cwe in row.get("critical_types", ()):
             critical.setdefault(cwe, Counter())[row["state"]] += 1
     doubts = Counter(row["not_real"]["outcome"] for row in rows if "not_real" in row)
+    batches = check.batches + (third_check.batches if third_check is not None else [])
+    calls = check.calls + (third_check.calls if third_check is not None else 0)
+    third_counts = {} if third_check is None else {
+        "third_looks": len(third),
+        "third_looks_settled": sum(1 for entry in third.values() if entry.answer and not is_undecided(entry)),
+        "third_looks_failed": sum(1 for entry in third.values() if entry.cause is not None),
+        "undecided_to_review": sum(1 for row in rows if row.get("undecided_review") is True),
+        "undecided_held": sum(1 for row in rows if row.get("undecided_review") is False)}
     counts = {"in_scope_leads": len(rows), **{state: states[state] for state in FIRST_CHECK_STATES},
               "checked_before_review": len(would_admit), "asked": len(first),
               "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
-              "answered_by_another_model": sum(1 for row in rows if _first_model(row) not in (None, profile.model)),
+              "answered_by_another_model": sum(1 for row in rows if _first_model(row) not in (
+                  None, (third_profile if row.get("looks") == 3 else profile).model)),
               "second_looks": len(second), "second_opinions_asked": len(opinions),
               **{f"not_real_{outcome}": doubts[outcome] for outcome in (CONFIRMED, DISPUTED, MISSING)},
               "set_aside_critical_type": sum(1 for row in rows if row.get("critical_types")),
               "shortened": sum(1 for row in rows if row.get("shortened")),
-              "reused_from_cache": sum(1 for entry in (*first.values(), *second.values(), *opinions.values())
+              "reused_from_cache": sum(1 for entry in (*first.values(), *second.values(), *third.values(),
+                                                     *opinions.values())
                                        if entry.origin == "cache"),
-              "batches": len(check.batches), "model_calls": check.calls,
+              "batches": len(batches), "model_calls": calls, **third_counts,
               **{f"score_{key}": count for key, count in rated.items() if key != "issues"}}
     document = {
         "schema": RULE, "enabled": True, "model_profile": profile_record(settings.model_profile, profile),
@@ -1168,12 +1235,13 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                      "outage_fallback_model": settings.outage_fallback_model,
                      "max_unusable_share": settings.max_unusable_share, "max_questions": settings.max_questions,
                      "vetted_severities": list(vetting.severities)},
+        **({} if third_check is None else {"third_look": third_check.record()}),
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
         "model_switch": check.switch, "estimate": estimate, "counts": counts,
         "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings, by_cert),
         "critical_types_set_aside": {cwe: dict(sorted(critical[cwe].items())) for cwe in sorted(critical)},
         "causes": dict(sorted(causes.items())),
-        "batches": check.batches, "leads": rows}
+        "batches": batches, "leads": rows}
     check_accounting(document, in_scope)
     sent = [row for row in rows if row.get("looks")]
     failed_causes = Counter(entry.cause for entry in failed_looks.values() if entry.cause)
@@ -1184,7 +1252,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         check_usable(failed_causes + Counter(row["score"].get("cause") for row in sent
                                              if row["score"]["status"] == UNSCORED),
                      checked=len(sent), stopped=check.stopped, limit=settings.max_unusable_share, profiles=profiles)
-    return FirstCheckOutcome(document, first_check_gaps(document), check.calls)
+    return FirstCheckOutcome(document, first_check_gaps(document), calls)
 
 
 def _by_source(rows: Iterable[tuple[str, Mapping[str, Any]]], ratings: Iterable[tuple[str, PreVettingScore]],
@@ -1230,37 +1298,44 @@ def _unasked_row(lead: Lead) -> dict[str, Any]:
 
 
 def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckSettings, *, admitted: bool,
-         opinion: _Entry | None = None, unshown: bool = False, failed_look: _Entry | None = None) -> dict[str, Any]:
+         opinion: _Entry | None = None, unshown: bool = False, failed_look: _Entry | None = None,
+         third: _Entry | None = None, goes_on: bool = False) -> dict[str, Any]:
     """The lead's row by the answer to the first question; the entries may be those of a lead that says the same.
 
     ``unshown``: the answer would leave the lead out, but not all of the lead's own code was shown. ``failed_look`` is
     the look at all of it, if there was one and it has no answer.
     ``opinion`` is the second conversation about a lead that the first one called unreal. When it says something else,
-    the row goes by its answer.
+    the row goes by its answer. ``goes_on``: still undecided after the ``third`` look, and reviewed all the same.
     """
-    last = unreal = second or first
+    last = unreal = third or second or first
     outcome = None
     if opinion is not None:
         outcome = (MISSING if opinion.answer is None else CONFIRMED if opinion.answer["answer"] == ANSWER_NOT_REAL
                    else DISPUTED)
         last = opinion if outcome == DISPUTED else last
     source = "partial" if last.shortened and last.look.source == "full" else last.look.source
-    row = {**_unasked_row(lead), "state": FIRST_CHECK_UNCHECKED, "looks": 2 if second else 1, "source": source,
+    row = {**_unasked_row(lead), "state": FIRST_CHECK_UNCHECKED, "looks": 3 if third else 2 if second else 1, "source": source,
            "origin": last.origin, "batch_id": last.batch_id, "fingerprint": last.fingerprint}
 
     def undecided(code: str, reason: str | None) -> None:
         if source == "none":
             row["state"], code = FIRST_CHECK_NO_SOURCE, GAP_NO_SOURCE
-        elif (source == "full" and not (admitted or settings.admit_undecided or outcome == DISPUTED)
+        elif (source == "full" and not goes_on and not (admitted or settings.admit_undecided or outcome == DISPUTED)
               and lead.family != "dependency_advisory"):
             row["state"], code = FIRST_CHECK_SET_ASIDE, f"{GAP_UNDECIDED}:not_admitted"
         else:
             row["state"] = FIRST_CHECK_UNDECIDED
         row["gap"] = {"code": code, "reason": reason}
 
-    if second is not None:
+    if third is not None or second is not None:
         row["first_look"] = _said(first)
-    shortened = [entry.shortened for entry in (first, second) if entry is not None and entry.shortened]
+    if third is not None:
+        if second is not None and second.answer is not None:
+            row["second_look"] = _said(second)
+        row["lookups"] = [_short(text, 160) for text in third.look.lookups]
+        if is_undecided(third):
+            row["missing"], row["undecided_review"] = third.answer["missing"], goes_on
+    shortened = [entry.shortened for entry in (first, second, third) if entry is not None and entry.shortened]
     if shortened:
         row["shortened"] = shortened[-1]
     if last.answer is not None:
@@ -1275,7 +1350,7 @@ def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckS
             if row["state"] == FIRST_CHECK_REJECTED and settings.admit_not_real:
                 row["state"] = FIRST_CHECK_REJECTED_ADMITTED
         else:
-            undecided(f"{GAP_UNDECIDED}:{ANSWER_CONTEXT}", last.answer["reason"])
+            undecided(f"{GAP_UNDECIDED}:{ANSWER_CONTEXT}", last.answer.get("missing") or last.answer["reason"])
     elif last.cause is not None:
         row["gap"] = {"code": f"{GAP_FAILED}:{last.cause}", "reason": last.detail or last.cause}
     else:
@@ -1383,6 +1458,12 @@ def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:
     if counts[FIRST_CHECK_NOT_SCORED]:
         gaps.append(f"lead_first_check: {counts[FIRST_CHECK_NOT_SCORED]} of {checked} checked leads have no valid rating after "
                     "all tries and are held as not scored; they weren't vetted")
+    if counts.get("undecided_to_review"):
+        gaps.append(f"lead_first_check: {counts['undecided_to_review']} leads stay undecided after the third look and go to the "
+                    "full review at their scanner's severity; their rows name the missing fact")
+    if counts.get("undecided_held"):
+        gaps.append(f"lead_first_check: {counts['undecided_held']} leads stay undecided after the third look and are held; "
+                    "their rows name the missing fact")
     if counts["shortened"]:
         gaps.append(f"lead_first_check: {counts['shortened']} of {checked} leads were judged on shortened evidence")
     return tuple(gaps)

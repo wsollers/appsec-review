@@ -2997,6 +2997,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |
+| `settings.first_check.third_look` | `true` | coverage | true/false; absent in an older run means `false` |
+| `settings.first_check.third_look_batch_size` | `1` | coverage | leads per request |
+| `settings.first_check.third_look_bytes` | `24576` | coverage | source shown per round |
+| `settings.first_check.third_look_profile` | `third_look` | coverage | name of a `settings.models` profile |
+| `settings.first_check.third_look_reads` | `4` | coverage | lookups per round |
+| `settings.first_check.third_look_rounds` | `4` | coverage | requests per lead |
+| `settings.first_check.third_look_undecided` | `review` | coverage | `review` or `hold` |
 | `settings.hunting.agents` | `4` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_files` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_functions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -3027,6 +3034,15 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.planner.max_queries` | `0` | coverage | 0..1000 |
 | `settings.models.planner.max_turns` | `2` | coverage | 1..1000; cross-field checks apply |
 | `settings.models.planner.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
+| `settings.models.third_look.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
+| `settings.models.third_look.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.models.third_look.max_queries` | `0` | coverage | must stay 0 |
+| `settings.models.third_look.max_turns` | `1` | coverage | 1..1000; cross-field checks apply |
+| `settings.models.third_look.model` | `claude-haiku-5-5` | coverage | a model of the provider |
+| `settings.models.third_look.provider` | `claude-cli` | coverage | a registered provider |
+| `settings.models.third_look.reasoning` | `medium` | coverage | an effort the model supports |
+| `settings.models.third_look.thinking_min_output_tokens` | `4096` | coverage | cross-field checks apply |
+| `settings.models.third_look.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.models.triage.max_input_tokens` | `64000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.triage.max_output_tokens` | `16000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.models.triage.max_queries` | `0` | coverage | 0..1000 |

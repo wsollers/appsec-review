@@ -392,6 +392,7 @@ _SEPARATE_ANSWERS: Mapping[str, tuple[str, ...]] = {
     "appsec-review/club-blue-challenge/1": ("challenges",),
     "appsec-review/lead-triage-result/1": ("items",),
     "appsec-review/lead-first-check-result/1": ("items",),
+    "appsec-review/lead-third-look-result/1": ("items",),
     "appsec-review/reach-judgment-result/1": ("items",),
     "appsec-review/pre-vetting-score-result/1": ("items",),
     "appsec-review/club-quick-look-result/1": ("items",),
@@ -578,7 +579,7 @@ def only_declines(answer: Any) -> bool:
     remark changes nothing; anywhere else a sentence of another kind makes the text an answer. An answer with a verdict
     needs an explicit refusal.
     """
-    if isinstance(answer, Mapping) and answer.get("evidence_requests"):
+    if isinstance(answer, Mapping) and (answer.get("evidence_requests") or answer.get("reads")):
         return False
     verdicts = ([answer[key] for key in _VERDICT_KEYS if isinstance(answer.get(key), str)]
                 if isinstance(answer, Mapping) else [])

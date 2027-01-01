@@ -858,6 +858,32 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
+## roles lead_third_looker
+
+Jobs: `job_inference_security_review`.
+
+```json
+{
+  "lens": "skeptical",
+  "output_schema": "lead-third-look-result",
+  "outputs": [],
+  "path": "pipeline/prompt-fragments/roles/lead_third_looker.md",
+  "prohibited": [
+    "accept_claim",
+    "execute_code",
+    "override_score",
+    "propose_claim",
+    "read_target_guidance",
+    "refute_claim",
+    "request_unlisted_tool",
+    "set_claim_state",
+    "widen_scope"
+  ],
+  "responsibility": "Decide the scanner leads that the first two looks left undecided, after naming the missing fact and reading the source that holds it.",
+  "tools": []
+}
+```
+
 ## roles lead_triager
 
 Jobs: `job_inference_security_review`.

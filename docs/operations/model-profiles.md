@@ -95,7 +95,7 @@ fallback or Claude CLI routing in any of the three uniform comparison profiles.
 
 All three files override all configured model slots, not just inference discovery: target planning,
 post-build assessment, dependency intelligence, OWASP worker and nested reviewer, project-build
-model, inference `default`/`triage`/`first_check`/`planner`/`verifier`, PoC writer and remediation writer/reviewer.
+model, inference `default`/`triage`/`first_check`/`third_look`/`planner`/`verifier`, PoC writer and remediation writer/reviewer.
 `copilot-dev` runs inference `first_check` on `gemini-4-hydrogen` and continues with `claude-haiku-5.5` when that can't
 be reached. In every other profile it stays on Haiku (`claude-haiku-5.5` through `copilot-sdk` in the `copilot-*`
 files). In a uniform profile the
@@ -436,7 +436,7 @@ rejected with a message that names the key. Where a limit takes a time class by 
 | `jobs.job_inference_security_review.settings.roles.<role>` (the role must exist in the base) | `model_profile` (plus `when` and `r3_tiebreak_enabled` on `adjudication_judge`) |
 | `jobs.job_inference_security_review.settings.red_output` | `max_result_bytes`, `max_proposals`, `max_obligations`, `max_taint_paths`, `max_path_nodes`, `max_chain_seeds`, `max_chain_steps`, `max_evidence_refs`, `max_evidence_requests`, `max_gaps`, `max_text_chars` |
 | `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages`, `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries` (each a positive integer or `"all"`), `timeout_seconds`, `stage_stall_seconds`, `page_size` |
-| `jobs.job_inference_security_review.settings.first_check` | `enabled`, `admit_true_but_harmless`, `admit_undecided`, `admit_not_real`, `outage_fallback_model`, `max_unusable_share`, `max_questions`, `check_admitted` (`none`, `assessed`, `all`), `batch_size`, `model_profile`, `max_function_lines`, `max_excerpt_lines`, `max_context_lines`, `max_setup_bytes`, `max_setup_lines`, `max_context_setup_bytes` |
+| `jobs.job_inference_security_review.settings.first_check` | `enabled`, `admit_true_but_harmless`, `admit_undecided`, `admit_not_real`, `outage_fallback_model`, the `third_look*` keys, `max_unusable_share`, `max_questions`, `check_admitted` (`none`, `assessed`, `all`), `batch_size`, `model_profile`, `max_function_lines`, `max_excerpt_lines`, `max_context_lines`, `max_setup_bytes`, `max_setup_lines`, `max_context_setup_bytes` |
 | `jobs.job_inference_security_review.settings.pre_vetting` | `model_profile`, `batch_size` |
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
 | `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64 or `"auto"`, capacity only) |
@@ -479,6 +479,7 @@ than being inferred from this core-family summary.
 | inference review `models.default` | `claude-fable-5-2` | high | 200000 | 64000 | 2400 |
 | inference review `models.triage` | `claude-fable-5-2` | medium | 64000 | 16000 | 900 |
 | inference review `models.first_check` | `claude-haiku-5-5` | medium | 128000 | 32000 | 900 |
+| inference review `models.third_look` | `claude-haiku-5-5` | medium | 128000 | 32000 | 900 |
 | inference review `models.planner` | `claude-fable-5-2` | high | 200000 | 32000 | 2400 |
 | inference review `models.blue` | `claude-sonnet-5-5` | high | 128000 | 32000 | 900 |
 | inference review `models.verifier` | `claude-opus-5-5` | high | 128000 | 32000 | 2400 |

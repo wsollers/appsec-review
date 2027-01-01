@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/inference-security-review/lead-third-look-result.schema.json",
+  "title": "Lead third look result",
+  "description": "The closed reply of one lead_third_looker turn (appsec-review/lead-third-look-result/1). One item per lead of the request. An item that is missing, repeated, invalid or cites a label its finding does not have is no answer: the lead is asked again and is never read as rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lead-third-look-result/1"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lead_id",
+          "answer",
+          "evidence",
+          "lines",
+          "reason",
+          "severity",
+          "ceiling",
+          "missing",
+          "reads"
+        ],
+        "properties": {
+          "lead_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "answer": {
+            "enum": [
+              "looks_real",
+              "true_but_harmless",
+              "does_not_look_real",
+              "needs_more_context"
+            ],
+            "description": "needs_more_context names the missing fact and the source to read for it. A lead that stays undecided is reviewed or held by the setting first_check.third_look_undecided, with the missing fact on record."
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^(O1|A1|R1|S[1-9][0-9]{0,3})$"
+            },
+            "description": "The labels of the supplied evidence the answer rests on: the scanner observation O1, the artifact context A1, the evidence record R1, or the finding's own source blocks S<n>."
+          },
+          "lines": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^S[1-9][0-9]{0,3}:[1-9][0-9]{0,6}$"
+            },
+            "description": "The shown source lines the rating rests on, as source label and line number. Empty only for a lead without sources or with needs_more_context."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info",
+              null
+            ],
+            "description": "How bad the report is if it is true, whatever the answer. The lower end when ceiling is set. Null only with needs_more_context."
+          },
+          "ceiling": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              null
+            ],
+            "description": "The higher level the issue could reach when one fact that is not shown decides. Null for a single rating."
+          },
+          "missing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "The fact that decides the lead and is not shown. Null only with an answer that decides."
+          },
+          "reads": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "line": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "maximum": 9999999
+                },
+                "end_line": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "maximum": 9999999
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            },
+            "description": "The source to show in the next request: a place by path and line, or a name. More than the request allows are left out."
+          }
+        }
+      }
+    }
+  }
+}
