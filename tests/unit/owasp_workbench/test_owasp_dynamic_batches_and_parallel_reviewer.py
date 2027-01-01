@@ -981,6 +981,28 @@ def test_the_batches_of_a_cell_that_dies_are_done_by_the_others(
         [batches[pos]["batch_id"] for pos in range(index, 12, 4)] for index in range(4)]
 
 
+@pytest.mark.parametrize("step", ("validation", "verification"))
+@pytest.mark.parametrize("isolated", (True, False))
+def test_a_cell_worker_limits_its_heaps_before_it_does_anything_else(
+    monkeypatch: pytest.MonkeyPatch, step: str, isolated: bool,
+) -> None:
+    limits: list[int] = []
+    monkeypatch.setattr(owasp_job, "in_isolated_worker", lambda: isolated)
+    monkeypatch.setattr(owasp_job, "limit_malloc_arenas", limits.append)
+
+    class Reached(Exception):
+        pass
+
+    def reached(_units: Any) -> None:
+        raise Reached
+
+    monkeypatch.setattr(owasp_job, "share_answers_with", reached)
+    handler = next(unit.handler for unit in owasp_job.build_job().units if unit.unit_id == f"{step}.{owasp_job.CELLS[0]}")
+    with pytest.raises(Reached):
+        handler(SimpleNamespace())
+    assert limits == ([2] if isolated else [])
+
+
 def test_verify_results_direct_api_ineligible_passthrough_and_error_propagation() -> None:
     """verify_results skips ineligible batches from pool, propagates exceptions, and validates max_workers."""
     from appsec_review.owasp_workbench.engine import verify_results

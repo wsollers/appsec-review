@@ -23,7 +23,7 @@ from appsec_review.jobs.artifacts import (
     OWASP_MODEL_RECEIPTS,
     OWASP_WORKBENCH,
 )
-from appsec_review.jobs.job_owasp_control_assessment import build_job, job as owasp_job
+from appsec_review.jobs.job_owasp_control_assessment import build_job, job as owasp_job, sharing
 from appsec_review.observability.events import EventLog, PipelineLog
 from appsec_review.owasp_workbench import (
     build_applicability,
@@ -743,6 +743,7 @@ def test_w4_lpt_descending_batch_ordering_and_deterministic_publication_order(
         orchestration={"system": "dagster"},
     )
     monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=par_boundary.resolver: _r)
+    monkeypatch.setattr(sharing, "_JOIN_SECONDS", 0)  # The cells run one after the other here.
     val_barrier = threading.Barrier(3, timeout=2.0)
     peak_val_lock = threading.Lock()
     active_val = 0
