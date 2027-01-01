@@ -379,7 +379,7 @@ def open_club_retrieval_core(
 
 def open_club_worker_core(run_root: Path, **options: Any) -> RetrievalCore:
     """``open_club_retrieval_core`` with its lookups in worker processes."""
-    return open_worker_core(run_root, opener=f"{__name__}:{open_club_retrieval_core.__name__}", **options)
+    return open_worker_core(run_root, opener=open_club_retrieval_core, **options)
 
 
 def _open_club_retrieval_core(

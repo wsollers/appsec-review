@@ -37,7 +37,6 @@ from collections import defaultdict, deque
 from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
-import importlib
 import json
 import os
 import re
@@ -3974,22 +3973,12 @@ def _borrow_or_create_pool(
 
 def _shutdown_idle_copilot_daemons() -> None:
     """Shut down any idle Copilot CLI worker-pool daemons immediately after LLM stages finish."""
-    for module_name in (
-        "appsec_review.inference",
-        "appsec_review.inference.copilot_sdk",
-        "appsec_review.inference._copilot_worker",
-    ):
-        try:
-            mod = importlib.import_module(module_name)
-        except ImportError:
-            continue
-        shutdown_fn = getattr(mod, "shutdown_copilot_worker_pool", None)
-        if callable(shutdown_fn):
-            try:
-                shutdown_fn()
-            except Exception:  # noqa: BLE001
-                pass
-            break
+    try:
+        from appsec_review.inference._copilot_worker import shutdown_copilot_worker_pool
+
+        shutdown_copilot_worker_pool()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def requeue_orphaned_claimed_tickets(spool: AtomicMaildirSpool) -> int:

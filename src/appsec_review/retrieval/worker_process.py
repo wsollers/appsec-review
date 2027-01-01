@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import ctypes
 import gc
-from importlib import import_module
 from multiprocessing.connection import Connection
 import os
 from pathlib import Path
@@ -46,11 +45,6 @@ def packed(message: Any) -> bytes:
         return pickle.dumps(message, pickle.HIGHEST_PROTOCOL)
     except TypeError:  # Read-only mappings cannot be sent as they are.
         return pickle.dumps(plain(message), pickle.HIGHEST_PROTOCOL)
-
-
-def resolve(name: str) -> Any:
-    module, _, function = name.partition(":")
-    return getattr(import_module(module), function)
 
 
 def packed_error(error: BaseException) -> list[tuple[Any, ...]]:
@@ -133,12 +127,12 @@ def serve(control_fd: int) -> int:
 
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # The calling process decides when lookups stop.
     control = Connection(control_fd)
-    opener, options = control.recv()
     try:
+        opener, options = control.recv()  # Imports the module of the opener.
         # The scope stays open: digests checked here hold for the workers, which compare every file's
         # identity again at each use.
         with validation_scope(Path(options["run_root"])):
-            core = resolve(opener)(**options)
+            core = opener(**options)
             core.warm_shard_digests()
             core.prepare_routes()
             facts = _facts(core)
@@ -290,11 +284,11 @@ def _answer(core: Any, request: Mapping[str, Any]) -> dict[str, Any]:
               (_QUERY, parent), (_ACTIVE, span), (_WORKER_WAIT_MS, request["waited_ms"]))
     tokens = [(variable, variable.set(value)) for variable, value in values]
     try:
-        name = request["name"]
-        if ":" in name:
-            value = resolve(name)(core, *request["args"], **request["kwargs"])
+        read = pickle.loads(request["read"])  # noqa: S301 - sent by the process that started this one
+        if isinstance(read, str):
+            value = getattr(core, read)(*request["args"], **request["kwargs"])
         else:
-            value = getattr(core, name)(*request["args"], **request["kwargs"])
+            value = read(core, *request["args"], **request["kwargs"])
         reply = {"value": value}
     except Exception as error:  # noqa: BLE001 - the caller gets the same exception
         error.add_note("In the lookup worker:\n" + "".join(traceback.format_tb(error.__traceback__)))

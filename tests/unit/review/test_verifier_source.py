@@ -340,8 +340,7 @@ class GraphCore(Core):
     indexes = ()
 
     def run_read(self, function, *arguments):
-        module, _, name = function.partition(":")
-        assert (module, name) == (verifier_context.__name__, "recorded_calls") and callable(getattr(verifier_context, name))
+        assert function is verifier_context.recorded_calls
         self.asked = arguments
         if self.fails:
             raise self.fails

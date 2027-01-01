@@ -356,7 +356,7 @@ class RecordedCalls:
         if self.core is None or not alternate_cpg_shards(self.core):
             return [], True
         try:
-            return self.core.run_read(f"{__name__}:recorded_calls", direction, *function)
+            return self.core.run_read(recorded_calls, direction, *function)
         except RetrievalGap as gap:
             if getattr(gap, "outcome", "overrun") != "overrun":    # stopped: that says nothing about the code
                 raise

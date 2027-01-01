@@ -26,7 +26,7 @@ def _core(files, sites=(), monkeypatch=None):
     core.warm_shard_digests = core.prepare_graph_lookup = lambda: None
     if sites:
         core.indexes = ()
-        core.run_read = lambda name, *_asked: (list(sites), True)
+        core.run_read = lambda _read, *_asked: (list(sites), True)
         monkeypatch.setattr(module, "alternate_cpg_shards", lambda _core: ("shard",))
     return core
 

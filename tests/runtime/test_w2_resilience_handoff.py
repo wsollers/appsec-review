@@ -538,7 +538,7 @@ def test_citation_strips_raw_coverage_gaps_and_enforces_256kib_ceilings() -> Non
 def test_worker_pool_exits_before_finalize_and_seal_reuses_terminal_obligations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import appsec_review.inference as inf_mod
+    from appsec_review.inference import _copilot_worker
 
     events: list[str] = []
     pool_states_during_finalize: list[tuple[Any, Any, Any]] = []
@@ -546,7 +546,7 @@ def test_worker_pool_exits_before_finalize_and_seal_reuses_terminal_obligations(
     def _fake_shutdown() -> None:
         events.append("copilot_pool_shutdown")
 
-    monkeypatch.setattr(inf_mod, "shutdown_copilot_worker_pool", _fake_shutdown, raising=False)
+    monkeypatch.setattr(_copilot_worker, "shutdown_copilot_worker_pool", _fake_shutdown)
 
     orig_finalize = teams_mod._finalize_streaming_package
 

@@ -368,11 +368,11 @@ def open_lookups_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     from importlib import import_module
 
-    from appsec_review.retrieval.worker_process import resolve
+    from appsec_review.retrieval.worker_process import open_retrieval_core
 
-    def opened(run_root, *, opener="appsec_review.retrieval.worker_process:open_retrieval_core", log=None,
+    def opened(run_root, *, opener=open_retrieval_core, log=None,
                workers_allowed=None, on_lookup=None, stopping=None, **options):
-        return resolve(opener)(run_root, **options)
+        return opener(run_root, **options)
 
     for job in ("job_independent_review_club", "job_inference_security_review"):
         monkeypatch.setattr(import_module(f"appsec_review.jobs.{job}.job"), "open_worker_core", opened)
