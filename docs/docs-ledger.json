@@ -4372,6 +4372,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/independent-review-club/lead-remaining-claims.schema.json",
+      "reason": "Keep lead-remaining-claims.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/independent-review-club/lead-selection.schema.json",
       "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
       "subsystem": "review inference and guidance"
@@ -4492,6 +4500,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/inference-security-review/club-quick-look-result.schema.json",
+      "reason": "Keep club-quick-look-result.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/inference-security-review/common.schema.json",
       "reason": "Keep common.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "review inference and guidance"
@@ -4574,6 +4590,14 @@
       "kind": "schema",
       "path": "docs/schemas/inference-security-review/lead-first-check-result.schema.json",
       "reason": "Keep lead-first-check-result.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/inference-security-review/lead-third-look-result.schema.json",
+      "reason": "Keep lead-third-look-result.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "review inference and guidance"
     },
     {
