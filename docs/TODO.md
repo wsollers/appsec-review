@@ -206,6 +206,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-185 | [Name the identical binary when a debug-symbol lookup finds a duplicate](#t-185-name-the-identical-binary-when-a-debug-symbol-lookup-finds-a-duplicate) | evidence | open |
 | T-186 | [Report gaps of the two older Lean jobs as records](#t-186-report-gaps-of-the-two-older-lean-jobs-as-records) | pipeline | open |
 | T-187 | [Bring the OWASP provider test with 130 rows under ten seconds](#t-187-bring-the-owasp-provider-test-with-130-rows-under-ten-seconds) | review | open |
+| T-188 | [Put the Lean rule files of the finding confirmation in the key of their first job](#t-188-put-the-lean-rule-files-of-the-finding-confirmation-in-the-key-of-their-first-job) | native | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3273,6 +3274,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** find out which of these grows faster than the number of rows, and make that cheaper in the job, which helps a real run too. If nothing does, give the test a smaller `MAX_OUTAGE` and the matching number of rows, and keep the real value covered by a test without the job. Don't raise the time limit.
 - **Done when:** the test passes in clearly less than 10 seconds together with other tests, still loses more answers in a row than the limit allows, and still fails if the job stops for it.
 - **Refs:** `tests/unit/job_owasp_control_assessment/test_provider_outage.py`, `src/appsec_review/stall.py` (`MAX_OUTAGE`), `src/appsec_review/jobs/job_owasp_control_assessment/job.py`.
+
+### T-188 — Put the Lean rule files of the finding confirmation in the key of their first job
+
+- **State:** open
+- **Area:** native
+- **Why:** `test_lean_code.py::test_every_other_file_of_the_lean_code_is_in_a_key` fails since `9aa5466f4`: the five files in `src/appsec_review/lean/confirmation/rules/Rules/` are in no job's key. A job's key covers the code that decides its result, so a change to a file outside it goes unnoticed. No job uses these files yet, so no run is affected. Owner: the Lean project, where this work stopped on 2026-12-31 at the user's request.
+- **Scope:** the five files belong in the key of the job that uses them first, which is the job of T-5329. `lean_code` adds them by itself as soon as a job imports a module of `lean/confirmation/`, so that job only has to have a key and be listed in `KEYED` of the test. Don't add the files to the key of another job, and don't make an exception for them in the test.
+- **Done when:** the test passes unchanged except for the new job in `KEYED`, and a change to one of the five files changes the key of that job and of no other.
+- **Refs:** T-5329, `src/appsec_review/jobs/lean_code.py`, `src/appsec_review/lean/confirmation/rules/Rules/`, `tests/unit/jobs/test_lean_code.py`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
