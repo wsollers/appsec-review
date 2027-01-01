@@ -421,6 +421,30 @@ A joined proposition isn't dismissed, and it isn't checked either. It is listed 
 still says `passed`. `counts.same_claim_as_another` says how many of `counts.not_vetted` these are. If the verifiers refute the
 claim that stands for them, the joined ones have no answer of their own.
 
+#### A limit on what is verified
+
+Without a setting, every claim that passed the gate is verified once. The optional table
+`[jobs.job_inference_security_review.settings.club_verification]` leaves claims out
+([`verification_queue.py`](../../src/appsec_review/review/verification_queue.py)):
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `known_route_only` | `false` | Only claims with a known route from untrusted input. A claim about an open password or key has no such route, so this leaves it out too. |
+| `min_floor` | `""` | Only claims whose lower end of the rating is at least this severe. |
+| `min_ceiling` | `""` | The same for the upper end. |
+| `max_claims` | `0` | At most this many claims. `0` is no limit. |
+
+The claims are taken in this order: a known route before an open one, then the more severe lower end, then the more severe
+upper end, then the id. Claims that say the same count as one, with the best rating and route among them. A claim without a
+rating comes last and reaches no severity.
+
+A claim that is left out isn't dismissed. It is listed under `not_vetted` with the outcome `not_verified_by_choice`, its
+rating and route, and the setting in `left_out_by`. The reports show it as unclear and not verified. One gap counts these
+claims by rating and route, and `counts.not_verified_by_choice` has their number. The ones that say the same stay listed as
+such.
+
+The table needs the ratings, so the job refuses it when `[vetting]` filters nothing.
+
 ### Severity after vetting
 
 Vetting can change the severity. A finding whose final severity doesn't reach the setting stays an ordinary

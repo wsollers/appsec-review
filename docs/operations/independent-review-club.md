@@ -159,7 +159,8 @@ or unusable input (see [`finding-metrics.md`](finding-metrics.md)).
 `downstream_verification.status` is `not_vetted` for a proposition that
 [the filter before verification](../architecture/filtered-issue-stream.md#the-clubs-propositions) set aside, and `reason` says
 why. It is the same for one that [says the same as another](../architecture/filtered-issue-stream.md#the-same-claim-in-other-words)
-and wasn't verified by itself. That says nothing about whether it is real. The summary counts these as `propositions_not_vetted`, not as
+and wasn't verified by itself, or that [the settings left out](../architecture/filtered-issue-stream.md#a-limit-on-what-is-verified).
+That says nothing about whether it is real. The summary counts these as `propositions_not_vetted`, not as
 `propositions_verifier_not_run`.
 
 ## Telemetry and metrics catalog

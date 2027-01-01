@@ -34,6 +34,7 @@ from appsec_review.review.slicing.registry import validate_names as validate_sli
 from appsec_review.review.verifier_models import VerifierSlot, model_family, same_model
 from appsec_review.config.attack_chains import AttackChainSettings
 from appsec_review.config.limits import CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
+from appsec_review.config.vetting import SEVERITY_LEVELS
 
 
 JOB_ID = "job_inference_security_review"
@@ -399,6 +400,33 @@ class PocSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class ClubVerificationSettings:
+    """``settings.club_verification``: which of the club's claims the paid verifiers get (``review.verification_queue``).
+
+    Without the section it is every claim that passed the issue gate. A claim that is left out isn't dismissed: it is
+    reported as not verified, and a gap counts these. The order is a known route from untrusted input first, then the
+    lowest severity the claim may have, then the highest.
+    """
+
+    known_route_only: bool = False      # leave out a claim if it is open whether untrusted input gets there
+    min_floor: str = ""                 # the least lower end of the rating, e.g. "high"; empty: any
+    min_ceiling: str = ""               # the same for the upper end
+    max_claims: int = 0                 # 0: no limit
+
+    @classmethod
+    def from_mapping(cls, value: object, field: str) -> "ClubVerificationSettings":
+        if value is None:
+            return cls()
+        table = _table(value, field, set(), {"known_route_only", "min_floor", "min_ceiling", "max_claims"})
+        for name in ("min_floor", "min_ceiling"):
+            if table.get(name, "") not in ("", *SEVERITY_LEVELS):
+                raise ValueError(f"{field}.{name} must be empty or one of: {', '.join(SEVERITY_LEVELS)}")
+        return cls(_bool(table.get("known_route_only", False), f"{field}.known_route_only"),
+                   table.get("min_floor", ""), table.get("min_ceiling", ""),
+                   _int(table.get("max_claims", 0), f"{field}.max_claims", 0, 100_000))
+
+
+@dataclass(frozen=True, slots=True)
 class VerificationSettings:
     """``settings.verification`` (decision 2).
 
@@ -586,6 +614,9 @@ class InferenceSecurityReviewSettings:
     # distinctness (``settings.verification``, decision 2); both semantic.
     ship_block: ShipBlockSettings = ShipBlockSettings()
     verification: VerificationSettings = VerificationSettings()
+    # Which of the club's claims are verified (``settings.club_verification``); never in the semantic view: it changes
+    # no question, so a limit that is raised later keeps the answers already there. Absent means all.
+    club_verification: ClubVerificationSettings = ClubVerificationSettings()
     # Lead severity triage (``settings.triage``, review/lead_triage.py); semantic. Absent means off.
     triage: TriageSettings = TriageSettings()
     # First check of leads before the full review (``settings.first_check``, review/lead_first_check.py);
@@ -683,6 +714,8 @@ class InferenceSecurityReviewSettings:
             del document["pre_vetting"]
         if self.reach_judgments == ReachJudgmentSettings():
             del document["reach_judgments"]
+        if self.club_verification == ClubVerificationSettings():
+            del document["club_verification"]
         return document
 
 
@@ -712,6 +745,7 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     del document["teams"]["review_teams"]
     del document["result_cache"]
     del document["decision_audit"]
+    document.pop("club_verification", None)
     if not settings.rounds.selective_followup_enabled:
         document["rounds"].pop("selective_followup_enabled", None)
     if not settings.rounds.max_reanalysis_bounces:
@@ -988,7 +1022,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                       {"ranking", "red_output", "ship_block", "verification", "triage", "poc_candidates",
                        "attack_chains", "result_cache", "decision_audit", "source_dispositions",
                        "lead_filters", "warrant_policy", "hunting", "bounded_club", "first_check",
-                       "pre_vetting", "reach_judgments"})
+                       "pre_vetting", "reach_judgments", "club_verification"})
 
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
@@ -1227,6 +1261,8 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         ship_block=ShipBlockSettings.from_mapping(settings.get("ship_block"), f"{_PREFIX}.ship_block",
                                                   known_families=LEAD_FAMILIES),
         verification=verification,
+        club_verification=ClubVerificationSettings.from_mapping(
+            settings.get("club_verification"), f"{_PREFIX}.club_verification"),
         triage=triage,
         first_check=first_check,
         pre_vetting=pre_vetting,

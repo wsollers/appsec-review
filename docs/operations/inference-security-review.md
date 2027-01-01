@@ -281,6 +281,26 @@ cross-lane team slot reclamation and pre-fanout claim deduplication while
 dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
 
+### Fewer verified claims of the club
+
+Every claim of the club that passes `[vetting]` is verified by every independent verifier. That can be the most expensive
+part of a review. `[...settings.club_verification]` limits it, for example in `data/local-exclusions.toml` of the host:
+
+```toml
+[jobs.job_inference_security_review.settings.club_verification]
+known_route_only = true      # a route from untrusted input is known
+min_ceiling = "critical"     # it may be critical
+max_claims = 100             # the first 100 of these
+```
+
+[A limit on what is verified](../architecture/filtered-issue-stream.md#a-limit-on-what-is-verified) has the order and what
+happens to the others. They are reported as not verified.
+
+The table may change between two starts of one run. Only the review job runs again then. With
+[`--recording reuse`](recovery-repair.md#reusing-paid-answers-after-a-restart) since before the first of these starts, a
+claim that was already verified costs nothing again: the limit decides which claims are asked about, not what is asked.
+So a review can start with a small number and get a larger one later. Without recording, all of them are paid for again.
+
 ### Two independent verifiers
 
 `[...settings.verification].independent_verifiers` lists the model profiles that check every claim. Not set

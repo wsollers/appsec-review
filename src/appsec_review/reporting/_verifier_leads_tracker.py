@@ -13,6 +13,8 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.independent_club import count_places
 from appsec_review.review.risk_exceptions import keep_rows
 from appsec_review.review.shown_places import locators_to_show, row_fields, symbols_to_show
+from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
+from appsec_review.review.verification_queue import NOT_CHOSEN
 
 from ._tracker_common import (
     NOT_CHALLENGED,
@@ -763,6 +765,9 @@ def build_verifier_leads_tracker(
             "not_challenged": not_challenged,
             "set_aside_before_verification": sum(1 for r in lead_rows if r["proposition_id"] in downstream.club_set_aside),
             "same_claim_as_another": sum(1 for r in lead_rows if r["proposition_id"] in downstream.club_same_claim),
+            "not_verified_by_choice": sum(
+                1 for r in lead_rows
+                if downstream.club_set_aside.get(r["proposition_id"]) == SAST_SET_ASIDE_PREFIX + NOT_CHOSEN),
             "withdrawn_by_club": sum(len(area["withdrawn"]) for area in withdrawn),
             "asvs_mapped": mapped_cwe_count,
             "asvs_no_exact_link": unlinked_cwe_count,
@@ -813,9 +818,9 @@ def _render_same_claim(row: Mapping[str, Any]) -> str:
     """The lead that was checked in place of this one, or those that this one stands for."""
     if row["represented_by"]:
         return (f'<br><small class="same-claim">Says the same as {_lead_link(row["represented_by"])} in other words. '
-                "Only that one is checked.</small>")
+                "This one isn't checked by itself.</small>")
     if row["stands_for"]:
-        return (f'<br><small class="same-claim">Checked for these as well, which say the same in other words: '
+        return (f'<br><small class="same-claim">Stands for these as well, which say the same in other words: '
                 f'{", ".join(map(_lead_link, row["stands_for"]))}.</small>')
     return ""
 
@@ -964,9 +969,11 @@ def _render_verifier_leads_html(
     sent = total - set_aside
     heading = f"{total} club leads, {sent} sent to verification" if set_aside else f"{total} leads sent to verification"
     repeats = int(summary["same_claim_as_another"])
-    said_twice = f", {repeats} more say the same as another one" if repeats else ""
+    not_chosen = int(summary["not_verified_by_choice"])
+    said_twice = (f", {repeats} more say the same as another one" if repeats else "") + (
+        f", {not_chosen} more are not verified because the settings of the review left them out" if not_chosen else "")
     handed_over = (
-        f"handed over {total} propositions. The issue gate set {set_aside - repeats} of them aside{said_twice}, "
+        f"handed over {total} propositions. The issue gate set {set_aside - repeats - not_chosen} of them aside{said_twice}, "
         f"the independent verifier got {sent}."
         if set_aside else f"sent {total} propositions to the independent verifier."
     )

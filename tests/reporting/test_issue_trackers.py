@@ -1977,6 +1977,28 @@ def test_a_club_lead_that_says_the_same_as_another_names_the_one_that_is_checked
         "Unclear: not verified by itself, it says the same as another claim")
 
 
+def test_a_club_lead_left_out_by_the_settings_is_shown_as_not_verified(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"
+    ids = [row["proposition_id"] for row in json.loads(path.read_text("utf-8"))["propositions"]]
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/preverified-propositions.json",
+        {"items": [], "all_board_entities": [], "warrants_enabled": False, "set_aside": [
+            {"idx": 0, "proposition_id": ids[0], "claim_id": claims[0], "outcome": "not_verified_by_choice"}]})
+
+    leads, hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    assert leads["summary"]["not_verified_by_choice"] == 1
+    assert ("The issue gate set 0 of them aside, 1 more are not verified because the settings of the review left them out, "
+            "the independent verifier got 2." in html)
+    bundle = extract_findings_bundle(run_root, trackers={"verifier_leads": leads, "hunt_and_blind": hunt})
+    assert {row["claim_id"]: row["triage_label"] for row in bundle["findings"]}[claims[0]] == (
+        "Unclear: not verified, left out by the settings of this review")
+
+
 def _link_first_two(run_root: Path) -> list[dict[str, Any]]:
     """Make the fixture's first two propositions statements about one place."""
     path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"

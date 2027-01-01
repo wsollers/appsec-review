@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config.inference_review import ClubVerificationSettings
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
@@ -286,6 +287,24 @@ def test_a_claim_said_twice_is_verified_once_and_both_are_reported(club, tmp_pat
     assert {name: verified.counts[name] for name in (
         "propositions_total", "supported", "not_vetted", "same_claim_as_another")} == {
         "propositions_total": 2, "supported": 1, "not_vetted": 1, "same_claim_as_another": 1}
+
+
+def test_a_claim_left_out_by_the_settings_is_reported_as_not_verified(club, tmp_path) -> None:
+    prop = club["prop"]
+    _publish(club, [replace(prop, proposition_id="prop-other", neutral_predicate=TWIN, claim_id="claim:other"), prop])
+    ratings = {TWIN: "high", prop.neutral_predicate: "critical"}
+    club["settings"] = replace(club["settings"], club_verification=ClubVerificationSettings(max_claims=1))
+    model = Model(ratings, cite="exec_shell_sink")
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+
+    assert model.verified == [prop.proposition_id]
+    row, = report["not_vetted"]
+    assert (row["proposition_id"], row["outcome"], row["left_out_by"], row["rating"]["floor"], row["reachability"]["state"]) == (
+        "prop-other", "not_verified_by_choice", "max_claims", "high", "unknown")
+    assert verified.counts["not_verified_by_choice"] == verified.counts["not_vetted"] == 1
+    assert [gap for gap in report["gaps"] if "club_verification leaves them out" in gap] == [
+        "independent_club_verification: 1 claims of the club passed the issue gate and were not verified, because "
+        "club_verification leaves them out (max_claims = 1): 1 rated high to high with an open route"]
 
 
 class Torn(Model):

@@ -1208,7 +1208,8 @@ class _IndependentClubSummary:
     evaluated_places: int | None = None     # None: the review job of that run counted statements only
     confirmed_places: int | None = None
     places_shared_with_lanes: int = 0
-    same_claim: int = 0         # of ``not_vetted``: another proposition that says the same was verified for them
+    same_claim: int = 0         # of ``not_vetted``: another proposition says the same
+    not_chosen: int = 0         # of ``not_vetted``: left out by the settings of the review
 
     @property
     def places_text(self) -> str:
@@ -1223,11 +1224,14 @@ class _IndependentClubSummary:
     @property
     def not_vetted_text(self) -> str:
         """Empty when every proposition was verified."""
-        by_gate = self.not_vetted - self.same_claim
+        by_gate = self.not_vetted - self.same_claim - self.not_chosen
         parts = []
         if by_gate:
             parts.append(f"{by_gate} more not vetted: rated below the line, or no input path was found. "
                          "That says nothing about whether they are real.")
+        if self.not_chosen:
+            parts.append(f"{self.not_chosen} more passed that filter and were not verified, because the settings of this "
+                         "review left them out. They are open.")
         if self.same_claim:
             parts.append(f"{self.same_claim} more say the same as another proposition and were not checked by themselves.")
         return " ".join(parts)
@@ -1328,6 +1332,7 @@ def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _Indep
         confirmed_places=_int_val("places_confirmed", confirmed) if "places_evaluated" in counts_raw else None,
         places_shared_with_lanes=_int_val("places_shared_with_lanes", 0),
         same_claim=_int_val("same_claim_as_another", 0),
+        not_chosen=_int_val("not_verified_by_choice", 0),
     )
 
 

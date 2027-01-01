@@ -4010,6 +4010,17 @@ risk_ratings = ["low", "medium", "high", "critical"]
 [jobs.job_inference_security_review.settings.verification]
 require_distinct_model_for_ship_blocking = true
 
+# Optional: which of the club's claims are verified (review/verification_queue.py). Without this table it is every claim
+# that passed [vetting]. Each one costs several calls of every independent verifier. A claim that is left out is reported
+# as not verified, with its rating and route, and a gap counts these. Claims with a known route from untrusted input go
+# first, then by the lowest severity they may have, then by the highest. A host can set it in data/local-exclusions.toml,
+# also for a run that has already started. These are the defaults:
+# [jobs.job_inference_security_review.settings.club_verification]
+# known_route_only = false           # true: leave out a claim if it is open whether untrusted input gets there
+# min_floor = ""                     # the least lower end of the rating, for example "high"; empty: any
+# min_ceiling = ""                   # the same for the upper end
+# max_claims = 0                     # 0: no limit
+
 # Run-scoped blue-cell result memo (review/result_cache.py; docs/operations/inference-security-review.md
 # "Blue result memo"). A blue cell whose round-free request equals one this run already answered reuses that
 # result instead of asking the model again; the hit writes its own receipt with reused_from. Only the blue
