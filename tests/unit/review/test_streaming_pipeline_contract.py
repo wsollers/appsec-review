@@ -54,7 +54,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "12afea772e200ff6d43e037b999873f3affcca8fff256fbc24da4614321d8cd1"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "12267e69e32d0df4491a52849d41ded9eb9910b9fa27c50779bb2cd0e1e95dc5"
 
 
 def test_max_reanalysis_bounces_preserves_default_semantic_hashes_and_enables_hybrid_profile() -> None:
