@@ -95,6 +95,9 @@ writes nothing:
 python -m appsec_review.jobs.job_independent_review_club.area_preview runs/<run-id> --first 40
 ```
 
+Run it where the target's source has the path that the run recorded, as in the application container. For a large program it takes
+as long as the board of the job, about half an hour for 39 GB of code property graph.
+
 ### Files without a single owner
 
 The folder of a first-party file can belong to several components alike, for example to two solutions in one folder. The

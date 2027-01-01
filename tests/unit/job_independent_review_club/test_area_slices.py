@@ -15,7 +15,7 @@ import pytest
 from appsec_review.config.independent_club import IndependentClubSettings, parse_independent_club_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.job_independent_review_club import manager as club_manager
-from appsec_review.jobs.job_independent_review_club.area_preview import preview
+from appsec_review.jobs.job_independent_review_club.area_preview import main as area_preview, preview
 from appsec_review.jobs.job_independent_review_club.area_slices import (
     SLICE_FILE_CHARS,
     SLICE_ITEM_CHARS,
@@ -476,3 +476,16 @@ def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_i
     with closing(Routes(index, store)) as own:
         assert preview(assemble_dissection_board(**sources, input_routes=[own]), 1) == text
     assert not whole.to_dict()["omitted_areas"] and whole.to_dict()["areas_before_limit"] == len(before)
+
+
+def test_the_preview_says_what_is_missing_and_refuses_a_run_without_its_source(
+    target: _Target, capsys: pytest.CaptureFixture[str],
+) -> None:
+    arguments = [str(target.run_root), "--manifest", str(target.scope.manifest_path)]
+    assert area_preview(arguments) == 0
+    assert all(f"note: {gap['reason']}" in capsys.readouterr().out for gap in target.scope.producer_gaps[:1])
+    source = Path(json.loads(target.scope.manifest_path.read_text())["target_root"])
+    source.rename(source.with_name("moved"))
+    with pytest.raises(SystemExit):
+        area_preview(arguments)
+    assert "the target's source isn't at" in capsys.readouterr().err

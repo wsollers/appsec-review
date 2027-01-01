@@ -2,7 +2,8 @@
 
 ``python -m appsec_review.jobs.job_independent_review_club.area_preview RUN_ROOT [--first 40]``
 
-It assembles the same board as the job and only reads the run. ``--routes INDEX STORE`` takes files that
+It assembles the same board as the job and only reads the run. The target's source must be where the run expects it, as in the
+application container: without it the areas aren't cut as in the job. ``--routes INDEX STORE`` takes files that
 ``python -m appsec_review.reachability.input_routes STORE INDEX`` made, for a run without ``job_input_route_index``.
 """
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Sequence
+import json
 from pathlib import Path
 import sys
 
@@ -21,6 +23,7 @@ from appsec_review.review.independent_club import ComponentBoardItem
 from appsec_review.storage import file_sha256
 
 _FAR = 10       # calls from which the table has one column
+_NOTES = 20     # gaps shown in full
 
 
 def preview(scope: DissectionBoardScope, first: int) -> str:
@@ -28,7 +31,10 @@ def preview(scope: DissectionBoardScope, first: int) -> str:
     areas, known = scope.board_items, scope.known_input
     chosen = areas[:first]
     lines = [f"{len(chosen)} of {len(areas)} areas"]
-    lines += [f"note: {gap['reason']}" for gap in scope.producer_gaps if gap.get("scope_id") == "board_order"]
+    gaps = [str(gap["reason"]) for gap in scope.producer_gaps]
+    lines += [f"note: {reason}" for reason in gaps[:_NOTES]]
+    if len(gaps) > _NOTES:
+        lines.append(f"note: {len(gaps) - _NOTES} more gap(s)")
     if not known:
         return "\n".join([*lines, "The order has nothing about outside input.", *(
             f"{place:4} {area.area_id}  {area.name}" for place, area in enumerate(chosen, 1))])
@@ -69,6 +75,9 @@ def main(arguments: Sequence[str]) -> int:
         parser.error("--first must be at least 1")
     root = given.run_root.resolve()
     manifest, sha256 = resolve_accepted_manifest(root) if given.manifest is None else (given.manifest, file_sha256(given.manifest))
+    target = Path(str(json.loads(manifest.read_text(encoding="utf-8")).get("target_root") or ""))
+    if not target.is_absolute() or not target.is_dir():
+        parser.error(f"the target's source isn't at {target}, where the run expects it, so the areas can't be cut as in the job")
     builds = [Routes(index, store) for index, store in given.routes or ()]
     try:
         scope = assemble_dissection_board(root, manifest_path=manifest, manifest_sha256=sha256, input_routes=builds or None)
