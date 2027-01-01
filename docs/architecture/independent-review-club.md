@@ -69,7 +69,7 @@ area. There are five kinds of areas, and they take turns, so each kind has a sha
 | Local | 1 of 6 | A known route starts at a file, the command line or the environment |
 | Passed on | 1 of 6 | Outside data is known to get there, but not where it came in |
 | No known route | 1 of 6 | Nothing is known, which doesn't mean that no input gets there |
-| Not covered | Its part of all areas | In no build of the index, for example another language or a build whose index failed. The others share the rest |
+| Not covered | Its part of all areas | No build of the index compiles it, for example another language, a file left out of the builds, or a build whose index failed. The others share the rest |
 
 - An area with network and local routes waits in both kinds. When a kind has no area left, the others share its turns.
 - Areas without a known route never have more places than a kind with evidence that still has areas waiting. That doesn't hold

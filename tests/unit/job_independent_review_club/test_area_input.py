@@ -131,9 +131,19 @@ def test_an_area_of_a_build_without_an_index_is_not_said_to_be_in_no_build(tmp_p
             gaps=["input routes: there is no index for the build client of client"])
     ordered, _known, gaps = by_outside_input(tmp_path, [area("client", "client/view.cpp"), area("limits", "src/net/limits.h")])
     hints = {item.name: item.outside_input[0] for item in ordered}
-    assert "can be missing for one" in hints["client"] and "is in one" not in hints["client"] and "build client" in gaps[0]
+    assert "can be missing for a build" in hints["client"] and "is in one" not in hints["client"] and "build client" in gaps[0]
     # A header without a function is in the build all the same.
     assert hints["limits"].startswith("No route of outside input to this area is known") and hints["limits"].endswith(NO_ROUTE)
+
+
+@pytest.mark.parametrize("build_files", [(), ("src/auth.c", "src/net/socket.c")], ids=["older store", "store with its files"])
+def test_a_file_that_the_index_only_knows_as_left_out_of_the_build_is_not_covered(tmp_path, build_files):
+    publish(tmp_path, [build(tmp_path / "server.sqlite", EDGES, (RECEIVE,), functions=FUNCTIONS, name="server", build_files=build_files,
+                             gaps=[("source_file_not_compiled", "", path) for path in ("tool/Main.cs", "src/other_platform.c")])])
+    _ordered, known, _gaps = by_outside_input(tmp_path, [area("tool", "tool/Main.cs"), area("other", "src/other_platform.c"),
+                                                         area("auth", "src/auth.c")])
+    assert {name: found.group for name, found in known.items()} == {
+        "area_tool": NOT_COVERED, "area_other": NOT_COVERED, "area_auth": FROM_REMOTE}
 
 
 def test_a_long_function_that_was_cut_has_its_input_in_the_part_with_the_place(tmp_path):

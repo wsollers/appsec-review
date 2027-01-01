@@ -16,7 +16,7 @@ from typing import Any
 
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies
-from appsec_review.reachability.input_routes import DECLARED, FAR, LOCAL, PASSED_ON, READ, Entry, Route, Routes, rank
+from appsec_review.reachability.input_routes import DECLARED, FAR, LOCAL, PASSED_ON, READ, Entry, Route, Routes, compiles, rank
 from appsec_review.reachability.sweep import CERTAIN, DATA
 from appsec_review.retrieval.input_routes import NO_ROUTE, reading
 from appsec_review.review.independent_club import ComponentBoardItem
@@ -33,8 +33,8 @@ _BANDS = 2, 5                   # calls up to which areas count as equally close
 _PLACES = 3                     # entry places that a hint names
 _NAME = 120
 _NATIVE = (".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp", ".ixx", ".cppm")
-_NOT_COVERED = ("No index of outside-input routes covers this area: it is made for C and C++ builds only, and can be missing for "
-                "one. Nothing is known about how input gets here.")
+_NOT_COVERED = ("No index of outside-input routes covers this area: it only has the files that a C or C++ build "
+                "compiles, and can be missing for a build. Nothing is known about how input gets here.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +48,7 @@ class Way:
 class AreaInput:
     hint: tuple[str, ...] = ()
     ways: tuple[Way, ...] = ()                  # in the order of GROUPS
-    covered: bool = False                       # a build of the index has a file of the area
+    covered: bool = False                       # a build of the index compiles a file of the area
     turn: str = ""                              # the kind whose turn gave the area its place in the work order
 
     @property
@@ -170,9 +170,10 @@ def _area(builds: Sequence[Routes], places: Sequence[Mapping[int, Sequence[Entry
         views = ((FROM_REMOTE, build.remote_distance, build.remote), (FROM_LOCAL, build.local_distance, build.local),
                  (FROM_PASSED_ON, build.distance, build.gate))
         for path in item.source_paths:
-            covered = covered or bool(build.program.files(path)) or bool(build.program.in_build(path))
             ranges = [(part.start_line, part.end_line) for part in item.ranges_for(path)]
-            for number in build.inside(path, ranges):
+            numbers = build.inside(path, ranges)
+            covered = covered or bool(numbers) or compiles(build.program, path)
+            for number in numbers:
                 for entry in entries.get(number, ()):
                     function = build.step(number)
                     line = entry.line if entry.path == function.path and entry.line else function.line

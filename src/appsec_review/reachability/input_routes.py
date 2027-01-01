@@ -66,6 +66,12 @@ _COLUMNS = "function,arrival,basis,source,detail,path,line"
 _BEST = "ORDER BY basis<>'data_flow',CASE source WHEN 'network' THEN 0 WHEN 'ipc' THEN 1 WHEN 'file' THEN 2 ELSE 3 END,id LIMIT 1"
 
 
+def compiles(program: Program, path: str) -> bool:
+    """Whether the program has what this file calls. A gap about a file also puts it in the store's list of files, for example
+    the gap that says that it's no part of the build."""
+    return bool(program.in_build(path) or (files := program.files(path)) and not any(program.file_gaps.get(file) for file in files))
+
+
 @dataclass(frozen=True, slots=True)
 class Entry:
     """A place where outside input is known to get into a function."""
