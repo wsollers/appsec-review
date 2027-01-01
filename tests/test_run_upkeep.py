@@ -948,7 +948,7 @@ def leftover(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_old_test_output_is_deleted_only_with_apply(world: World, leftover: Path, capsys: pytest.CaptureFixture[str]) -> None:
     make_run(world)
-    checkout, clone = leftover.parents[2], world.root / "home/trial/clone"
+    checkout, clone = leftover.parents[2], world.root / "home/trial/a/b/clone"
     (leftover.parent / f"{FINISHED}.xml").write_text("the results of the tests")
     elsewhere = world.root / "elsewhere"
     elsewhere.mkdir()
@@ -1295,6 +1295,26 @@ def test_checkouts_elsewhere_protect_what_they_name(world: World, monkeypatch: p
     assert world.run("archive", "--apply") == 1
     assert "can't be listed" in capsys.readouterr().err
     assert tree(world.projects) == before
+
+
+@pytest.mark.parametrize(("place", "counts"), [("work/a/b/copy", True), (".tools/copy", True),
+                                               ("trial/runs/2026-01-09-0001/copy", False)], ids=["deep", "hidden", "in-a-run"])
+def test_a_copy_anywhere_in_the_home_folder_protects_what_it_names(world: World, monkeypatch: pytest.MonkeyPatch,
+                                                                   place: str, counts: bool) -> None:
+    run, copy = make_run(world), world.root / "home" / place
+    (copy / "src/appsec_review").mkdir(parents=True)
+    (copy / "trial.toml").write_text(f'predecessor_databases = ["runs/{run.name}/data/x.sqlite"]\n')
+    (copy / "deleted-meanwhile.toml").symlink_to("nowhere")
+    (copy / "deploy/dagster").mkdir(parents=True)
+    (copy / "deploy/dagster/.env").write_text("DB_PASSWORD=a-password-only-kept-here\n")
+    (copy / "notes.txt").write_text("sha256:" + "a" * 64)
+    calls = untagged(world, monkeypatch, "sha256:" + "a" * 64)
+
+    todo, kept = world.script.choose(world.projects, [])
+    assert [item.run.run_id for item in (kept if counts else todo)] == [run.name]
+    assert (b"a-password-only-kept-here" in world.script.own_secrets(world.projects)) == counts
+    assert world.run("images", "--apply") == 0
+    assert any(call[:2] == ("image", "rm") for call in calls) != counts
 
 
 def stack(world: World, monkeypatch: pytest.MonkeyPatch, scripts: dict[str, str]) -> Path:

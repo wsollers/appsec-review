@@ -209,10 +209,25 @@ class Choice:
     stays: int = 0
 
 
+def copies_at_home() -> Iterator[Path]:
+    """The clones and copies of this repository anywhere in the home folder.
+
+    It looks only at folder names, because reading files would fill WSL's memory, and not into run folders, which hold
+    most of the folders. One that this user can't open is passed over: no run of this user can use what is in it.
+    """
+    for place, folders, _ in os.walk(Path.home()):
+        if "src" in folders and os.path.isdir(f"{place}/src/appsec_review"):
+            folders.clear()
+            yield Path(place)
+        else:
+            folders[:] = [name for name in folders if not RUN_ID.fullmatch(name)]
+
+
 def all_checkouts(projects: Path) -> list[Path]:
-    """Every checkout that may refer to a run or an image, including Git worktrees outside the projects folder."""
+    """Every checkout that may refer to a run or an image: in the projects or home folder, or a Git worktree of those."""
     found = {folder for folder in projects.iterdir()
              if folder.is_dir() and (folder.name.startswith("appsec-review") or (folder / "containers/catalog.toml").is_file())}
+    found |= set(copies_at_home())
     listed: set[Path] = set()
     for folder in sorted(found):
         if folder in listed or not (folder / ".git").exists():
@@ -370,7 +385,10 @@ def named_in_settings(checkout: Path) -> Iterator[tuple[str, str]]:
         for name in files:
             if name.endswith(".toml"):
                 path = Path(folder, name)
-                text = path.read_text(encoding="utf-8", errors="replace")
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except FileNotFoundError:       # tests and other sessions delete their copies at any time
+                    continue
                 if "predecessor_databases" in text:
                     yield from ((found, f"{path} names it in predecessor_databases") for found in RUN_ID.findall(text))
 
@@ -1562,10 +1580,9 @@ class Leftover:
 
 
 def test_folders(projects: Path) -> list[Path]:
-    """The folders in test/tmp of every checkout, also of clones elsewhere in the home folder."""
-    clones = {place.parents[1] for pattern in ("*/test/tmp", "*/*/test/tmp") for place in Path.home().glob(pattern)}
+    """The folders in test/tmp of every checkout."""
     found = []
-    for checkout in sorted({folder.resolve() for folder in {*all_checkouts(projects), *clones}}):
+    for checkout in sorted({folder.resolve() for folder in all_checkouts(projects)}):
         root = checkout / "test/tmp"
         if (checkout / "src/appsec_review").is_dir() and root.is_dir() and root.resolve() == root:
             found += [item for item in sorted(root.iterdir())

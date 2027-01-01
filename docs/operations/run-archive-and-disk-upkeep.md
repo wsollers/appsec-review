@@ -135,12 +135,24 @@ This is checked again before each run and once more right before its originals a
 restart during a long upload therefore still saves the run; its uploaded copy stays in the archive. If the run
 has changed since, the next pass stores it again as a second release with the name of the checkout at the end.
 
-The pass stops when it can't look everywhere, for example because a `runs` folder is a link or can't be read.
-
-The script looks in `runs/` of every `appsec-review*` folder under `~/projects`. It never touches
+The script archives only runs in `runs/` of the `appsec-review*` folders under `~/projects`. It never touches
 `runs/metadata`, feed data, targets, Git data or Docker volumes, and in worktrees and other clones it deletes only
-test output. Settings and host pins that still name a run or an image also count when they lie in a Git worktree
-elsewhere or in another clone under `~/projects`.
+test output.
+
+What still names a run or an image counts in **every checkout** on this machine:
+
+- the `appsec-review*` folders under `~/projects`, and every other folder there with a `containers/catalog.toml`
+- every clone or copy of this repository anywhere in the home folder, recognized by its folder `src/appsec_review`
+- all Git worktrees of these, wherever they are
+
+The home folder is searched again each time, so a new clone counts at once. Only folder names are read for that,
+which takes about two seconds and hardly any memory. Folders named like a run are left out. Folders that you
+can't open are passed over without a message, because none of your runs can use what is in them. List a clone or
+copy outside the home folder in `reference-folders`.
+
+Otherwise the pass stops when it can't look everywhere, for example because a `runs` folder is a link or can't be
+read, or because a copied worktree points to a repository that no longer exists. The message names the folder;
+repair or delete it.
 
 These parts stay on the machine, because later comparisons and the finding history read them:
 
@@ -170,10 +182,9 @@ this is true:
 
 If one of these points can't be checked, the folder stays, and the list says why.
 
-The script looks in all checkouts and worktrees, and in clones up to two folders deep in the home folder. The small
-files next to the folders stay, because they hold the results and times of the tests. Folders with other content
-stay until somebody deletes them by hand; the list shows their sizes. To clean up a single checkout right after a
-test, use `scripts/clean-temp.sh`.
+The script looks in [every checkout](#which-runs-are-archived). The small files next to the folders stay, because
+they hold the results and times of the tests. Folders with other content stay until somebody deletes them by hand;
+the list shows their sizes. To clean up a single checkout right after a test, use `scripts/clean-temp.sh`.
 
 ## Which images are removed
 
@@ -181,7 +192,7 @@ Only untagged images, replaced copies (`<tag>-replaced-<ID>`) and images that a 
 an image stays when a container uses it or when its tag or the first 12 digits of its ID appear in one of these
 places:
 
-- any file of a checkout, a worktree or another clone. Files that Git ignores count in `deploy/dagster`,
+- any file of [every checkout](#which-runs-are-archived). Files that Git ignores count in `deploy/dagster`,
   `docs/tasks`, `docs/walks`, `test/acceptance`, `data/development` and directly in `data`
 - the settings files that `APPSEC_REVIEW_HOST_PINS` or `APPSEC_REVIEW_EXCLUSIONS_FILE` points to
 - the frozen configuration of an unarchived run
