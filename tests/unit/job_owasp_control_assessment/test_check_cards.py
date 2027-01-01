@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.check_cards.library import load_library
-from appsec_review.owasp_workbench import card_places
+from appsec_review.check_cards.mapping import load_mapping
+from appsec_review.config.owasp import CheckCards
+from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import ModelOutputError
+from appsec_review.owasp_workbench import card_checks, card_places
 from appsec_review.threat_model.reference import load_reference
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -84,3 +90,180 @@ def test_places_of_the_first_controls_in_the_order_come_first(accepted, library,
     found = card_places.card_places(item.resolver, library, catalog)
     assert [place.function for place in sorted(found.places.values(), key=lambda place: place.location.rank)
             ] == ["session_token_ok", "receive"]
+
+
+PROFILE = {"provider": "offline-test", "model": "inert", "reasoning": "low", "retries": 1,
+           "timeout_seconds": 5, "max_input_tokens": 24000, "max_output_tokens": 6000}
+CORRELATION = {"run_id": "unit-run", "job_id": "job_owasp_control_assessment", "attempt_id": "attempt_0001",
+               "step_id": "verification", "task_id": "check_cards"}
+
+
+class Reader:
+    """Answers free readings and checklists. ``problems`` maps an item to the lines that show its problem."""
+
+    def __init__(self, root, problems=None, checklist_error=None, unread=()):
+        self.root, self.problems, self.error, self.unread = root, problems or {}, checklist_error, unread
+        self.readings, self.checklists, self.sealed_before = [], [], []
+
+    def sealed(self, kind):
+        found = [json.loads(path.read_text()) for path in self.root.glob("data/indexes/owasp/receipts/*/*.json")]
+        return [item for item in found if item.get("kind") == kind]
+
+    def __call__(self, request, **_):
+        task = request.task_input
+        if task["mode"] == "free_reading":
+            self.readings.append(request)
+            return ModelResult({"schema": card_checks.READING_SCHEMA, "places": [
+                {"place": item["place"], "findings": [{"summary": f"seen in {item['function']}", "lines": item["lines"]}]}
+                for item in task["places"] if item["function"] not in self.unread]})
+        self.checklists.append(request)
+        self.sealed_before.append({place for item in self.sealed("free_reading") for place in item["places"]})
+        if self.error:
+            raise self.error
+        listed = dict(re.findall(r"^(P[0-9]+): .* lines [0-9]+-[0-9]+: (.*)$", task["checklist"], re.M))
+        places = {item["place"]: item for item in task["places"]}
+        rows = []
+        for place, items in listed.items():
+            for item in items.split(", "):
+                lines = self.problems.get(item)
+                hit = lines and places[place]["lines"][0] <= lines[0] <= lines[1] <= places[place]["lines"][1]
+                rows.append({"place": place, "item": item, "outcome": "problem_found", "reason": "shown here",
+                             "citations": [{"path": places[place]["path"], "lines": list(lines)}]} if hit else
+                            {"place": place, "item": item, "outcome": "could_not_tell", "reason": "not shown",
+                             "missing_fact": "the caller"})
+        return ModelResult({"schema": "appsec-review/check-answers/2", "items": rows,
+                            "anything_else": [{"place": place, "concerns": []} for place in listed]})
+
+
+@pytest.fixture
+def cards(accepted, library, catalog, settings, tmp_path):
+    """Plan and ask the cards for SHIP, with the control questions a test gives."""
+    rows = [fact_row("tag_assignment", "a.cpp", (3, 3), source=SHIP, tag="func:authn:jwt")]
+    item = accepted({"a.cpp": SHIP}, languages={"a.cpp": "C++"}, extra_rows=rows, extra_shards=TAGS)
+    mapping = load_mapping(library)
+
+    def plan(packages=None, batch_results=(), results=(), max_places=0):
+        return card_checks.plan(item.resolver, library, mapping, catalog,
+                                settings=replace(settings, check_cards=CheckCards(True, max_places)),
+                                packages=packages or {}, batch_results=batch_results, results=results)
+
+    def ask(todo, infer):
+        return card_checks.ask_cards(todo, repository_root=ROOT, run_root=tmp_path, resolver=item.resolver,
+                                     infer=infer, profile=PROFILE, correlation=CORRELATION)
+    return SimpleNamespace(plan=plan, ask=ask, root=tmp_path, resolver=item.resolver)
+
+
+def outcomes(answers, place):
+    return {answer.item: (answer.outcome, answer.reason) for answer in answers if f":{place}" in answer.subject}
+
+
+def test_a_place_without_a_control_question_is_read_freely_and_sealed_before_its_checklist(cards, library):
+    infer = Reader(cards.root, problems={"tokens.signature": (3, 3)})
+    done = cards.ask(cards.plan(), infer)
+    assert len(infer.readings) == 1 and infer.checklists
+    assert not any(item.id in json.dumps(infer.readings[0].task_input) + infer.readings[0].guidance_text
+                   for item in library.items.values())
+    asked = {f"a.cpp:{first}-{last}" for request in infer.checklists for entry in request.task_input["places"]
+             for first, last in [entry["lines"]]}
+    assert asked == {"a.cpp:2-4", "a.cpp:5-7"}
+    assert all({"api:a.cpp:2-4", "api:a.cpp:5-7"} <= sealed for sealed in infer.sealed_before)
+    at_token = outcomes(done.answers, "a.cpp:2-4")
+    assert at_token["tokens.signature"][0] == "problem_found" and "V9.1.1" in library.items["tokens.signature"].controls
+    assert at_token["tokens.fixed-method"][0] == "could_not_tell"
+    assert {note["summary"] for note in done.notes} == {"seen in session_token_ok", "seen in receive"}
+    assert not any(finding.verified for finding in done.findings)
+
+
+def test_a_reading_that_was_changed_or_had_seen_a_checklist_is_refused(cards):
+    done = cards.ask(cards.plan(), Reader(cards.root))
+    reading = next(name for name in done.receipts
+                   if json.loads((cards.root / name).read_text())["kind"] == "free_reading")
+    path = cards.root / reading
+    value = json.loads(path.read_text())
+    next(iter(value["places"].values()))["findings"][0]["summary"] = "made up afterwards"
+    path.chmod(0o644)
+    path.write_text(json.dumps(value))
+    with pytest.raises(ValueError, match="not the sealed one"):
+        card_checks.check_read_first(cards.root, done.receipts)
+
+
+@pytest.mark.parametrize(("error", "reason", "times"), [
+    (ModelOutputError("declined", failure_class="refusal"), "refusal", 1),
+    (ModelOutputError("cut off", failure_class="truncated_output"), "truncated", 1),
+    (ModelOutputError("no JSON", failure_class="no_json_object"), "failure", 2)])
+def test_a_checklist_without_an_answer_leaves_its_items_not_checked(cards, error, reason, times):
+    todo = cards.plan()
+    infer = Reader(cards.root, checklist_error=error)
+    done = cards.ask(todo, infer)
+    assert {answer.reason for answer in done.answers if answer.source == "inference"} == {reason}
+    assert len(infer.checklists) == times * done.calls["checklists"]
+    assert len(done.notes) == 2  # the sealed readings stay
+
+
+def test_an_unread_place_gets_no_checklist(cards):
+    infer = Reader(cards.root, unread=("receive",))
+    done = cards.ask(cards.plan(), infer)
+    assert set(outcomes(done.answers, "a.cpp:5-7").values()) == {("not_checked", "no_answer")}
+    assert all(entry["lines"] == [2, 4] for request in infer.checklists for entry in request.task_input["places"])
+
+
+def control_question(root, resolver, *, control="V1.4.1", recognizer="c_copy_sink/1", lines=(5, 7), outcome=None,
+                     refused=False, set_aside=False):
+    """One control question at ``lines`` as the job holds it: package, batch result with its receipt, verified row."""
+    sha = hashlib.sha256(SHIP.encode()).hexdigest()
+    obligation = {"obligation_id": "row:one", "supported": True, "not_asked": None,
+                  "procedure": {"control": control, "recognizer": recognizer},
+                  "subject": {"locator": {"path": "a.cpp", "lines": list(lines), "file_sha256": sha}}}
+    said = {"obligation_id": "row:one", "outcome": outcome or "cannot_verify", "rationale": "the size is not checked"}
+    receipt = "data/indexes/owasp/receipts/attempt_0001/first.json"
+    (root / receipt).parent.mkdir(parents=True, exist_ok=True)
+    (root / receipt).write_text(json.dumps({"schema": "appsec-review/owasp-model-receipt/1",
+                                            "proposal": {"results": [{"row_id": "row", "obligations": [said]}]}}))
+    cited = [{"locator": {"path": "a.cpp", "lines": [6, 6]}}]
+    result = {"obligation": obligation, **said, "supporting": cited if outcome == "satisfied" else [],
+              "contradictory": cited if outcome == "not_satisfied" else [], "final_outcome": outcome,
+              "disposition": "independently_assessed" if outcome else "unresolved"}
+    worker = {"receipts": [receipt], "answered_by": {} if set_aside else {"row": {"row:one": {
+        "asked": ["m"], "served": ["m"], **({"refused": ["m"]} if refused else {})}}}}
+    if set_aside:
+        worker["first_pass"] = {"set_aside": {"row": {"row:one": {}}}}
+    return {"packages": {"batch": [{"row_id": "row", "component": {"component_id": "api"},
+                                    "proof_obligations": [obligation]}]},
+            "batch_results": [{"batch_id": "batch", "worker": worker}],
+            "results": [{"row_id": "row", "obligations": [result]}]}
+
+
+def test_a_place_the_assessor_answered_is_not_read_again_and_its_answer_is_reused(cards):
+    todo = cards.plan(**control_question(cards.root, cards.resolver, outcome="not_satisfied"))
+    infer = Reader(cards.root)
+    done = cards.ask(todo, infer)
+    assert [item["function"] for item in infer.readings[0].task_input["places"]] == ["session_token_ok"]
+    answer, = [item for item in done.answers if item.item == "received-sizes.destination-size" and ":5-7" in item.subject]
+    assert (answer.outcome, answer.source) == ("problem_found", "reused")
+    assert (answer.subject, answer.item) in todo.confirmed
+    places = [(entry, request.task_input["checklist"]) for request in infer.checklists
+              for entry in request.task_input["places"] if entry["lines"] == [5, 7]]
+    assert places and all(entry["you_recorded"] == ["V1.4.1 not_satisfied: the size is not checked"]
+                          for entry, _ in places)
+    assert not any("[received-sizes.destination-size]" in text for _, text in places)
+    assert done.calls["places_read_by_the_assessor"] == 1
+
+
+@pytest.mark.parametrize(("how", "reason"), [({"refused": True}, "refusal"), ({"set_aside": True}, "set_aside")])
+def test_what_was_refused_or_set_aside_is_not_sent_again(cards, how, reason):
+    infer = Reader(cards.root)
+    done = cards.ask(cards.plan(**control_question(cards.root, cards.resolver, **how)), infer)
+    at_place = outcomes(done.answers, "a.cpp:5-7")
+    assert at_place["received-sizes.destination-size"] == ("not_checked", reason)
+    assert at_place["received-sizes.index-range"][0] == "could_not_tell" or reason == at_place[
+        "received-sizes.index-range"][1]
+    assert not any("[received-sizes.destination-size]" in request.task_input["checklist"] for request in infer.checklists)
+
+
+def test_a_limit_keeps_the_place_with_a_reason_and_names_what_it_leaves_out(cards):
+    asked = control_question(cards.root, cards.resolver, outcome="not_satisfied")
+    for given, kept in (({}, "2-4"), (asked, "5-7")):
+        todo = cards.plan(max_places=1, **given)
+        left = {(row.subject, row.left_out) for row in todo.selection.due if row.left_out == "limit"}
+        assert {place.id for place in todo.selection.locations if todo.selection.asked(place.id)} == {f"api:a.cpp:{kept}"}
+        assert left == {("api:a.cpp:5-7" if kept == "2-4" else "api:a.cpp:2-4", "limit")}
