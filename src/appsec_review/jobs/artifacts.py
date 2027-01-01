@@ -2698,6 +2698,22 @@ OWASP_CONTROL_GAPS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Identified OWASP ASVS control gaps.',
 )
+OWASP_CHECK_COVERAGE = Artifact(
+    job='job_owasp_control_assessment',
+    name='owasp_check_coverage',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/check-coverage/3',
+    step='publication',
+    family='owasp',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What the check cards asked and answered, with a readable view beside it (only if the cards are on).',
+)
 
 # 37. job_threat_model_generation
 GENERATED_DFD = Artifact(
@@ -5101,6 +5117,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         OWASP_WORKBENCH,
         OWASP_DOCUMENTS,
         OWASP_CONTROL_GAPS,
+        OWASP_CHECK_COVERAGE,
     ),
     "job_threat_model_generation": (
         GENERATED_DFD,

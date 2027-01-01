@@ -426,7 +426,7 @@ def locations_from_tags(assignments: Iterable[Mapping[str, Any]], library: Libra
         anchor = max(named[place], key=lambda name: (len(name), name)) or next(
             (name for name, lines in around.get(place[0], ()) if lines[0] <= place[1] and place[2] <= lines[1]), "")
         location = Location(f"{component}:{place[0]}:{place[1]}-{place[2]}", component, place[0], place[1:],
-                            frozenset(found), _language(place[0]), source_sha256=sources[place[0]],
+                            frozenset(found), language_of(place[0]), source_sha256=sources[place[0]],
                             anchor=anchor)
         out.append(replace(location, reach=(reach or {}).get(place, "unknown")))
     return tuple(out)
@@ -438,5 +438,5 @@ _SUFFIXES = {"c": "c", "h": "c-cpp-header", "cc": "cpp", "cpp": "cpp", "cxx": "c
              "rs": "rust", "rb": "ruby", "php": "php", "swift": "swift", "sh": "shell", "ps1": "powershell"}
 
 
-def _language(path: str) -> str:
+def language_of(path: str) -> str:
     return _SUFFIXES.get(path.rsplit(".", 1)[-1].lower() if "." in path else "", "unknown")

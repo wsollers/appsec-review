@@ -617,7 +617,7 @@ def _receipt_key(
         "limits": {key: value for key, value in asdict(settings).items()
                    if key not in {"first_pass_profile", "control_groups", "only_controls", "skip_controls",
                                   "failure_verifier_profile", "handler_questions", "network_first", "max_questions",
-                                  "wider_repeats"} and (key != "whole_source_lookups" or value)},
+                                  "wider_repeats", "check_cards"} and (key != "whole_source_lookups" or value)},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)

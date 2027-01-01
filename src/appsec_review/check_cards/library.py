@@ -118,6 +118,7 @@ class Library:
     left_out: Mapping[str, str]
     reference: Reference
     control_facts: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    priority: tuple[str, ...] = ()  # controls in the order they are asked when a limit acts
 
     def card(self, card_id: str) -> Card:
         return next(card for card in self.cards if card.id == card_id)
@@ -303,7 +304,7 @@ def load_library(directory: Path | None = None, *, known: Reference | None = Non
     known = known or reference()
     payload = (directory / "release.toml").read_bytes()
     release = tomllib.loads(payload.decode("utf-8"))
-    _keys(release, {"schema", "release_id", "cards", "extra_cwes", "left_out"}, {"control_facts"}, "release")
+    _keys(release, {"schema", "release_id", "cards", "extra_cwes", "left_out"}, {"control_facts", "priority"}, "release")
     require(release["schema"] == RELEASE_SCHEMA, "release: wrong schema")
     extra = release["extra_cwes"]
     require(all(_CWE.match(cwe) and isinstance(name, str) and name for cwe, name in extra.items()),
@@ -332,8 +333,11 @@ def load_library(directory: Path | None = None, *, known: Reference | None = Non
     both = sorted({control for card in cards for control in card.controls}
                   & {control for card in cards for control in card.partial_controls})
     require(not both, f"release: controls both asked and partly asked {both}")
+    priority = tuple(_list(release, "priority", known.controls, "release")) if "priority" in release else ()
+    unnamed = sorted(set(priority) - {control for card in cards for control in (*card.controls, *card.partial_controls)})
+    require(not unnamed, f"release priority: no item names {unnamed}")
     return Library(release["release_id"], hashlib.sha256(payload).hexdigest(), tuple(cards), left_out, known,
-                   _control_facts(release.get("control_facts", {}), cards, known))
+                   _control_facts(release.get("control_facts", {}), cards, known), priority)
 
 
 def pin(directory: Path) -> int:

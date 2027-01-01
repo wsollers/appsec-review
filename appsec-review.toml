@@ -3427,6 +3427,16 @@ sample_share = 0.1
 # A models profile, for example settings.models.quick (see first_pass_profile). Needed when an effort is "model".
 model_profile = ""
 
+[jobs.job_owasp_control_assessment.settings.check_cards]
+# After the assessor has read a place freely and its answer is stored, also ask it the questions of the check cards that
+# apply there, and ask them at places where no reviewed question exists. A problem it names goes to the second reviewer
+# before it counts. Off: no request, output or gap changes. It is paid work on top of the assessment:
+# `python -m appsec_review.check_cards estimate` tells how much for a given run. See docs/architecture/check-cards.md.
+enabled = false
+# Ask at most this many places; 0 asks at all of them. First come places with a finding or another special reason, then
+# those of the controls in `priority` of the card release, in that order. Each place left out is recorded as not checked.
+max_places = 0
+
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 enabled = true
 provider = "claude-cli"

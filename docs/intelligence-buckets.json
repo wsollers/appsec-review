@@ -252,6 +252,7 @@
     "openvex_export_accounting": "review_products",
     "openvex_verified_inputs": "review_products",
     "operator_exports": "history",
+    "owasp_check_coverage": "review_products",
     "owasp_control_gaps": "review_products",
     "owasp_documents": "review_products",
     "owasp_model_receipts": "review_products",

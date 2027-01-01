@@ -207,6 +207,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_owasp_control_assessment` | `owasp_workbench` | `appsec-review/owasp-index-shard/1` | current_out | required | reject |
 | `job_owasp_control_assessment` | `owasp_documents` | `appsec-review/owasp-workbench-result/1` | current_out | required | reject |
 | `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | current_out | optional | gap |
+| `job_owasp_control_assessment` | `owasp_check_coverage` | `appsec-review/check-coverage/3` | current_out | optional | gap |
 | `job_threat_model_generation` | `generated_dfd` | `appsec-review/generated-dfd/1` | current_out | required | reject |
 | `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/2` | current_out | required | reject |
 | `job_threat_model_generation` | `generated_model_evidence` | `appsec-review/generated-model-evidence/1` | current_out | required | reject |
@@ -1042,71 +1043,76 @@ flowchart LR
   input_schema155["appsec-review/owasp-control-gap/1"]
   producer155 --> input155 --> job
   input155 -. schema .-> input_schema155
-  producer156["job_threat_model_generation"]
-  input156["generated_dfd"]
-  input_schema156["appsec-review/generated-dfd/1"]
+  producer156["job_owasp_control_assessment"]
+  input156["owasp_check_coverage"]
+  input_schema156["appsec-review/check-coverage/3"]
   producer156 --> input156 --> job
   input156 -. schema .-> input_schema156
   producer157["job_threat_model_generation"]
-  input157["generated_threat_model"]
-  input_schema157["appsec-review/generated-threat-model/2"]
+  input157["generated_dfd"]
+  input_schema157["appsec-review/generated-dfd/1"]
   producer157 --> input157 --> job
   input157 -. schema .-> input_schema157
   producer158["job_threat_model_generation"]
-  input158["generated_model_evidence"]
-  input_schema158["appsec-review/generated-model-evidence/1"]
+  input158["generated_threat_model"]
+  input_schema158["appsec-review/generated-threat-model/2"]
   producer158 --> input158 --> job
   input158 -. schema .-> input_schema158
   producer159["job_threat_model_generation"]
-  input159["generated_model_views"]
-  input_schema159["text/markdown"]
+  input159["generated_model_evidence"]
+  input_schema159["appsec-review/generated-model-evidence/1"]
   producer159 --> input159 --> job
   input159 -. schema .-> input_schema159
   producer160["job_threat_model_generation"]
-  input160["generated_tm7"]
-  input_schema160["application/xml+tm7"]
+  input160["generated_model_views"]
+  input_schema160["text/markdown"]
   producer160 --> input160 --> job
   input160 -. schema .-> input_schema160
   producer161["job_threat_model_generation"]
-  input161["generated_otm"]
-  input_schema161["otm/0.2.0"]
+  input161["generated_tm7"]
+  input_schema161["application/xml+tm7"]
   producer161 --> input161 --> job
   input161 -. schema .-> input_schema161
   producer162["job_threat_model_generation"]
-  input162["generated_sarif"]
-  input_schema162["application/sarif+json;version=2.1.0"]
+  input162["generated_otm"]
+  input_schema162["otm/0.2.0"]
   producer162 --> input162 --> job
   input162 -. schema .-> input_schema162
   producer163["job_threat_model_generation"]
-  input163["threat_model_documents"]
-  input_schema163["appsec-review/threat-model-generation/1"]
+  input163["generated_sarif"]
+  input_schema163["application/sarif+json;version=2.1.0"]
   producer163 --> input163 --> job
   input163 -. schema .-> input_schema163
   producer164["job_threat_model_generation"]
-  input164["threat_model_observations"]
-  input_schema164["appsec-review/retrieval-index/2"]
+  input164["threat_model_documents"]
+  input_schema164["appsec-review/threat-model-generation/1"]
   producer164 --> input164 --> job
   input164 -. schema .-> input_schema164
-  producer165["job_library_reachability"]
-  input165["library_reachability_summary"]
-  input_schema165["appsec-review/library-reachability/1"]
+  producer165["job_threat_model_generation"]
+  input165["threat_model_observations"]
+  input_schema165["appsec-review/retrieval-index/2"]
   producer165 --> input165 --> job
   input165 -. schema .-> input_schema165
   producer166["job_library_reachability"]
-  input166["library_vulnerabilities"]
-  input_schema166["appsec-review/library-vulnerability/1"]
+  input166["library_reachability_summary"]
+  input_schema166["appsec-review/library-reachability/1"]
   producer166 --> input166 --> job
   input166 -. schema .-> input_schema166
   producer167["job_library_reachability"]
-  input167["library_traces"]
-  input_schema167["appsec-review/library-trace/1"]
+  input167["library_vulnerabilities"]
+  input_schema167["appsec-review/library-vulnerability/1"]
   producer167 --> input167 --> job
   input167 -. schema .-> input_schema167
   producer168["job_library_reachability"]
-  input168["library_reachability_observations"]
-  input_schema168["appsec-review/retrieval-index/2"]
+  input168["library_traces"]
+  input_schema168["appsec-review/library-trace/1"]
   producer168 --> input168 --> job
   input168 -. schema .-> input_schema168
+  producer169["job_library_reachability"]
+  input169["library_reachability_observations"]
+  input_schema169["appsec-review/retrieval-index/2"]
+  producer169 --> input169 --> job
+  input169 -. schema .-> input_schema169
   output0["accepted_input_summary"]
   output_schema0["appsec-review/review-data-indexing-inputs/2"]
   job --> output0
