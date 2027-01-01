@@ -307,6 +307,13 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_unusable_share'), category='coverage', value_type='share'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'model_profile'), category='coverage', value_type='identifier'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'outage_fallback_model'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look_batch_size'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look_bytes'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look_profile'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look_reads'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look_rounds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'third_look_undecided'), category='coverage', value_type='third_look_undecided'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'agents'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'brief_bounds', 'max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'brief_bounds', 'max_functions'), category='coverage', value_type='positive_integer'),
@@ -349,6 +356,15 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'max_turns'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'model'), category='coverage', value_type='identifier'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'thinking_min_output_tokens'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'third_look', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
@@ -1166,6 +1182,14 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_setup_bytes'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_setup_lines'): 40,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_context_setup_bytes'): 0,
+    # A run frozen before the third look left its undecided leads as they were.
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look'): False,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look_profile'): "third_look",
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look_batch_size'): 1,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look_rounds'): 4,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look_reads'): 4,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look_bytes'): 24_576,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'third_look_undecided'): "review",
     ('jobs', 'job_inference_security_review', 'settings', 'packages', 'max_view_setup_bytes'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'packages', 'max_view_setup_lines'): 80,
     # Empty: a run frozen before the setting asked one verifier.
@@ -1254,12 +1278,31 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_setup_bytes": 0,
             "max_setup_lines": 40,
             "max_context_setup_bytes": 0,
+            "third_look": False,
+            "third_look_profile": "third_look",
+            "third_look_batch_size": 1,
+            "third_look_rounds": 4,
+            "third_look_reads": 4,
+            "third_look_bytes": 24_576,
+            "third_look_undecided": "review",
         },
         ("jobs", "job_inference_security_review", "settings", "pre_vetting"): {
             "model_profile": "first_check",
             "batch_size": 20,
         },
         ("jobs", "job_inference_security_review", "settings", "models", "first_check"): {
+            "provider": "claude-cli",
+            "model": "claude-haiku-5-5",
+            "reasoning": "medium",
+            "max_input_tokens": 128_000,
+            "max_output_tokens": 32_000,
+            "max_queries": 0,
+            "max_turns": 1,
+            "timeout_seconds": TimeoutSettings().quick_model_seconds,
+            "thinking_min_output_tokens": 4096,
+        },
+        # Used only when ``first_check.third_look`` is on.
+        ("jobs", "job_inference_security_review", "settings", "models", "third_look"): {
             "provider": "claude-cli",
             "model": "claude-haiku-5-5",
             "reasoning": "medium",
@@ -1638,6 +1681,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "first_check_admitted":
         from appsec_review.review.lead_triage_settings import CHECK_ADMITTED
         return isinstance(value, str) and value in CHECK_ADMITTED
+    if setting.value_type == "third_look_undecided":
+        from appsec_review.review.lead_triage_settings import THIRD_LOOK_UNDECIDED
+        return isinstance(value, str) and value in THIRD_LOOK_UNDECIDED
     if setting.value_type == "control_list":
         return isinstance(value, (list, tuple)) and all(isinstance(item, str) and item for item in value)
     if setting.value_type == "batch_list":

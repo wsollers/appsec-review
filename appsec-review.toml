@@ -3915,6 +3915,18 @@ max_turns = 1
 timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
+# The third look at leads that two looks left undecided (first_check.third_look).
+[jobs.job_inference_security_review.settings.models.third_look]
+provider = "claude-cli"
+model = "claude-haiku-5-5"
+reasoning = "medium"
+max_input_tokens = 128000
+max_output_tokens = 32000
+max_queries = 0
+max_turns = 1
+timeout_seconds = "quick_model"
+thinking_min_output_tokens = 4096
+
 # Independent verification on a second model (T-5055, owner decision 2026-11-16). With every role on one model,
 # verification.require_distinct_model_for_ship_blocking published every ship-blocking finding as
 # ship_blocking_pending_distinct_verification and the attack-chain weakest-link verifier never launched
@@ -4073,8 +4085,9 @@ max_leads = 60
 # neither does one that vetting.not_reachable_is_proof = false holds.
 # Among the leads they all leave out, looks_real is admitted with the reason first_check_looks_real, true_but_harmless
 # stays out unless it is rated at a vetted level, does_not_look_real stays out, and needs_more_context
-# gets one second look at more accepted source. A lead that stays undecided is admitted
-# with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
+# gets one second look at more accepted source, and then a third one that can ask for source (third_look below). A lead
+# that stays undecided is admitted with the reason first_check_undecided, or first_check_no_source when it points at no
+# source text; third_look_undecided decides whether it goes on without a rating. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
 # lead limit: the queue (KEV-listed, then severity) is worked through in batches until it is empty. The line bounds
 # limit the first look and the related code of the second one. An answer sets a lead aside only if its request showed the lead's
@@ -4124,6 +4137,18 @@ max_context_lines = 400
 max_setup_bytes = 2048
 max_setup_lines = 40
 max_context_setup_bytes = 8192
+# The third look (review/lead_third_look.py), at leads that two looks left undecided: the model names the missing fact and
+# asks for source by place or name. third_look_batch_size leads share a request. One lead gets up to third_look_rounds
+# requests, with up to third_look_reads lookups and third_look_bytes of source after each but the last. A lead that stays
+# undecided: "review" = it goes to the full review when its scanner's own severity is vetted, "hold" = it is held as
+# not_scored. Either way its row names the missing fact and the gaps state the number.
+third_look = true
+third_look_profile = "third_look"
+third_look_batch_size = 1
+third_look_rounds = 4
+third_look_reads = 4
+third_look_bytes = 24576
+third_look_undecided = "review"
 
 # Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
 # bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are

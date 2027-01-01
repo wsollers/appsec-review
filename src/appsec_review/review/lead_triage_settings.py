@@ -169,6 +169,7 @@ class TriageSettings:
 
 
 CHECK_ADMITTED = ("none", "assessed", "all")
+UNDECIDED_REVIEW, UNDECIDED_HOLD = THIRD_LOOK_UNDECIDED = ("review", "hold")
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +208,12 @@ class FirstCheckSettings:
     ``max_questions`` limits how many scoring questions the whole run asks, for the leads and for the claims of every job
     (``scoring_total``). Above it the job stops before the next question. It leaves no lead or claim out. ``all`` sets no
     limit.
+
+    ``third_look`` asks the model of ``third_look_profile`` about the leads that the second look left undecided
+    (``lead_third_look``): ``third_look_batch_size`` leads in a request and up to ``third_look_rounds`` requests, with
+    up to ``third_look_reads`` lookups and ``third_look_bytes`` bytes of source for a lead after each but the last.
+    ``third_look_undecided`` says what happens to a lead that it can't decide either: ``review`` sends it to the full
+    review when its scanner's own severity is vetted, ``hold`` holds it as not scored. Its row names the missing fact.
     """
 
     enabled: bool = False
@@ -225,9 +232,17 @@ class FirstCheckSettings:
     check_admitted: str = "none"
     max_unusable_share: float = 1.0
     max_questions: CountLimit = ALL
+    third_look: bool = False
+    third_look_profile: str = "third_look"
+    third_look_batch_size: int = 1
+    third_look_rounds: int = 4
+    third_look_reads: int = 4
+    third_look_bytes: int = 24_576
+    third_look_undecided: str = UNDECIDED_REVIEW
 
     def __post_init__(self) -> None:
-        for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real"):
+        for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real",
+                     "third_look"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"first_check.{name} must be a Boolean")
         if self.check_admitted not in CHECK_ADMITTED:
@@ -235,7 +250,9 @@ class FirstCheckSettings:
         for name, low, high in (("batch_size", 1, 100), ("max_function_lines", 1, 1_000),
                                 ("max_excerpt_lines", 1, 1_000), ("max_context_lines", 1, 4_000),
                                 ("max_setup_bytes", 0, 65_536), ("max_setup_lines", 1, 1_000),
-                                ("max_context_setup_bytes", 0, 65_536)):
+                                ("max_context_setup_bytes", 0, 65_536), ("third_look_batch_size", 1, 20),
+                                ("third_look_rounds", 1, 10), ("third_look_reads", 1, 10),
+                                ("third_look_bytes", 2_000, 200_000)):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"first_check.{name} must be an integer between {low} and {high}")
@@ -243,6 +260,10 @@ class FirstCheckSettings:
             raise ValueError("first_check.max_context_lines must not be below max_excerpt_lines")
         if not isinstance(self.model_profile, str) or not _PROFILE.fullmatch(self.model_profile):
             raise ValueError("first_check.model_profile is invalid")
+        if not isinstance(self.third_look_profile, str) or not _PROFILE.fullmatch(self.third_look_profile):
+            raise ValueError("first_check.third_look_profile is invalid")
+        if self.third_look_undecided not in THIRD_LOOK_UNDECIDED:
+            raise ValueError(f"first_check.third_look_undecided must be one of {', '.join(THIRD_LOOK_UNDECIDED)}")
         if not isinstance(self.outage_fallback_model, str) or not _OPTIONAL_MODEL.fullmatch(self.outage_fallback_model):
             raise ValueError("first_check.outage_fallback_model must be a model name, or empty for none")
         if type(self.max_unusable_share) not in (int, float) or not 0 <= self.max_unusable_share <= 1:

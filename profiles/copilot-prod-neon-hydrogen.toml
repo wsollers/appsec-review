@@ -119,6 +119,10 @@ thinking_min_output_tokens = 4096
 provider = "copilot-sdk"
 model = "claude-haiku-5.5"
 
+[jobs.job_inference_security_review.settings.models.third_look]
+provider = "copilot-sdk"
+model = "claude-haiku-5.5"
+
 [jobs.job_inference_security_review.settings.models.planner]
 provider = "copilot-sdk"
 model = "gemini-4-neon"

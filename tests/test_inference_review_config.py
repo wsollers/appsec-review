@@ -367,6 +367,8 @@ def test_checked_in_wsollers1_capacity_overlay_and_copilot_carbon_prod_profile()
         for part in entry["setting"].split("."):
             model_cfg = model_cfg[part]
         assert entry["provider"] == model_cfg["provider"] == "copilot-sdk"
+        if entry["setting"] == "settings.models.third_look":    # has its own model in every profile
+            continue
         # The first check of the leads left out stays on a cheap model in every profile.
         if entry["setting"] == "settings.models.first_check":
             assert (entry["model"], model_cfg["reasoning"]) == ("claude-haiku-5.5", "medium")
@@ -723,7 +725,7 @@ def test_ship_block_and_verification_default_to_the_recorded_decisions(tmp_path:
     # no claims) is the other frontier-model profile; analysts, hunters, refuters and judge stay on default.
     assert {name: profile.model for name, profile in settings.models.items()} == {
         "default": "claude-haiku-5-5", "triage": "claude-haiku-5-5", "first_check": "claude-haiku-5-5",
-        "verifier": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5"}
+        "third_look": "claude-haiku-5-5", "verifier": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5"}
     record = settings.verifier_distinctness()
     assert record["distinct"] is True and record["warning"] is None
     # Omitting both tables keeps the same defaults.

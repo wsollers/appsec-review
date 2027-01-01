@@ -88,6 +88,10 @@ thinking_min_output_tokens = 4096
 provider = "copilot-sdk"
 model = "gemini-4-hydrogen"
 
+[jobs.job_inference_security_review.settings.models.third_look]
+provider = "copilot-sdk"
+model = "gemini-4-hydrogen"
+
 [jobs.job_inference_security_review.settings.first_check]
 outage_fallback_model = "claude-haiku-5.5"
 

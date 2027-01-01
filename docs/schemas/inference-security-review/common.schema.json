@@ -175,6 +175,7 @@
         "completeness_reviewer",
         "lead_triager",
         "lead_first_checker",
+        "lead_third_looker",
         "pre_vetting_scorer",
         "reach_judge",
         "adjudication_judge",

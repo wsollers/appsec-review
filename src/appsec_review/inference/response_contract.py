@@ -733,8 +733,10 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
     # 3b. First check of scanner leads
-    if schema == "appsec-review/lead-first-check-result/1":
-        enums = _load_schema_enums("inference-security-review/lead-first-check-result.schema.json")
+    if schema in {"appsec-review/lead-first-check-result/1", "appsec-review/lead-third-look-result/1"}:
+        third = schema == "appsec-review/lead-third-look-result/1"
+        enums = _load_schema_enums(
+            f"inference-security-review/lead-{'third-look' if third else 'first-check'}-result.schema.json")
         expected_format = {
             "required": ["schema", "items"],
             "additionalProperties": False,
@@ -748,6 +750,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
                     "reason": "<one plain sentence>",
                     "severity": "medium",
                     "ceiling": None,
+                    **({"missing": None, "reads": []} if third else {}),
                 }],
             },
         }
@@ -758,6 +761,8 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
             "An open question is `needs_more_context`, never `does_not_look_real`.",
             "`severity` says how bad the report is if it is true, whatever the answer; it is `null` only for `needs_more_context`.",
             "`lines` names shown lines of that finding's own `sources`; it is empty only for a finding without `sources` or for `needs_more_context`.",
+            *(("`needs_more_context` names the missing fact in `missing` and, where the request allows lookups, asks for source in "
+               "`reads`; with any other answer `missing` is null and `reads` is empty.",) if third else ()),
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 

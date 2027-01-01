@@ -133,6 +133,10 @@ thinking_min_output_tokens = 4096
 provider = "copilot-sdk"
 model = "claude-haiku-5.5"
 
+[jobs.job_inference_security_review.settings.models.third_look]
+provider = "copilot-sdk"
+model = "claude-haiku-5.5"
+
 # Reports that hold without a visible effect stay out of the full review here. The answers are kept, so true admits
 # them again without asking a model.
 [jobs.job_inference_security_review.settings.first_check]

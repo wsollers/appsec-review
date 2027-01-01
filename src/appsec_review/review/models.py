@@ -31,6 +31,7 @@ class Role(StrEnum):
     COMPLETENESS_REVIEWER = "completeness_reviewer"
     LEAD_TRIAGER = "lead_triager"                # review.lead_triage: assigns a lead's priority severity only
     LEAD_FIRST_CHECKER = "lead_first_checker"    # guidance only: review.lead_first_check calls as LEAD_TRIAGER
+    LEAD_THIRD_LOOKER = "lead_third_looker"      # the same: review.lead_third_look
     PRE_VETTING_SCORER = "pre_vetting_scorer"    # review.pre_vetting: how bad a candidate is if it is true
     REACH_JUDGE = "reach_judge"                  # guidance only: review.reach_judgments calls as LEAD_TRIAGER
     CLUB_AREA_SCOUT = "club_area_scout"          # guidance only: the club's quick look calls as LEAD_TRIAGER

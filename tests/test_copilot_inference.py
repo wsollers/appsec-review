@@ -195,10 +195,10 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         original = before["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             settings, original = settings[key], original[key]
-        first_check = item["setting"] == "settings.models.first_check"
+        quick_look = item["setting"] in {"settings.models.first_check", "settings.models.third_look"}
         expected_in, expected_out = (
             (200000, 64000) if item["job_id"] == "job_independent_review_club"
-            else (128000, 32000) if first_check else (800000, 256000)
+            else (128000, 32000) if quick_look else (800000, 256000)
         )
         assert settings["max_input_tokens"] == expected_in
         assert settings["max_output_tokens"] == expected_out
@@ -208,6 +208,7 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
             assert (settings["provider"], settings["model"]) == (original["provider"], original["model"])
         else:
             model = {("job_inference_security_review", "settings.models.first_check"): "gemini-4-hydrogen",
+                     ("job_inference_security_review", "settings.models.third_look"): "gemini-4-hydrogen",
                      ("job_lean_statement_check", "settings.models.default"): "claude-sonnet-5.5"}.get(
                          (item["job_id"], item["setting"]), "claude-haiku-5.5")
             assert (item["provider"], item["model"]) == ("copilot-sdk", model)
@@ -370,6 +371,9 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
         model = after["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             model = model[key]
+        if item["setting"] == "settings.models.third_look":     # has its own model in every tier
+            assert item["provider"] == "copilot-sdk"
+            continue
         if item["setting"] == "settings.models.first_check":  # stays on the cheap model in every tier
             assert (item["provider"], item["model"]) == ("copilot-sdk", "claude-haiku-5.5")
             continue

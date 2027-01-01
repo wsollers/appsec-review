@@ -73,7 +73,10 @@ def _issue(lead: Lead, row: Mapping[str, Any], vetting: VettingSettings,
 
 
 def lead_rating(row: Mapping[str, Any], *, reported: str | None = None) -> Rating:
-    """The rating in a row of the first check. Its state says whether a rated lead goes on, whatever the reason."""
+    """The rating in a row of the first check. Its state says whether a rated lead goes on, whatever the reason.
+
+    A lead that stayed undecided after the third look goes on without one when its row says so.
+    """
     score = row.get("score")
     if score is None:
         return Rating(reported=reported)
@@ -82,7 +85,7 @@ def lead_rating(row: Mapping[str, Any], *, reported: str | None = None) -> Ratin
         floor=score["severity_floor"] if scored else None, ceiling=score["severity_ceiling"] if scored else None,
         model=score["model"] or "", reason=score["reason"], lines=tuple(score["lines"]), basis=score["basis"],
         cause=score["cause"], critical_type=next(iter(row.get("critical_types", ())), None) if scored and below else None,
-        goes_on=scored and not below, reported=reported)
+        goes_on=scored and not below or row.get("undecided_review") is True, reported=reported)
 
 
 __all__ = ["STATES", "gate_leads", "lead_rating"]

@@ -59,7 +59,11 @@ NO_TEXT = frozenset({"the lead has no source line", "entity has no resolving sou
 ENTRY_BEFORE, ENTRY_AFTER = 3, 6    # lines around a manifest line that names the package, up to a blank line
 FIRST_ENTRIES = 3                   # manifest entries of the first look
 PREPROCESSED = C_FAMILY | {".cs"}
-RELATED_KINDS = ("callee", "caller", "type")
+READ = "read"                       # what a third look asked for
+RELATED_KINDS = ("callee", "caller", "type", READ)
+MIN_READ_BYTES = 2_000              # of one lookup, also when the others took the room
+READ_LINES = 200                    # around a line that is in no function
+MAX_NOTE_CHARS = 4_000              # the lines that use a name are in the note
 MAX_CALLEES = 6
 MAX_CALLERS = 4
 MAX_TYPES = 4
@@ -155,6 +159,8 @@ class Look:
     not_shown: tuple[str, ...] = ()                 # what the look leaves out or could not supply
     # What a called function has to do with the lead's line, by the key of its block: the blocks are shared by leads.
     calls: tuple[tuple[tuple[str, str, int, int], str], ...] = ()
+    open_question: str | None = None                # the third look: what the last answer named as missing
+    lookups: tuple[str, ...] = ()                   # the third look: what its lookups found besides the blocks
 
     @property
     def source(self) -> str:
@@ -364,6 +370,53 @@ class AcceptedLookSources:
         packet = self._related(lead, file, main, extent)
         return replace(look, blocks=(main, *packet.blocks), calls=tuple(packet.calls),
                        not_shown=tuple(note[:300] for note in packet.notes))
+
+    def read(self, asked: Sequence[Mapping[str, Any]], *, max_bytes: int
+             ) -> tuple[tuple[SourceBlock, ...], tuple[str, ...]]:
+        """The source that a third look asks for, and a note per request on what it found besides, within ``max_bytes``.
+
+        A request names a place, which gives its lines or the function around it, or a name, which gives its
+        definitions and the lines that use it with the functions they are in.
+        """
+        from appsec_review.review.source_reads import source_reads      # builds on this module
+        reader = source_reads(self.core, job_id=self.job_id)
+        if reader is None:
+            return (), ("source lookups are not available",)
+        self._prepare()
+        blocks: list[SourceBlock] = []
+        notes: list[str] = []
+        left = max_bytes
+        for number, request in enumerate(asked):
+            parameters = {key: value for key, value in request.items() if value is not None}
+            what = " ".join(f"{key} {value}" for key, value in parameters.items())[:200]
+            if "path" not in parameters and "name" not in parameters:
+                notes.append("a lookup without a path or a name finds nothing")
+                continue
+            room = max(MIN_READ_BYTES, left // (len(asked) - number))
+            response = reader.answer(parameters, indexes=(), max_lines=READ_LINES, room=room)
+            found: list[str] = []
+            for row in response["results"]:
+                excerpt = str(row.get("excerpt") or "")
+                left -= len(excerpt.encode("utf-8"))
+                lines = tuple(excerpt.split("\n")) if excerpt else ()
+                path, first = row["location"]["path"], row["location"]["start_line"]
+                if path in self.secret_paths:
+                    lines = tuple(redact_source_line(text) for text in lines)
+                if "uses_of" in row:
+                    found.append(f"used in {path}: " + "; ".join(lines) + (
+                        " (and further lines)" if row.get("excerpt_truncated") else ""))
+                elif lines:
+                    rest = row.get("read_on")
+                    blocks.append(SourceBlock(READ, path, first, lines, (row.get("function") or {}).get("name"),
+                                              f"continues at line {rest['line']}" if rest else None))
+                    found.append(f"{path}:{first}-{first + len(lines) - 1}" + (
+                        f" shown, continues at line {rest['line']}" if rest else " shown"))
+                found.extend(str(row[key]) for key in ("note", "search_note") if row.get(key))
+            found.extend(map(str, response.get("coverage_gaps") or ()))
+            if response.get("status") == "timeout":
+                found.append("the lookup ran out of time")
+            notes.append(f"{what}: {' | '.join(found) or 'nothing found'}"[:MAX_NOTE_CHARS])
+        return tuple(blocks), tuple(notes)
 
     def _prepare(self) -> None:
         with self._lock:
