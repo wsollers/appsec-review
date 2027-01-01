@@ -1062,6 +1062,9 @@
       "reconcile_readings": {
         "path": "pipeline/guidance/tasks/independent-review-club/reconcile_readings.md"
       },
+      "reconcile_remaining_claims": {
+        "path": "pipeline/guidance/tasks/independent-review-club/reconcile_remaining_claims.md"
+      },
       "embedded_blue_challenge": {
         "path": "pipeline/guidance/tasks/independent-review-club/embedded_blue_challenge.md"
       }
