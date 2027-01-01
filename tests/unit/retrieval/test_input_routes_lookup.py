@@ -214,6 +214,27 @@ def test_a_build_that_failed_to_open_once_is_tried_again(make, monkeypatch):
     assert opened_files == ["client", "server", "server"]
 
 
+def test_a_file_that_is_not_the_recorded_one_is_hashed_again_only_when_it_changes(make, monkeypatch):
+    core, hashed = make(builds=("client", "server")), []
+    store = make.run_root / "server.sqlite"
+    good = store.read_bytes()
+    store.write_bytes(good + b"x")
+
+    def sha256(path):
+        hashed.append(path.name)
+        return file_sha256(path)
+    monkeypatch.setattr(module, "file_sha256", sha256)
+    monkeypatch.setattr(module, "settled_state", lambda path: (path.stat().st_size,))     # the files of the test are too new
+    for _again in range(3):
+        answer = ask(core, mode="entries")
+        assert {tuple(row["builds"]) for row in answer["results"]} == {("client",)}
+        assert "server.sqlite is not the file that was recorded" in told(answer)
+    assert hashed.count("server.sqlite") == hashed.count("client.sqlite") == 1
+    store.write_bytes(good)
+    assert {tuple(row["builds"]) for row in ask(core, mode="entries")["results"]} == {("client", "server")}
+    assert hashed.count("server.sqlite") == 2 and hashed.count("client.sqlite") == 1
+
+
 def test_callers_that_were_not_looked_at_are_a_named_gap(make, monkeypatch):
     core = make()
     assert "were looked at" not in told(ask(core, mode="routes", function_name="check"))

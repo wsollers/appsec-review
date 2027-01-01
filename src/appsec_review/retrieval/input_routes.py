@@ -56,7 +56,8 @@ class Opened:
     gaps: tuple[str, ...] = ()
     watched: tuple[Watched, ...] = ()
     names: tuple[str, ...] = ()             # the index file of each build
-    failed: bool = False                    # a build couldn't be opened, so the next lookup tries again
+    failed: bool = False                    # a build couldn't be read, so the next lookup tries again
+    refused: tuple[Watched, ...] = ()       # files that are no good; reading them again makes sense only if they change
 
 
 _LOCK = threading.RLock()       # a store is read by one thread at a time
@@ -99,7 +100,7 @@ def opened(run_root: Path) -> Opened:
         return Opened(gaps=(_unavailable(reason),))
     key = os.getpid(), path.resolve()
     known = _OPEN.get(key)
-    if known is not None and not known.failed and _unchanged(known.watched):
+    if known is not None and not known.failed and _unchanged((*known.watched, *known.refused)):
         return known
     # The files of the builds that could be opened are not read again only because another build failed.
     kept: dict[str, Routes] = {}
@@ -114,6 +115,7 @@ def opened(run_root: Path) -> Opened:
     builds: dict[str, Routes] = {}
     gaps: list[str] = []
     watched: list[Watched] = [(path, settled_state(path))]
+    refused: list[Watched] = []
     failed = False
     for row in document["builds"]:
         read: list[Watched] = []
@@ -127,14 +129,18 @@ def opened(run_root: Path) -> Opened:
             watched += read
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             gaps.append(_unavailable(f"build {row.get('build')}: {exc if isinstance(exc, ValueError) else type(exc).__name__}"))
-            failed = True
+            # What the files hold stays as it is, but a read error can pass.
+            if read and not isinstance(exc, (OSError, sqlite3.OperationalError)):
+                refused += read
+            else:
+                failed = True
             continue
         if not row["complete"] or row["input_facts_missing"]:
             gaps.append(f"build {row['build']} was not read completely, so entry places and routes can be missing")
     for build in kept.values():
         build.close()
     gaps += [str(text) for text in (*document["gaps"], *document["warnings"])]
-    result = Opened(tuple(builds.values()), tuple(dict.fromkeys(gaps)), tuple(watched), tuple(builds), failed)
+    result = Opened(tuple(builds.values()), tuple(dict.fromkeys(gaps)), tuple(watched), tuple(builds), failed, tuple(refused))
     _OPEN[key] = result
     return result
 
