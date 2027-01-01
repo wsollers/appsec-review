@@ -356,6 +356,35 @@ class _ReadAnswers:
 _READ_ANSWERS = _ReadAnswers(64 * 1024 * 1024)
 
 
+class _ParsedFiles:
+    """What parsing gave for the latest files of a worker, oldest use dropped first; a dropped file is parsed again.
+
+    The bound counts source bytes; the parsed subjects take about two and a half times as much memory.
+    """
+
+    def __init__(self, max_source_bytes: int):
+        self.max_source_bytes, self.size = max_source_bytes, 0
+        self._lock = threading.Lock()
+        self._items: OrderedDict[tuple[Any, ...], tuple[int, Any]] = OrderedDict()
+
+    def get(self, key: tuple[Any, ...]) -> Any | None:
+        with self._lock:
+            if (item := self._items.get(key)) is None:
+                return None
+            self._items.move_to_end(key)
+            return item[1]
+
+    def put(self, key: tuple[Any, ...], value: Any, source_bytes: int) -> None:
+        with self._lock:
+            self.size += source_bytes - self._items.pop(key, (0, None))[0]
+            self._items[key] = source_bytes, value
+            while self.size > self.max_source_bytes:
+                self.size -= self._items.popitem(last=False)[1][0]
+
+
+# Large enough for all C/C++ files of a large target: building the packages can read them in order twice.
+_PARSED_SOURCE_BYTES = 128 * 1024 * 1024
+
 # One file at a time: a parse keeps the interpreter busy anyway, and the scanner remembers only the latest file.
 _PARSING = threading.Lock()
 
@@ -372,12 +401,12 @@ class EvidenceResolver:
             raise ValueError("evidence resolver run/target/manifest isolation mismatch")
         self.core, self.scope = core, scope
         self.max_source_lines = max_source_lines
-        self._subject_cache: dict[tuple[str, tuple[Range, ...]], tuple[SourceSubject, ...]] = {}
-        self._parse_gap_cache: dict[tuple[str, str], tuple[str, ...]] = {}
+        # Shared by the copies for the parts of a request, so these live as long as the worker.
+        self._subject_cache = _ParsedFiles(_PARSED_SOURCE_BYTES)
+        self._parse_gap_cache = _ParsedFiles(_PARSED_SOURCE_BYTES)
         # Whether functions that only the second reading of a C/C++ file finds are known (see ``c_heads``).
         self.reads_late = True
-        self._late_cache: dict[tuple[str, tuple[Range, ...]],
-                               tuple[tuple[SourceSubject, ...], tuple[tuple[int, int], ...]]] = {}
+        self._late_cache = _ParsedFiles(_PARSED_SOURCE_BYTES)
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
         self._subject_indexes: dict[tuple[int, tuple[Any, ...]], _SubjectIndex] = {}
         self._roots: dict[int, tuple[Any, dict[str, tuple[Any, ...]]]] = {}
@@ -751,29 +780,32 @@ class EvidenceResolver:
     def _subjects(self, data: bytes, sha: str, language: str, off: tuple[Range, ...] = ()
                   ) -> tuple[SourceSubject, ...]:
         """The subjects of a source, read without the lines ``off``."""
-        if (sha, off) not in self._subject_cache:
+        if (known := self._subject_cache.get((sha, off))) is None:
             with _PARSING:
-                if (sha, off) not in self._subject_cache:
+                if (known := self._subject_cache.get((sha, off))) is None:
                     text = without_lines(workbench_text(data), off)
-                    self._subject_cache[sha, off] = parse_subjects(text, language=language)
+                    known = parse_subjects(text, language=language)
+                    self._subject_cache.put((sha, off), known, len(data))
                     if language == C_CPP and self.reads_late:  # The scanner still holds this file's result.
-                        self._late_cache[sha, off] = parse_late(text), unread_blocks(text)
-        return self._subject_cache[sha, off]
+                        self._late_cache.put((sha, off), (parse_late(text), unread_blocks(text)), len(data))
+        return known
 
     def _late_subjects(self, data: bytes, sha: str, off: tuple[Range, ...] = ()
                        ) -> tuple[tuple[SourceSubject, ...], tuple[tuple[int, int], ...]]:
         """The C/C++ subjects only the second reading finds, and the blocks neither reading could name."""
-        if (sha, off) not in self._late_cache:
+        if (known := self._late_cache.get((sha, off))) is None:
             text = without_lines(workbench_text(data), off)
             with _PARSING:
-                self._late_cache[sha, off] = parse_late(text), unread_blocks(text)
-        return self._late_cache[sha, off]
+                known = parse_late(text), unread_blocks(text)
+            self._late_cache.put((sha, off), known, len(data))
+        return known
 
     def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
-        if (sha, language) not in self._parse_gap_cache:
+        if (known := self._parse_gap_cache.get((sha, language))) is None:
             with _PARSING:
-                self._parse_gap_cache[sha, language] = parse_gaps(text, language=language)
-        return self._parse_gap_cache[sha, language]
+                known = parse_gaps(text, language=language)
+            self._parse_gap_cache.put((sha, language), known, len(text))
+        return known
 
     def source_text(self, identity: str) -> SourceText:
         """The accepted file behind a source record, for choosing lines; excerpts still come from `materialize`."""

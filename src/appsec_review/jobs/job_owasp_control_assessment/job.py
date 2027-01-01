@@ -32,7 +32,8 @@ from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, HealthCheck,
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots, share_calls
 from appsec_review.runtime.oom_guard import (
-    is_fail_closed_exception, is_memory_retry, is_reduced_concurrency_enabled,
+    in_isolated_worker, is_fail_closed_exception, is_memory_retry, is_reduced_concurrency_enabled,
+    limit_malloc_arenas,
 )
 from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
@@ -98,7 +99,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.job_owasp_control_assessment.build_files import BuildTexts, accepted_build_files
 from appsec_review.jobs.job_owasp_control_assessment.sharing import (
-    ACTIVE_LEADERS_LOCK, Team, atomic_spool_json, batch_claimed, cells_working, claim_batch, leader_alive,
+    ACTIVE_LEADERS_LOCK, OpenWork, Team, atomic_spool_json, batch_claimed, cells_working, claim_batch, leader_alive,
     release_leader, try_acquire_leader,
 )
 import sqlite3
@@ -537,6 +538,12 @@ def _mirror_owasp_outputs(
         conn.commit()
     finally:
         conn.close()
+
+
+def _share_heaps() -> None:
+    """Let the many waiting part threads of this cell share two C heaps; otherwise each keeps freed memory."""
+    if in_isolated_worker():
+        limit_malloc_arenas(2)
 
 
 def _questions(packages: Iterable[Mapping[str, Any]]) -> int:
@@ -1724,6 +1731,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
     def make_cell(cell_id: str):
         def cell(unit: UnitContext) -> Mapping[str, Any]:
+            _share_heaps()
             share_answers_with(ANSWER_UNITS)
             settings = unit.job.config.settings
             typed = parse_settings(settings)
@@ -1883,29 +1891,30 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 if rec is not None and pos in wanted:
                                     outcomes[pos] = rec
                             return
-                        queue: deque[int] = deque(todo)
-                        queue_lock = threading.Lock()
+                        queue = OpenWork(todo, {
+                            pos: _questions(packages_by_batch[batches[pos]["batch_id"]]) if _is_launched(pos) else 0
+                            for pos in todo}, team)
                         threads = min(worker_count, len(todo))
 
-                        def _worker_loop(number: int) -> dict[int, dict[str, Any]]:
+                        def _worker_loop() -> dict[int, dict[str, Any]]:
                             local: dict[int, dict[str, Any]] = {}
-                            while True:
-                                if team is not None and queue and number >= team.open_batches():
+                            while queue:
+                                if (pos := queue.take()) is None:
                                     time.sleep(0.2)  # The other cells keep batches open too.
                                     continue
-                                with queue_lock:
-                                    if not queue:
-                                        return local
-                                    pos = queue.popleft()
-                                rec = _process_one(pos)
+                                try:
+                                    rec = _process_one(pos)
+                                finally:
+                                    queue.done(pos)
                                 if rec is not None and pos in wanted:
                                     local[pos] = rec
+                            return local
 
                         with SteadyThreadPoolExecutor(
                             max_workers=threads, thread_name_prefix="owasp-validation"
                         ) as pool:
-                            futures = [_submit_without_worker_scope(pool, _worker_loop, number)
-                                       for number in range(threads)]
+                            futures = [_submit_without_worker_scope(pool, _worker_loop)
+                                       for _ in range(threads)]
                             pending = set(futures)
                             first_exc: BaseException | None = None
                             while pending:
@@ -1916,8 +1925,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                         first_exc = exc
                                 if first_exc is not None:
                                     failed.set()
-                                    with queue_lock:
-                                        queue.clear()
+                                    queue.clear()
                                     for fut in pending:
                                         fut.cancel()
                                     break
@@ -2529,6 +2537,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
     def make_verify_cell(cell_id: str):
         def verify_cell(unit: UnitContext) -> Mapping[str, Any]:
+            _share_heaps()
             share_answers_with(ANSWER_UNITS)
             settings = unit.job.config.settings
             typed = parse_settings(settings)

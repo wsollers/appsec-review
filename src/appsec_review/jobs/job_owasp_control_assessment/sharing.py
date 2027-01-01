@@ -6,7 +6,8 @@ is taken over by another process.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 import json
 import os
@@ -30,6 +31,8 @@ _TAKEOVER_SECONDS = 30
 # working processes stays good.
 _ASK_SECONDS = 2.0
 _COUNT_SECONDS = 1.0
+# How long a cell leaves their share of the batches to planned cells that do not work yet.
+_JOIN_SECONDS = 60.0
 _PROGRESS_SCHEMA = "appsec-review/owasp-cell-progress/1"
 _COUNTS = ("parts", "failed_parts", "batches", "failed_batches")
 
@@ -164,6 +167,8 @@ class Team:
         self._asked_at = self._counted_at = float("-inf")
         self._room = host_sizing.slots("owasp-assessment", host_sizing.ASSESSMENT_PROCESSES, fixed=cells)
         self._working = 1
+        self._alone = False
+        self._planned_until = time.monotonic() + _JOIN_SECONDS
         # A process that ended before this one started, for example an earlier try of this cell, does not count.
         self._process = process_identity(os.getpid())
         self._ended = {path.name for path in self._others() if self._has_ended(path)}
@@ -176,6 +181,7 @@ class Team:
 
         A cell that must work ``alone`` never joins others.
         """
+        self._alone = alone
         taken = self._take_seat(alone)
         try:
             yield taken is not None
@@ -201,13 +207,24 @@ class Team:
         self._asked_at = float("-inf")
         return None
 
-    def open_batches(self) -> int:
-        """Batches this cell keeps open; several cells together open twice as many as one, as each needs parts."""
+    def sharing(self) -> int:
+        """How many cells the work is divided among: all planned ones at first, later those that really work.
+
+        A batch is never passed on, so the first cell must not take what belongs to cells that are still starting.
+        """
+        if self._alone:
+            return 1
         with self._lock:
             now = time.monotonic()
+            if now < self._planned_until:
+                return self._cells
             if now - self._counted_at >= _COUNT_SECONDS:
                 self._working, self._counted_at = max(1, cells_working(self._spool_dir, self._cells)), now
-            return min(MAX_OPEN_BATCHES, 2 * MAX_OPEN_BATCHES // self._working)
+            return self._working
+
+    def open_batches(self) -> int:
+        """Batches this cell keeps open; several cells together open twice as many as one, as each needs parts."""
+        return min(MAX_OPEN_BATCHES, 2 * MAX_OPEN_BATCHES // self.sharing())
 
     # The failures -----------------------------------------------------------------------------------------
 
@@ -263,3 +280,43 @@ class Team:
             with self._lock:
                 self._stop = error_text(error)
                 self._write()
+
+
+class OpenWork:
+    """The batches that one cell has not taken yet, in order, and what it has open.
+
+    The largest batches come first, so a cell stops at its share of the questions, not only at a number of batches.
+    With nothing open it may always take one, so every batch is taken even if no other cell works.
+    """
+
+    def __init__(self, todo: Iterable[int], questions: Mapping[int, int], team: Team | None) -> None:
+        self._queue, self._questions, self._team = deque(todo), questions, team
+        self._total = sum(questions[pos] for pos in self._queue)
+        self._open: dict[int, int] = {}
+        self._lock = threading.Lock()
+
+    def take(self) -> int | None:
+        """The next batch, or None while the other cells should take it."""
+        batches, cells = (self._team.open_batches(), self._team.sharing()) if self._team is not None else (0, 1)
+        with self._lock:
+            if not self._queue:
+                return None
+            pos = self._queue[0]
+            weight = self._questions[pos]
+            if self._team is not None and self._open and (
+                    len(self._open) >= batches or weight and sum(self._open.values()) >= self._total / cells):
+                return None
+            self._queue.popleft()
+            self._open[pos] = weight
+            return pos
+
+    def done(self, pos: int) -> None:
+        with self._lock:
+            del self._open[pos]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._queue.clear()
+
+    def __bool__(self) -> bool:
+        return bool(self._queue)

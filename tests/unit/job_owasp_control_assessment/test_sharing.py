@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from appsec_review.jobs.job_owasp_control_assessment import sharing
-from appsec_review.jobs.job_owasp_control_assessment.sharing import Team
+from appsec_review.jobs.job_owasp_control_assessment.sharing import OpenWork, Team
 from appsec_review.owasp_workbench.containment import EARLY_STOP_MINIMUM, OwaspAssessmentError
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="cells run in forked processes")
@@ -34,10 +34,44 @@ def test_cells_work_together_as_far_as_the_machine_has_room(
     seats = [Team(tmp_path / "spool", 4).seat(alone=alone) for _ in range(4)]
     assert sum([seat.__enter__() for seat in seats]) == seated
     assert sharing.cells_working(tmp_path / "spool", 4) == seated
+    assert Team(tmp_path / "spool", 4).open_batches() == 12  # The others may still be starting.
+    monkeypatch.setattr(sharing, "_JOIN_SECONDS", 0)
     assert Team(tmp_path / "spool", 4).open_batches() == {1: 24, 2: 24, 4: 12}[seated]
     for seat in seats:
         seat.__exit__(None, None, None)
     assert not list((tmp_path / "spool").iterdir())
+
+
+def test_the_first_cell_leaves_the_other_cells_their_share_of_the_questions(tmp_path: Path) -> None:
+    questions = dict(enumerate([135, 116, 115, 101, 85, 85, 81, 79, 78, 76, 70, 67, *[30] * 30, 0, 0]))
+    share = sum(questions.values()) / 4
+    claimed: set[int] = set()
+    for _cell in range(4):  # Each cell takes all it may before the next one starts.
+        work, taken = OpenWork(questions, questions, Team(tmp_path / "spool", 4)), 0
+        while (pos := work.take()) is not None:
+            if pos in claimed:
+                work.done(pos)
+                continue
+            claimed.add(pos)
+            taken += questions[pos]
+        assert share * 0.5 < taken < share + questions[0]
+
+
+@pytest.mark.parametrize("join_seconds", (0, 60))
+def test_a_cell_alone_takes_every_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, join_seconds: int) -> None:
+    monkeypatch.setattr(sharing, "_JOIN_SECONDS", join_seconds)
+    questions = {number: 50 - number for number in range(40)}
+    work = OpenWork(questions, questions, Team(tmp_path / "spool", 4))
+    done: list[int] = []
+    while work:
+        opened = []
+        while (pos := work.take()) is not None:
+            opened.append(pos)
+        assert opened and (join_seconds or len(opened) >= 16)
+        for pos in opened:
+            work.done(pos)
+        done += opened
+    assert done == list(questions)
 
 
 def test_one_process_takes_over_the_claim_of_a_process_that_is_gone(tmp_path: Path) -> None:

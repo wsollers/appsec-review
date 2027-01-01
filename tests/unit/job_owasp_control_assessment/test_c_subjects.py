@@ -10,6 +10,8 @@ import time
 import pytest
 
 from appsec_review.owasp_workbench import c_subjects as c
+from appsec_review.owasp_workbench import evidence
+from appsec_review.owasp_workbench.subject_selection import C_CPP
 
 
 SERVER = (
@@ -176,6 +178,25 @@ def test_unbalanced_braces_and_unknown_block_heads_are_named_gaps_not_subjects()
     scan = c.scan("PRE_HOOK {\n  int x;\n}\nint g(void) { return 1; }\n")
     assert [item.name for item in scan.functions] == ["g"]
     assert scan.gaps == ("line 1: unrecognised block head; 1 block omitted",)
+
+
+def test_parsed_files_stay_within_their_bound_and_a_dropped_one_reads_the_same(monkeypatch) -> None:
+    files = {name: f"int {name}(int a) {{\n  return a;\n}}\n".encode() for name in ("one", "two", "six")}
+    size = len(files["one"])
+    resolver = evidence.EvidenceResolver.__new__(evidence.EvidenceResolver)
+    resolver.reads_late = True
+    resolver._subject_cache, resolver._late_cache = evidence._ParsedFiles(2 * size), evidence._ParsedFiles(2 * size)
+    parsed, parse = [], evidence.parse_subjects
+    monkeypatch.setattr(evidence, "parse_subjects", lambda text, **kw: parsed.append(text[4:7]) or parse(text, **kw))
+
+    def read(name: str):
+        return (resolver._subjects(files[name], name, C_CPP), resolver._late_subjects(files[name], name))
+
+    first = {name: read(name) for name in ("one", "two", "one", "six")}
+    assert parsed == ["one", "two", "six"]  # "two" was used least recently, so it was dropped.
+    assert {name: read(name) for name in ("one", "six", "two")} == first
+    assert parsed == ["one", "two", "six", "two"]
+    assert resolver._subject_cache.size == resolver._late_cache.size == 2 * size
 
 
 def test_normalized_identity_ignores_layout_and_comments_but_not_tokens() -> None:

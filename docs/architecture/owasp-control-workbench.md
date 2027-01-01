@@ -953,7 +953,8 @@ Secret literals are redacted without erasing security-relevant identifiers, by t
 `review/secret_redaction.py` with short literals beside a credential name also hidden; a string or a single word that
 `#define` or `-D` gives such a name counts as one. `L"x"`, `_T("x")`, `TEXT("x")` and a raw string are read as the
 string in them. After `#define` a number, an expression, a constant or a name of several words stays readable, because
-it is code. Only the text an excerpt can show is read. Redaction, clipping,
+it is code. So does the name before `->member` or `<Type>(` in an assignment, unless it has more than two digits or
+the form of a known key. Only the text an excerpt can show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
 An optional first pass (`owasp_workbench/first_pass.py`, off by default) lets a cheaper model say, before the worker
@@ -1213,15 +1214,21 @@ result with zero assessed target controls and an empty production control-gap pr
 ## Publication, downstream use and resumability
 
 Four configured worker cells receive deterministic batch partitions across the `owasp_validator` pool, followed
-by independent review, exactly-once join and immutable publication. Under Dagster the first validation cell to
-start leads the work of all four. It keeps up to `24` batches open (`MAX_OPEN_BATCHES`; their threads only plan
-request parts and wait), and the number of parts sent at once follows the
+by independent review, exactly-once join and immutable publication. Under Dagster the four cells work through the
+batches of all of them, largest first, each in its own process and as far as the machine has room. A batch that a cell
+has taken is never passed on, so a cell takes another one only while it has fewer than `12` open and less than a
+quarter of the questions. For its first minute it divides by the four planned cells, then by the cells that really
+work, so that a cell that never starts or dies holds nothing back: one cell alone keeps up to `24` batches open
+(`MAX_OPEN_BATCHES`), and the batches of a cell that is gone are done by the others. The threads of an open batch only
+plan request parts and wait; the number of parts sent at once follows the
 [shared model-call capacity](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once): it grows while
 calls succeed and drops when a provider refuses, and a refused part is sent again by the dispatcher, not lost.
-The leader also starts the independent review of a batch when that batch's first pass is done, behind the first
+A cell also starts the independent review of a batch when that batch's first pass is done, behind the first
 passes still waiting for the same model. The reviewer reads the original evidence and never the first answer, so
 the order changes nothing in its request. The verification cells pick up these reviews from the attempt's
 verification spool, accept one only for exactly the first pass they have, and do what is missing themselves.
+All threads of a cell worker share two C heaps, so memory that one part frees serves the next one. The parsed subjects
+of source files are kept for at most 128 MiB of source; a file dropped from there is parsed again, with the same result.
 Results are ordered by row, never by completion. Every selected control ×
 component row must occur exactly once; a missing, duplicate or unexpected row blocks the join.
 A failed cell retains named gaps without erasing successful siblings.
