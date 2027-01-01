@@ -19,9 +19,15 @@ from appsec_review.inference.errors import ModelOutputError
 from appsec_review.jobs.artifacts import OWASP_CHECK_COVERAGE
 from appsec_review.jobs.job_owasp_control_assessment import card_offline
 from appsec_review.owasp_workbench import assessment, card_checks, card_claims, card_places, card_report
+from appsec_review.review.scope import Component
 from appsec_review.threat_model.reference import load_reference
 from tests.unit.job_owasp_control_assessment.support import (
-    NATIVE_IO_SOURCE, ScriptedAssessment, _base_app_config, accepted_fixture, context_for, execute,
+    NATIVE_IO_SOURCE,
+    ScriptedAssessment,
+    _base_app_config,
+    accepted_fixture,
+    context_for,
+    execute,
 )
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import unknown_turn
 
@@ -149,10 +155,10 @@ def cards(accepted, library, catalog, settings, tmp_path):
     item = accepted({"a.cpp": SHIP}, languages={"a.cpp": "C++"}, extra_rows=rows, extra_shards=TAGS)
     mapping = load_mapping(library)
 
-    def plan(packages=None, batch_results=(), results=(), max_places=0):
+    def plan(packages=None, batch_results=(), results=(), max_places=0, **given):
         return card_checks.plan(item.resolver, library, mapping, catalog,
                                 settings=replace(settings, check_cards=CheckCards(True, max_places)),
-                                packages=packages or {}, batch_results=batch_results, results=results)
+                                packages=packages or {}, batch_results=batch_results, results=results, **given)
 
     def ask(todo, infer):
         return card_checks.ask_cards(todo, repository_root=ROOT, run_root=tmp_path, resolver=item.resolver,
@@ -267,13 +273,63 @@ def test_what_was_refused_or_set_aside_is_not_sent_again(cards, how, reason):
     assert not any("[received-sizes.destination-size]" in request.task_input["checklist"] for request in infer.checklists)
 
 
-def test_a_limit_keeps_the_place_with_a_reason_and_names_what_it_leaves_out(cards):
-    asked = control_question(cards.root, cards.resolver, outcome="not_satisfied")
-    for given, kept in (({}, "2-4"), (asked, "5-7")):
+def places_to_ask(todo):
+    return {place.id for place in todo.selection.locations if todo.to_ask(place.id)}
+
+
+def test_a_limit_serves_the_controls_without_an_answer_first(cards):
+    """The copy has a verified failure of V1.4.1. A place that could only repeat that comes after one that could not."""
+    failed = control_question(cards.root, cards.resolver, outcome="not_satisfied")
+    both = {("api", "V1.4.1"), ("api", "V9.1.1")}
+    for given, kept, other in (({"assessed": both}, "2-4", "5-7"), ({"assessed": both, **failed}, "2-4", "5-7"),
+                               ({"assessed": {("api", "V1.4.1")}}, "5-7", "2-4")):
         todo = cards.plan(max_places=1, **given)
-        left = {(row.subject, row.left_out) for row in todo.selection.due if row.left_out == "limit"}
-        assert {place.id for place in todo.selection.locations if todo.selection.asked(place.id)} == {f"api:a.cpp:{kept}"}
-        assert left == {("api:a.cpp:5-7" if kept == "2-4" else "api:a.cpp:2-4", "limit")}
+        assert places_to_ask(todo) == {f"api:a.cpp:{kept}"}
+        assert {row.subject for row in todo.selection.due if row.left_out == "limit"} == {f"api:a.cpp:{other}"}
+    todo = cards.plan(max_places=1, assessed=both, **failed)
+    reused, = [answer for answer in cards.ask(todo, Reader(cards.root)).answers
+               if answer.item == "received-sizes.destination-size" and ":5-7" in answer.subject]
+    assert reused.source == "reused", "an answer that exists costs nothing, so the limit does not drop it"
+    assert "received-sizes.destination-size" not in {row.item for row in todo.selection.due if row.left_out}
+
+
+def test_source_of_several_components_is_read_once_and_answered_for_each(cards):
+    resolver = cards.resolver
+    resolver.scope.components += (Component("web", ".", "component"),)
+    failed = control_question(cards.root, resolver, outcome="not_satisfied")  # of api alone
+    todo, infer = cards.plan(**failed), Reader(cards.root, problems={
+        "tokens.fixed-method": (3, 3), "received-sizes.destination-size": (6, 6)})
+    assert places_to_ask(todo) == {f"{owner}:a.cpp:{lines}" for owner in ("api", "web") for lines in ("2-4", "5-7")}
+    done = cards.ask(todo, infer)
+    assert [item["function"] for request in infer.readings for item in request.task_input["places"]] == ["session_token_ok"]
+    sent = [(place["lines"][0], item) for request in infer.checklists
+            for name, items in re.findall(r"^(P[0-9]+): .* lines [0-9]+-[0-9]+: (.*)$", request.task_input["checklist"], re.M)
+            for place in request.task_input["places"] if place["place"] == name for item in items.split(", ")]
+    assert len(sent) == len(set(sent)), "no question is sent twice"
+    found = {(answer.subject, answer.item): answer for answer in done.answers}
+    assert len(found) == len(done.answers) and set(found) == {(row.subject, row.item) for row in todo.selection.due}
+    for owner in ("api", "web"):
+        assert found[f"{owner}:a.cpp:2-4", "tokens.fixed-method"].outcome == "problem_found"
+    size = "received-sizes.destination-size"
+    assert [found[f"{owner}:a.cpp:5-7", size].source for owner in ("api", "web")] == ["reused", "inference"]
+    assert [note["components"] for note in done.notes] == [["api", "web"]]
+    assert {finding.component for finding in done.findings} == {"api", "web"}
+    record = card_report.coverage(todo, done, card_claims.ClaimResults({}))
+    assert record["controls"]["V9.1.2"]["components"].keys() == {"api", "web"}
+
+    limited = cards.plan(max_places=1)
+    assert places_to_ask(limited) == {"api:a.cpp:2-4", "web:a.cpp:2-4"}, "shared source takes the limit once"
+    done = cards.ask(limited, Reader(cards.root))
+    record = card_report.coverage(limited, done, card_claims.ClaimResults({}))
+    left = {(row["component"], row["card"]): row for row in record["left_out_by_a_limit"]}
+    row = left["web", "received-sizes"]
+    assert row["places"] == 1 and row["items"] > 1 and row["limit"] == "max_locations=1"
+    assert all(answers["due"] == answers["outcomes"]["not_checked"] + answers["outcomes"]["could_not_tell"]
+               for answers in record["components"].values()), "what was left out is never clean"
+    gap, = [text for text in card_report.gaps(limited, done, card_claims.ClaimResults({}), {}) if "card received-sizes:" in text]
+    assert gap == (f"check card received-sizes: {2 * row['items']} question(s) at 1 place(s) not checked: limit "
+                   f"(max_locations=1) - api: {row['items']} question(s) at 1 place(s), web: {row['items']} question(s) "
+                   "at 1 place(s)")
 
 
 ASSIGNMENT = {"persona": "api_web"}
@@ -441,4 +497,9 @@ def test_the_estimate_names_the_calls_and_the_controls_without_writing_in_the_ru
                             for name in names}, "it was asked and answered"
     assert "V9.1.1" in row["controls_without_a_place"] and "V1.1.1" in row["controls_without_a_place"]
     limited = card_offline.estimate_run(fixture.run_root, repository_root=ROOT, max_places=1)
-    assert limited["total"]["places"] == 1 and limited["components"]["component:0001"]["items_left_out"]["limit"] > 0
+    row = limited["components"]["component:0001"]
+    assert limited["total"]["places"] == 1 and row["items_left_out"]["limit"] == sum(
+        card["items"] for card in row["left_out_by_the_limit"].values()) > 0
+    cut = set(row["controls_left_out_by_the_limit"])
+    assert cut and not cut & {*row["controls_without_a_place"], *row["controls_asked_by_cards"]}
+    assert "Not asked, left out by the limit: V" in card_offline.render_estimate(limited)

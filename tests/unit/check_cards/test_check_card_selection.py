@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 from appsec_review.application_paths import application_root
 from appsec_review.check_cards.library import CheckCardError, reference
 from appsec_review.check_cards.selection import (
-    ALL_COMPONENTS, NOT_OUTSIDE_FACTS, OUTSIDE_FACTS, BuiltFile, Finding, Settings, locations_from_tags, select,
+    ALL_COMPONENTS, NOT_OUTSIDE_FACTS, OUTSIDE_FACTS, BuiltFile, Finding, Settings, limited, locations_from_tags, select,
 )
 from tests.unit.check_cards.cards import COPY, LOG, LOG_CARD, card, item, library, place, tool
 
@@ -244,6 +245,68 @@ def test_a_limit_takes_verified_findings_then_reasons_then_always_ask_then_the_r
         chosen = select(book, spots, findings=findings,
                         settings=Settings(min_places_per_component=1, max_locations=limit))
         assert set(chosen.questions) == set(order[:limit])
+
+
+def kept_by(book, spots, most, *, seed=0, **rest):
+    spots = list(spots)
+    random.Random(seed).shuffle(spots)
+    chosen = limited(book, select(book, spots, settings=ALL), most, **rest)
+    assert all(row.left_out in ("", "limit") for row in chosen.due)
+    assert {row.subject for row in chosen.due if not row.left_out}.isdisjoint(
+        row.subject for row in chosen.due if row.left_out)
+    return set(chosen.questions)
+
+
+def test_a_limit_gives_every_open_control_a_few_places_before_any_gets_more(tmp_path):
+    """The large component has many places that outside input reaches; the small ones have few or none."""
+    book = library(tmp_path)
+    large = [place(f"copy{n}", component="a", reach="outside_input") for n in range(40)]
+    small = [place("log-b", LOG, component="b"), *(place(f"copy-c{n}", component="c", reach="unknown") for n in range(9))]
+    open_controls = {("a", "V1.4.1"), ("a", "V1.4.3"), ("b", "V16.2.5"), ("c", "V1.4.1")}
+    for seed in range(4):
+        kept = kept_by(book, [*large, *small], 7, seed=seed, open_controls=open_controls)
+        assert len(kept & {spot.id for spot in large}) == 3
+        assert "log-b" in kept and len([name for name in kept if name.startswith("copy-c")]) == 3
+        assert kept == kept_by(book, [*large, *small], 7, seed=seed + 10, open_controls=open_controls)
+    more = kept_by(book, [*large, *small], 20, open_controls=open_controls)
+    assert len(more & {spot.id for spot in large}) == 16, "after the minimum, places with a reason come first"
+
+
+def test_outside_input_comes_first_and_answered_controls_come_last(tmp_path):
+    book = library(tmp_path)
+    spots = [place("quiet"), place("input", reach="outside_input", rank=5),
+             *(place(f"log{n}", LOG, reach="outside_input") for n in range(3))]
+    rest = {"open_controls": {("server", "V1.4.1")}, "places_per_control": 1}
+    assert kept_by(book, spots, 1, **rest) == {"input"}
+    assert kept_by(book, spots, 2, **rest) == {"input", "quiet"}, "V16.2.5 has an answer already"
+    assert len(kept_by(book, spots, 3, **rest)) == 3
+
+
+@pytest.mark.parametrize("still_open", [True, False])
+@pytest.mark.parametrize("exposed", [True, False])
+def test_components_share_by_size_and_shared_source_counts_for_each_owner(tmp_path, still_open, exposed):
+    """The program a owns 60 places and two others own 54 of them too. The tool z owns 20, and s only one."""
+    sizes = {"a": 60, "z": 20, "s": 1}
+    spots = [place(f"{name}:{n}", component=name, reach="outside_input" if exposed and n < 20 else "not_reachable")
+             for name, size in sizes.items() for n in range(size)]
+    spots += [replace(spot, id=f"{name}:{spot.id}", component=name) for name in "bc" for spot in spots[:54]]
+    wanted = {(name, "V1.4.1") for name in "abczs"}
+    kept = kept_by(library(tmp_path), spots, 16, open_controls=wanted if still_open else (), places_per_control=1)
+    given = Counter(name.split(":")[0] for name in kept)
+    assert given["a"] + given["z"] + given["s"] == 16, "shared source takes the limit once"
+    expected = {"a": 8, "z": 8} if exposed else {"a": 12, "z": 4}  # with a reason, 20 of each; without, all of them
+    assert given["b"] == given["c"] >= given["a"] - 2, "one reading is credited to every owner"
+    assert given["s"] or not still_open, "a small component keeps its minimum"
+    assert all(abs(given[name] - count) <= 1 for name, count in expected.items()), given
+
+
+def test_a_limit_counts_source_of_several_components_once_and_settled_places_not_at_all(tmp_path):
+    book = library(tmp_path)
+    spots = [replace(place("same", component=name), id=f"{name}:same") for name in "ab"]
+    spots += [place("other", rank=1), place("settled")]
+    assert kept_by(book, spots[:3], 1) == {"a:same", "b:same"}
+    chosen = limited(book, select(book, spots, settings=ALL), 1, answered={"settled": {"copy.size", "copy.lifetime"}})
+    assert set(chosen.questions) == {"a:same", "b:same", "settled"}, "an answer that exists is kept"
 
 
 def test_a_finding_of_an_unknown_component_counts_only_for_the_owners_of_its_file(tmp_path):

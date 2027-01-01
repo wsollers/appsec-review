@@ -195,10 +195,26 @@ In a small group only the places that have a reason are asked. The reasons are r
 **The minimum rarely acts by default.** Without an analysis of reachability every place is `unknown`, and that is a
 reason. The minimum leaves out only places that are known not to be reachable from outside input.
 
-When a limit is reached, places with a verified finding are taken first, then those with another reason, then places where
-an item asks a control of `priority` in `release.toml`, in the order of that list, then the places of an `always_ask` card,
-then the rest. Unknown reachability alone ranks behind `always_ask`. `priority` names controls that have no other question
-and matter most where a program is reached from outside. It knows nothing about the target.
+A limit on places is shared out by `limited`. The count is of source, so source that several components own counts once.
+A place whose items all have an answer already counts not at all. The order:
+
+1. Every open control gets its minimum of places (`places_per_control`, 3), in each component that needs it. A control is
+   open when the component is assessed for it and none of its questions has an answer. The control with the fewest places
+   is served next, so a large component does not push a small one out. A place counts for every control it serves.
+2. The other places with a reason that serve an open control: a verified finding, outside input or another reason.
+3. The other places that serve an open control.
+4. Places that only serve controls with an answer, or items without a control, those with a reason first.
+
+In steps 2 to 4 the components share by size: one with twice as many places of that step gets twice as many. So in step 2
+the exposure of a component decides, and after that its size. What it got in earlier steps counts. A place counts for every
+component that owns its source, so several programs built from the same source do not get several shares. Within a
+component the open controls take turns.
+
+For one control, a place with a verified finding comes first, then one with another reason, then the places of an
+`always_ask` card, then unknown reachability, then the rest. Between controls with the same number of places the list
+`priority` in `release.toml` decides. It names controls that have no other question and matter most where a program is
+reached from outside. It knows nothing about the target. When the limit is smaller than step 1 needs, some controls get fewer places
+or none. The record names them.
 
 A finding is matched by its path, whatever the spelling of separators, `./` or case. One without lines concerns the
 whole file. One without a component counts for the components that own a place in its file. When there is none, it counts for
@@ -234,7 +250,8 @@ never presents an unverified problem as an issue.
 the count of each outcome, split by component; the same counts per OWASP control, with the partly asked controls in a
 table of their own; how locations were found and the limits of that; the unfinished checklists; the answers that could not
 be used; the groups that were too small or sampled, with the setting; the locations, CWEs and controls no card covers; the
-controls that have a question but no place; what level 3 asks beyond the items; the findings outside any card or without a
+controls that have a question but no place; the places and items that a limit left out, per component and card; what level 3
+asks beyond the items; the findings outside any card or without a
 place; the tool rows no item uses; and places where a finding and a checklist answer
 disagree. A finding counts as covered only when an item that names its weakness has an answer at its place. A card for the
 weakness, or an answered item about something else, is not enough. Where a reused result answered an item for one control, the others show `answered_for_another_control`. `render` gives the readable view. Both start with the sentence that
@@ -300,6 +317,12 @@ recogniser is added.
 - The checklist is a request of its own and not a further turn. Places of different batches with the same cards then share
   one request, and the long conversation isn't read again. It repeats the source and what was recorded at the place.
 - The questions are grouped per place and card, never one per control and place.
+- Source that several components own is read and asked once, because no request names a component. The questions are
+  those that any owner still needs. The answer is recorded for each owner, and the controls of each are settled from it.
+  An answer that the assessment gave one owner stays with that owner. A problem becomes one claim per owner, and the
+  second reviewer checks each in its own component.
+- `check_cards.max_places` is the limit on places, `min_places_per_control` the minimum for an open control. The order is
+  under [How much is asked](#how-much-is-asked).
 - All of it happens in the existing `verification` step, after the assessor's answers are stored and before the second
   reviewer's results are joined. No step is added.
 - A `problem_found` answer becomes a failed question of one of its controls and goes to the second reviewer. Only what it
@@ -366,8 +389,10 @@ python -m appsec_review.check_cards compare runs/<without> runs/<with> --judged 
 ```
 
 `estimate` plans with the code the job uses. Per component it gives places, calls, questions and tokens, the controls
-without an answered question that the cards would ask, and those that stay unasked because no place was found or no card
-has a question. The source of the run must still be readable. Reasoning tokens, retries and the review of raised problems
+without an answered question that the cards would ask, and those that stay unasked because the limit left them out, no place
+was found or no card has a question. It also gives the places and questions that the limit leaves out per card. Source that
+several components own is in the numbers of each of them but once in the total. The source of the run must still be readable.
+Whether outside input reaches a place is not worked out, so the job may choose other places than the estimate. Reasoning tokens, retries and the review of raised problems
 are not in it.
 
 `compare` takes an attempt without the cards and one with them on the same source, from two runs or from one run that was

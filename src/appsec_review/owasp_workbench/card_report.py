@@ -53,9 +53,17 @@ def gaps(todo: Plan, asked: CardAnswers, checked: ClaimResults,
             open_items["" if due.owner == "tool" else due.card, f"{reason} ({detail})" if detail else reason].append(due)
     out: dict[str, Scope] = {}
     for (card, reason), rows in sorted(open_items.items()):
-        subjects = len({row.subject for row in rows})
-        text = (f"check card {card}: {len(rows)} question(s) at {subjects} place(s) not checked: {reason}" if card else
+        # Source that several components own is one place; its questions count in each of them.
+        where = {row.subject: (place.place, place.source_sha256) if (place := places.get(row.subject)) else row.subject
+                 for row in rows}
+        text = (f"check card {card}: {len(rows)} question(s) at {len(set(where.values()))} place(s) not checked: {reason}"
+                if card else
                 f"check cards: {len(rows)} question(s) for build tools not checked: this job reads no tool results")
+        if card and reason.startswith("limit"):
+            items_of = Counter(row.component for row in rows)
+            places_of = Counter(component for component, _ in {(row.component, row.subject) for row in rows})
+            text += " - " + ", ".join(f"{component}: {items_of[component]} question(s) at {places_of[component]} place(s)"
+                                      for component in sorted(items_of))
         out[text] = {pair for row in rows for pair in scope(row.component, row.item, row.subject)}
     for component, reasons in todo.found.gaps.items():
         for reason in reasons:
@@ -72,7 +80,7 @@ def gaps(todo: Plan, asked: CardAnswers, checked: ClaimResults,
                 places[subject].component if subject in places else subject.removeprefix("component:"), item, subject)}
     if asked.notes:
         out[f"check cards: {len(asked.notes)} concern(s) recorded besides the checklist questions; nobody verified them"] = {
-            (places[note["place"]].component, "") for note in asked.notes}
+            (component, "") for note in asked.notes for component in note["components"]}
     return out
 
 

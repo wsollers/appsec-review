@@ -59,7 +59,7 @@ def test_the_check_card_setting_changes_neither_the_requests_nor_the_stored_answ
     assert run(CheckCards()) == run(CheckCards(enabled=True, max_places=5))
 
 
-@pytest.mark.parametrize("value", [{"on": True}, {"enabled": 1}, {"max_places": -1}, {"max_places": True}, []], ids=str)
+@pytest.mark.parametrize("value", [{"on": True}, {"enabled": 1}, {"max_places": -1}, {"max_places": True}, {"min_places_per_control": 0}, []], ids=str)
 def test_a_check_card_setting_that_means_nothing_is_refused(value):
     with pytest.raises(ValueError, match="check_cards"):
         CheckCards.parse(value)

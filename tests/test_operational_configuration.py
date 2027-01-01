@@ -642,6 +642,10 @@ def test_a_run_frozen_before_the_check_cards_can_adopt_and_turn_them_on():
     assert operational_changes(before, after) == []
     assert sorted((item["path"][-1], item["category"]) for item in operational_changes(before, on)) == [
         ("enabled", "coverage"), ("max_places", "coverage")]
+    more = deepcopy(on)
+    more["jobs"]["job_owasp_control_assessment"]["settings"]["check_cards"]["min_places_per_control"] = 5
+    for frozen, expected in ((before, ["enabled", "max_places", "min_places_per_control"]), (on, ["min_places_per_control"])):
+        assert sorted(item["path"][-1] for item in operational_changes(frozen, more)) == expected
 
 
 def test_a_run_frozen_before_the_rate_limit_wait_of_the_results_push_can_adopt_and_tune_it():
