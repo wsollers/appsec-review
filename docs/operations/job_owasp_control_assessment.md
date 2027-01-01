@@ -48,6 +48,32 @@ permission, and a missing mapping does not change the job's coverage or assessme
 Match the observed issue to the specific failure mode before following its CWE. An absent event
 (CWE-778) does not inherit the CAPEC or ATT&CK references of a malformed event (CWE-117).
 
+## Check cards
+
+Many controls have no recogniser or no reviewed question for a language, so the assessment never asks them. The
+[check cards](../architecture/check-cards.md#the-owasp-control-assessment) can ask them at the places where the indexes show
+a fact of the card. It is off by default and is paid work on top of the assessment:
+
+```toml
+[jobs.job_owasp_control_assessment.settings.check_cards]
+enabled = true
+max_places = 0      # 0: no limit
+```
+
+First see what it costs for a finished run of the same target:
+`python -m appsec_review.check_cards estimate runs/<run-id>`. When `max_places` leaves places out, those with a finding or
+another special reason are asked first, then those of the controls in `priority` of the card release. Everything left out
+is named as not checked.
+
+- **Off**, no request, output or gap changes.
+- **On**, the coverage record is published in `out/owasp_check_coverage/` as JSON and as a readable page. It tells for
+  each question and place what came out. Controls for which no place was found are listed there, never as satisfied.
+- A problem that a card names goes to the second reviewer and counts only when confirmed.
+- `only_controls` and `skip_controls` don't limit the cards, apart from questions that they set aside at the same place.
+  A component whose controls all don't apply gets no card questions.
+- If the provider stops answering during the card calls, the job goes on with named gaps. The accepted answers stay.
+- A restart of the same run with the setting on uses the paid answers again and pays only for the cards.
+
 <!-- generated:begin job=job_owasp_control_assessment -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -61,25 +87,25 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `applicability` | `applicability.build_matrix` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1595) |
-| `batching` | `batching.build_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1623) |
-| `batching` | `batching.partition_work` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1612) |
-| `characterization` | `characterization.classify_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1582) |
-| `characterization` | `characterization.load_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1574) |
-| `join` | `join.deterministic_join` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2672) |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2790) |
-| `publication` | `publication.publish_indexes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2716) |
-| `standards_selection` | `standards_selection.ingest_catalogs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1562) |
-| `standards_selection` | `standards_selection.select_profiles` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1568) |
-| `validation` | `validation.cell_01` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1733) |
-| `validation` | `validation.cell_02` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1733) |
-| `validation` | `validation.cell_03` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1733) |
-| `validation` | `validation.cell_04` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1733) |
-| `verification` | `verification.cell_01` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2539) |
-| `verification` | `verification.cell_02` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2539) |
-| `verification` | `verification.cell_03` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2539) |
-| `verification` | `verification.cell_04` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2539) |
-| `verification` | `verification.independent_review` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2607) |
+| `applicability` | `applicability.build_matrix` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1695) |
+| `batching` | `batching.build_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1723) |
+| `batching` | `batching.partition_work` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1712) |
+| `characterization` | `characterization.classify_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1682) |
+| `characterization` | `characterization.load_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1674) |
+| `join` | `join.deterministic_join` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2777) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2902) |
+| `publication` | `publication.publish_indexes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2828) |
+| `standards_selection` | `standards_selection.ingest_catalogs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1662) |
+| `standards_selection` | `standards_selection.select_profiles` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1668) |
+| `validation` | `validation.cell_01` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1833) |
+| `validation` | `validation.cell_02` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1833) |
+| `validation` | `validation.cell_03` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1833) |
+| `validation` | `validation.cell_04` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1833) |
+| `verification` | `verification.cell_01` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2639) |
+| `verification` | `verification.cell_02` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2639) |
+| `verification` | `verification.cell_03` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2639) |
+| `verification` | `verification.cell_04` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2639) |
+| `verification` | `verification.independent_review` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2707) |
 
 ### Accepted input declarations
 
@@ -136,6 +162,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
+| `owasp_check_coverage` | `publication` | `appsec-review/check-coverage/3` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `owasp_control_gaps` | `publication` | `appsec-review/owasp-control-gap/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `owasp_documents` | `publication` | `appsec-review/owasp-workbench-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `owasp_model_receipts` | `verification` | `appsec-review/owasp-model-receipt/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -425,22 +452,26 @@ flowchart LR
   input_schema45["appsec-review/program-reachability/1"]
   producer45 --> input45 --> job
   input45 -. schema .-> input_schema45
-  output0["owasp_control_gaps"]
-  output_schema0["appsec-review/owasp-control-gap/1"]
+  output0["owasp_check_coverage"]
+  output_schema0["appsec-review/check-coverage/3"]
   job --> output0
   output0 -. schema .-> output_schema0
-  output1["owasp_documents"]
-  output_schema1["appsec-review/owasp-workbench-result/1"]
+  output1["owasp_control_gaps"]
+  output_schema1["appsec-review/owasp-control-gap/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["owasp_model_receipts"]
-  output_schema2["appsec-review/owasp-model-receipt/1"]
+  output2["owasp_documents"]
+  output_schema2["appsec-review/owasp-workbench-result/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["owasp_workbench"]
-  output_schema3["appsec-review/owasp-index-shard/1"]
+  output3["owasp_model_receipts"]
+  output_schema3["appsec-review/owasp-model-receipt/1"]
   job --> output3
   output3 -. schema .-> output_schema3
+  output4["owasp_workbench"]
+  output_schema4["appsec-review/owasp-index-shard/1"]
+  job --> output4
+  output4 -. schema .-> output_schema4
 ```
 
 <!-- generated:end -->
@@ -825,6 +856,11 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Authentic evidence does not concern the named subject; incomplete/redacted/ambiguous evidence; complete function does not resolve external authorization policy/middleware/identity/guard prerequisites | Citation-check reasons are retained with their exception type. A genuine location does not establish a different subject or a missing control prerequisite. |
 | Material prerequisites assumed/requested; satisfied proposal has unresolved proof requirements; adverse proposal lacks subject-bound contradiction evidence | Proposition is downgraded to `cannot_verify`. |
 | Material obligations unresolved; admissible evidence conflict; elevated observation lacks independent verification | No safe/unsafe conclusion; dissent and provisional observations remain visible. |
+| `check card <card>: <n> question(s) at <m> place(s) not checked: <reason>` | Only with [check cards](#check-cards). The reason is the limit, a refusal, a question set aside, or a failed call. |
+| `check cards: <n> question(s) for build tools not checked: this job reads no tool results` | The hardening checks of the build have them. |
+| `check cards: places may be missing: <reason>` | Tags, recognisers or the graph are incomplete, so the number of places is too low. |
+| `check card <card>: <n> problem(s) raised and not verified: <why>` | A model named a problem, but the second reviewer could not be asked or did not decide. It is not a finding. |
+| `check cards: <n> concern(s) recorded besides the checklist questions; nobody verified them` | They are in the coverage record. |
 | Source procedures establish only named subjects; runtime/manual ingestion and live-model efficacy are separate unpassed gates | Standing result limitations, not claims that those checks ran. |
 
 Duplicate/missing join rows, bad accepted hashes, incompatible modes and schema violations fail

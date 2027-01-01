@@ -13,8 +13,10 @@ location a card applies to, every item of the card has exactly one recorded outc
 minimum. It is not a statement that the target is free of problems, and it never limits what a reviewer
 may look for or report.
 
-**State: library only.** No running job uses it yet. [Where it plugs in](#where-it-plugs-in) names the
-places.
+**State: in the OWASP control assessment, off by default.** The inference review, the Review Club and the tool items do
+not use the cards yet ([T-5318](../TODO.md)). [Where it plugs in](#where-it-plugs-in) names the places, and
+[the operations page](../operations/job_owasp_control_assessment.md#check-cards) tells how to turn it on. It has run with
+scripted answers only; no model has been asked and no real run was estimated.
 
 ## What is reused
 
@@ -193,8 +195,10 @@ In a small group only the places that have a reason are asked. The reasons are r
 **The minimum rarely acts by default.** Without an analysis of reachability every place is `unknown`, and that is a
 reason. The minimum leaves out only places that are known not to be reachable from outside input.
 
-When a limit is reached, places with a verified finding are taken first, then those with another reason, then the places of
-an `always_ask` card, then the rest. Unknown reachability alone ranks behind `always_ask`.
+When a limit is reached, places with a verified finding are taken first, then those with another reason, then places where
+an item asks a control of `priority` in `release.toml`, in the order of that list, then the places of an `always_ask` card,
+then the rest. Unknown reachability alone ranks behind `always_ask`. `priority` names controls that have no other question
+and matter most where a program is reached from outside. It knows nothing about the target.
 
 A finding is matched by its path, whatever the spelling of separators, `./` or case. One without lines concerns the
 whole file. One without a component counts for the components that own a place in its file. When there is none, it counts for
@@ -251,6 +255,9 @@ this is a minimum and not a proof of absence.
 
 Line numbers are of commit `a840e1eb6`.
 
+The first row is built, but not as the follow-up turn it describes; see
+[the OWASP control assessment](#the-owasp-control-assessment). The other rows are plans.
+
 | User | Free reading | Checklist | Notes |
 | --- | --- | --- | --- |
 | OWASP control assessment | the assessor's `final` answer, checked by `validate_final`, `owasp_workbench/assessment.py:329` | one optional follow-up after it, built like the request in `_request`, `assessment.py:607`; locations are the subjects of `obligations.py:576` | A setting turns it on. Without it the items are settled with state `off` and read `not_checked: turned_off`. `mapping.reuse` turns procedure results into item answers, with the citations accepted at `assessment.py:2486-2556` and the source each subject was shown |
@@ -277,6 +284,28 @@ about what the cards miss than those of the outside-in reader.
 
 One location is asked once per run and card release. The three users share the settled answers by location id, item id
 and source hash.
+
+### The OWASP control assessment
+
+A follow-up at the places of the existing questions is not enough. Most controls that only a card asks about have no
+recogniser or no reviewed question, so the assessment has no place of its own for them. The job therefore plans from places
+and not from questions. A place is a function with the recogniser hits, tags and graph facts of the indexes. No new
+recogniser is added.
+
+| Place | First reading | Then |
+| --- | --- | --- |
+| The assessor answered a question there | Its stored `final` answers | The checklist |
+| No answered question there | One free reading, several places in a call, without any word of a card | The checklist |
+
+- The checklist is a request of its own and not a further turn. Places of different batches with the same cards then share
+  one request, and the long conversation isn't read again. It repeats the source and what was recorded at the place.
+- The questions are grouped per place and card, never one per control and place.
+- All of it happens in the existing `verification` step, after the assessor's answers are stored and before the second
+  reviewer's results are joined. No step is added.
+- A `problem_found` answer becomes a failed question of one of its controls and goes to the second reviewer. Only what it
+  confirms fails the control. The rest is listed as raised and not verified.
+- `no_problem_found` never makes a control satisfied. The control stays `not_assessed`, and the coverage record tells
+  what was asked.
 
 ## Nothing is asked twice
 
@@ -329,6 +358,25 @@ included, and the source of each place that is read again with the checklist. Wh
 - **rows longer than 89 tokens**: 89 is an average. Long reasons and several citations cost more, and the free margin of the
   output limit is there for them.
 
+For a finished run, two commands read the sealed results of its OWASP assessment. They call no model and write nothing:
+
+```console
+python -m appsec_review.check_cards estimate runs/<run-id> --max-places 500
+python -m appsec_review.check_cards compare runs/<without> runs/<with> --judged judged.json
+```
+
+`estimate` plans with the code the job uses. Per component it gives places, calls, questions and tokens, the controls
+without an answered question that the cards would ask, and those that stay unasked because no place was found or no card
+has a question. The source of the run must still be readable. Reasoning tokens, retries and the review of raised problems
+are not in it.
+
+`compare` takes an attempt without the cards and one with them on the same source, from two runs or from one run that was
+restarted with the setting on. It gives the failed controls that only one of them has, the problems confirmed, refuted and
+not decided, and calls and tokens. A restarted run uses its paid answers again, so there the second cost is only what the
+cards add. No run can say whether a problem is real. `judged.json` holds that decision of a person
+(`{"<component> <control>": "real"}` or `"false_alarm"`); without it a problem counts as `not_judged`. Both commands
+have `--json`.
+
 The cost of the settings can be reproduced:
 
 ```console
@@ -371,7 +419,8 @@ item. The source is the larger part of the input. In a follow-up turn it is alre
 the cached price; the whole conversation is then read again for every question, which can be more than the source of its
 places. Without the follow-up the cost is zero and every item reads `not_checked: turned_off`.
 
-`max_locations` and `max_items` cap the cost. What a cap leaves out is `not_checked: limit`.
+`max_locations` and `max_items` cap the cost. What a cap leaves out is `not_checked: limit`. In the OWASP job the first is
+the setting `check_cards.max_places`.
 
 ## What this does not guarantee
 

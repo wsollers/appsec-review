@@ -3427,6 +3427,16 @@ sample_share = 0.1
 # A models profile, for example settings.models.quick (see first_pass_profile). Needed when an effort is "model".
 model_profile = ""
 
+[jobs.job_owasp_control_assessment.settings.check_cards]
+# After the assessor has read a place freely and its answer is stored, also ask it the questions of the check cards that
+# apply there, and ask them at places where no reviewed question exists. A problem it names goes to the second reviewer
+# before it counts. Off: no request, output or gap changes. It is paid work on top of the assessment:
+# `python -m appsec_review.check_cards estimate` tells how much for a given run. See docs/architecture/check-cards.md.
+enabled = false
+# Ask at most this many places; 0 asks at all of them. First come places with a finding or another special reason, then
+# those of the controls in `priority` of the card release, in that order. Each place left out is recorded as not checked.
+max_places = 0
+
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 enabled = true
 provider = "claude-cli"
@@ -3827,6 +3837,13 @@ max_view_type_declarations = 6
 # used there comes first. Bytes for all of them in one view, 0 for none, and lines of one. The rest is a named gap.
 max_view_setup_bytes = 8192
 max_view_setup_lines = 80
+# The nearest callers of a lead's function, with the source around each call (review.view_callers): which values, sizes
+# and locks the function is given. Bytes for all of them in one view, 0 for none, lines of one caller and how many.
+# They only get room that is left in the view: when it is full, callers go first. Turning this on changes the view
+# rule, so that no stored answer to a view without callers is used again.
+max_view_caller_bytes = 0
+max_view_caller_lines = 60
+max_view_callers = 6
 
 # Source dispositions (T-165; review/dispositions.py). Every accepted source file is first_party unless a glob
 # below names it vendored, sdk, generated or test, tested in that order (path_globs.py semantics: "**/"

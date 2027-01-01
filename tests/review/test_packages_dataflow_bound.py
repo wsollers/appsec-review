@@ -31,7 +31,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError, Predicate
 from appsec_review.review.neighborhood import NEIGHBORHOOD_RULE
 from appsec_review.review.package_view import (
-    VIEW_RULE, VIEW_SCHEMA, ViewLimits, audit_scanner_blind_leakage, build_view,
+    CALLERS_VIEW_RULE, VIEW_RULE, VIEW_SCHEMA, ViewLimits, audit_scanner_blind_leakage, build_view,
 )
 from appsec_review.review.packages import (
     PackageSettings,
@@ -324,7 +324,7 @@ def test_the_view_and_manifest_schemas_pin_the_emitted_versions() -> None:
     assert view["properties"]["schema"]["const"] == VIEW_SCHEMA
     assert set(view["properties"]["rule"]["enum"]) == {"appsec-review/package-view/4", "appsec-review/package-view/5", "appsec-review/package-view/6",
                                                       "appsec-review/package-view/7", "appsec-review/package-view/8", "appsec-review/package-view/9",
-                                                      "appsec-review/package-view/10", VIEW_RULE}
+                                                      "appsec-review/package-view/10", VIEW_RULE, CALLERS_VIEW_RULE}
     assert manifest["properties"]["schema"]["const"] == MANIFEST_SCHEMA
     assert set(manifest["properties"]["assembly_rule"]["enum"]) == {
         "appsec-review/assemble-review-packages/12", "appsec-review/assemble-review-packages/13",

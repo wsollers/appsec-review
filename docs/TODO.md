@@ -560,7 +560,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | done (2026-12-28, fix/csharp-source-scan) |
 | T-5316 | [Count the source files in excluded directories](#t-5316-count-the-source-files-in-excluded-directories) | evidence | open |
 | T-5317 | [Analyze Java without a build when no build is usable](#t-5317-analyze-java-without-a-build-when-no-build-is-usable) | codeql | open |
-| T-5318 | [Use the check cards in the running reviews](#t-5318-use-the-check-cards-in-the-running-reviews) | review | open |
+| T-5318 | [Use the check cards in the running reviews](#t-5318-use-the-check-cards-in-the-running-reviews) | review | in-progress |
 | T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
 | T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 | T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
@@ -7352,12 +7352,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5318 — Use the check cards in the running reviews
 
-- **State:** open
+- **State:** in-progress
 - **Area:** review
-- **Why:** The check cards are a library that no job uses, so a review cannot yet show the minimum it looked at.
-- **Scope:** Ask the checklist after the free reading in the OWASP control assessment, the inference review and the Review Club, at the places named in `docs/architecture/check-cards.md`. Reuse procedure results, answer the tool items from the hardening checks, and publish the coverage record next to the report. Move the selection settings to the central TOML configuration and the answer rules to registered runtime guidance. Make the extra OWASP turn a setting and record its tokens, so that runs with and without it can be compared; the library already splits the questions to the output limit. Meet the three requirements named there: refused and set-aside questions stay so, a failed checklist changes no accepted answer or sealed observation, and a sealed receipt proves the first reading. Pass only citations that the resolver accepted to `mapping.reuse`, the built files from the artifacts, and the shown source and the tool rows from sealed receipts. Never send a checklist to a role in `reviewers_without_cards`, and give the inside-out reader its crosswalk rows only after its first sealed observation.
+- **Why:** The OWASP control assessment can ask the check cards, off by default. The other reviews cannot, and the cards have not run with a real model.
+- **Scope:** Remaining: (1) Estimate a finished run, run it once with and once without the cards, judge the added problems and decide whether the setting is on by default. (2) Ask the checklist after the free reading in the inference review and the Review Club, at the places named in `docs/architecture/check-cards.md`; a refused checklist changes no sealed observation. Never send it to a role in `reviewers_without_cards`, and give the inside-out reader its crosswalk rows only after its first sealed observation. (3) Answer the tool items from the hardening checks, with the built files from the artifacts and the tool rows from sealed receipts. (4) Share settled answers between the three users by place, item and source hash. (5) Give the problems of the 41 items without a control a path to a second reviewer; now they are listed as raised and not verified. Done for OWASP: first reading sealed before the checklist, reuse of answered questions, coverage record, named gaps, cost limit with a priority order, and the commands `estimate` and `compare`.
 - **Done when:** a review publishes a coverage record in which every item of every applicable place has one outcome, the report lists only confirmed findings and does not wait for an unfinished checklist, and tests prove that the first reading is sealed before the checklist is sent and that a refused checklist leaves the accepted answer as it was.
-- **Refs:** `docs/architecture/check-cards.md`, `src/appsec_review/check_cards/`
+- **Refs:** `docs/architecture/check-cards.md`, `src/appsec_review/check_cards/`, `src/appsec_review/owasp_workbench/card_checks.py`, `docs/operations/job_owasp_control_assessment.md`
 
 ### T-5319 — Find the places for replay, workflow state and client-supplied state
 

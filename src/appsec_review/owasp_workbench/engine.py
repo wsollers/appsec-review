@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import hashlib
@@ -1219,8 +1219,12 @@ def verify_results(batch_results: Sequence[Mapping[str, Any]], *,
 
 
 def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequence[Mapping[str, Any]],
-                       notes: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> dict[str, Any]:
-    """One record per selected row; ``notes`` adds gaps and limitations by row, for example of an earlier attempt."""
+                       notes: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+                       by_cards: Collection[str] = ()) -> dict[str, Any]:
+    """One record per selected row; ``notes`` adds gaps and limitations by row, for example of an earlier attempt.
+
+    ``by_cards`` names the rows without a question of their own that a reviewed check card claim has a result for.
+    """
     by_row: dict[str, Mapping[str, Any]] = {}
     for result in verified_results:
         row_id = str(result["row_id"])
@@ -1235,7 +1239,7 @@ def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequ
         note = (notes or {}).get(row_id, {})
         if dispatchable and result is None:
             raise ValueError(f"missing terminal control result: {row_id}")
-        if not dispatchable and result is not None:
+        if not dispatchable and result is not None and row_id not in by_cards:
             raise ValueError(f"non-dispatch applicability row has a validator result: {row_id}")
         joined.append({
             "row_id": row_id, "control_identity": row["control_identity"],

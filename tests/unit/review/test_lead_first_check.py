@@ -20,7 +20,7 @@ import pytest
 from appsec_review.config.inference_review import ModelProfileSettings
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
-from appsec_review.inference.errors import ModelTimeout, ProviderError
+from appsec_review.inference.errors import ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity
@@ -292,6 +292,64 @@ def test_oversized_evidence_is_shortened_around_the_line_and_the_lead_goes_on() 
     source = row["evidence"][1]
     assert source["first_line"] <= 700 <= source["last_line"]
     assert outcome.gaps[-1] == "lead_first_check: 1 of 1 leads were judged on shortened evidence"
+
+
+def _counting(model: _Model, *, sent: bool = True, dimension: str = "input", least: int = 0):
+    """``model`` behind a provider that counts twice as many tokens as the estimate, and at least ``least``."""
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        answer = model(request, timeout_seconds=timeout_seconds)
+        tokens, cap = max(least, 2 * lead_triage.estimated_tokens(request)), DENSE.max_input_tokens
+        if tokens <= cap:
+            return answer
+        if sent:
+            raise ModelTokenCapExceeded(ModelResult({}, input_tokens=tokens, output_tokens=0), tokens=tokens, cap=cap,
+                                        dimension=dimension)
+        raise PromptLimitExceeded(tokens=tokens, cap=cap)
+    return infer
+
+
+DENSE = replace(PROFILE, max_input_tokens=10_000)
+
+
+class _OneLong(_Sources):
+    """Only ``long`` has more code than the model takes, though the estimate says that it fits."""
+
+    def first_look(self, lead: Lead) -> Look:
+        return _Sources(lines=900 if lead.observation_id == "long" else 3).first_look(lead)
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_a_lead_over_the_counted_limit_is_asked_again_with_less_code(tmp_path: Path, sent: bool) -> None:
+    leads = [_lead("long", "high", line=450), _lead("short", "low")]
+    plain, model = _Model(lambda *_args: "looks_real"), _Model(lambda *_args: "looks_real")
+    shared = _shared(tmp_path)
+
+    _run(leads, plain, sources=_OneLong(), profile=DENSE, batch_size=1)
+    outcome = _run(leads, _counting(model, sent=sent), sources=_OneLong(), profile=DENSE, batch_size=1, shared=shared)
+
+    assert _states(outcome) == {"long": "looks_real", "short": "looks_real"}
+    assert [lead_ids for _stage, lead_ids in model.asked] == [("long",), ("long",), ("short",)]
+    assert [model.requests[0], model.requests[2]] == plain.requests
+    row = next(row for row in outcome.document["leads"] if row["lead_id"] == "long")
+    assert "over the request limit" in row["shortened"]
+    source = row["evidence"][1]
+    assert source["first_line"] <= 450 <= source["last_line"] and source["last_line"] - source["first_line"] > 200
+
+    again = _Model(lambda *_args: "looks_real")
+    assert _states(_run(leads, _counting(again, sent=sent), sources=_OneLong(), profile=DENSE, batch_size=1,
+                        shared=shared)) == _states(outcome)
+    assert [lead_ids for _stage, lead_ids in again.asked] == [("long",)]
+
+
+@pytest.mark.parametrize("dimension, asked", [("output", 1), ("input", 4)])
+def test_a_lead_that_less_code_does_not_help_ends_without_an_answer(dimension: str, asked: int) -> None:
+    model = _Model(lambda *_args: "looks_real")
+
+    outcome = _run([_lead("long", "high", line=450)], _counting(model, dimension=dimension, least=11_000),
+                   sources=_OneLong(), profile=DENSE)
+
+    assert _states(outcome) == {"long": "unchecked"} and len(model.asked) == asked
+    assert outcome.document["causes"] == {"first_check_failed:model_token_limit": 1}
 
 
 LONG_LINE = "    int n = first(" + "a + " * 80 + "b); if (n) { copy(to, from, n); }"

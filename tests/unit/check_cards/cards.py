@@ -42,7 +42,7 @@ def toml(value) -> str:
 
 
 def write(directory: Path, *cards: dict, left_out: dict | None = None, extra: dict | None = None,
-          control_facts: dict | None = None) -> Path:
+          control_facts: dict | None = None, priority: list | None = None) -> Path:
     """A release of ``cards`` in which every other CWE is left out, unless told otherwise."""
     (directory / "cards").mkdir(parents=True, exist_ok=True)
     rows = []
@@ -53,6 +53,7 @@ def write(directory: Path, *cards: dict, left_out: dict | None = None, extra: di
     homes = {cwe for row in cards for cwe in row["cwes"]}
     others = {cwe: "not part of this test" for cwe in sorted(reference().cwes - homes)}
     release = {"schema": "appsec-review/check-card-release/1", "release_id": "test", "cards": rows,
+               **({"priority": priority} if priority else {}),
                "extra_cwes": extra if extra is not None else {"CWE-121": "Stack-based Buffer Overflow"},
                "left_out": others if left_out is None else left_out}
     if control_facts:

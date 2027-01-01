@@ -634,6 +634,16 @@ def test_a_run_frozen_before_the_search_of_the_whole_source_keeps_its_requests_u
         parse_resolved_settings(settings[2])
 
 
+def test_a_run_frozen_before_the_check_cards_can_adopt_and_turn_them_on():
+    after = json.loads(load_config("appsec-review.toml").resolved_json)
+    before, on = deepcopy(after), deepcopy(after)
+    del before["jobs"]["job_owasp_control_assessment"]["settings"]["check_cards"]
+    on["jobs"]["job_owasp_control_assessment"]["settings"]["check_cards"] = {"enabled": True, "max_places": 300}
+    assert operational_changes(before, after) == []
+    assert sorted((item["path"][-1], item["category"]) for item in operational_changes(before, on)) == [
+        ("enabled", "coverage"), ("max_places", "coverage")]
+
+
 def test_a_run_frozen_before_the_rate_limit_wait_of_the_results_push_can_adopt_and_tune_it():
     after = json.loads(load_config("appsec-review.toml").resolved_json)
     before, tuned = deepcopy(after), deepcopy(after)

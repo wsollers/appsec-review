@@ -290,6 +290,35 @@ def test_a_refusal_in_the_answer_itself_is_asked_again_without_any_mark(tmp_path
     assert len(provider.paid) == 1
 
 
+def test_a_refusal_stored_before_the_detector_knew_it_is_asked_again(tmp_path, monkeypatch):
+    def reply(critique: str) -> ModelResult:
+        return ModelResult({"schema": "appsec-review/club-blue-challenge/1", "challenges": [
+            {"proposition_index": 0, "disposition": "unresolved", "scope_critique": critique,
+             "alternative_explanation": "No alternative has been independently established by this review.",
+             "citations": ["A1"]}]})
+
+    stored = {"missed": reply("Vulnerability adjudication was not performed."),
+              "honest": reply("The caller that sets the length is not shown.")}
+    requests = [_request(note) for note in stored]
+
+    def ask(provider):
+        return _ask(provider, *requests)
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(recording, "is_json_embedded_cyber_refusal", lambda _reply: False)
+        with _attempt(tmp_path, 1):
+            ask(lambda request, *, timeout_seconds: stored[request.task_input["note"]])
+        unused = Provider()
+        with _attempt(tmp_path, 2):
+            ask(unused)
+        assert not unused.paid
+    provider = Provider()
+    with _attempt(tmp_path, 3):
+        _, honest = ask(provider)
+    assert provider.paid == [requests[0]]
+    assert honest.proposal == stored["honest"].proposal
+
+
 @pytest.mark.parametrize("invalid", [False, ModelOutputError("no JSON", raw_response="raw")], ids=["answer", "error"])
 def test_a_repaired_conversation_is_reused_step_by_step(tmp_path, invalid):
     with _attempt(tmp_path, 1):

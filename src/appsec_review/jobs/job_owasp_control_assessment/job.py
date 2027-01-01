@@ -80,6 +80,7 @@ from appsec_review.jobs.artifacts import (
     JVM_BUILD_ACTIONS,
     LLVM_IR,
     NATIVE_ADVISORY_OBSERVATIONS,
+    OWASP_CHECK_COVERAGE,
     OWASP_CONTROL_GAPS,
     OWASP_DOCUMENTS,
     OWASP_MODEL_RECEIPTS,
@@ -110,7 +111,11 @@ from appsec_review.owasp_workbench.assessment import (
     prepare_guidance,
     run_batch,
 )
+from appsec_review.check_cards.coverage import render as render_check_coverage
+from appsec_review.check_cards.library import load_library
+from appsec_review.check_cards.mapping import load_mapping
 from appsec_review.owasp_workbench.build_files import name_uncompiled_citations
+from appsec_review.owasp_workbench import card_checks, card_claims, card_report
 from appsec_review.owasp_workbench.containment import (
     EARLY_STOP_MINIMUM, FailureTally, containable_failure, error_text, failed_batch, require_mostly_assessed,
     unreviewed_batch,
@@ -148,6 +153,7 @@ from appsec_review.review.issue_gate import stores_of_target
 from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.scope import accept_manifest
 from appsec_review.storage.whole_file import read_file_bytes
+from appsec_review.threat_model.reference import load_reference
 
 
 PRODUCES = (
@@ -155,6 +161,7 @@ PRODUCES = (
     OWASP_WORKBENCH,
     OWASP_DOCUMENTS,
     OWASP_CONTROL_GAPS,
+    OWASP_CHECK_COVERAGE,
 )
 CONSUMES = (
     ARTIFACT_CATALOG,
@@ -689,6 +696,15 @@ def _core(unit: UnitContext) -> tuple[RetrievalCore, Path]:
                          limits=retrieval_limits(unit.job)), path
 
 
+def _publish_check_coverage(unit: UnitContext, cards: Mapping[str, Any]) -> dict[str, Any]:
+    """The coverage record of the check cards and its readable view."""
+    path = unit.job.output_file(OWASP_CHECK_COVERAGE, "owasp-check-coverage.json")
+    atomic_json(path, {**cards["coverage"], "concerns": cards["notes"], "receipts": cards["receipts"]})
+    atomic_bytes(path.with_suffix(".md"), render_check_coverage(cards["coverage"]).encode())
+    return {"path": path.relative_to(unit.job.run_root).as_posix(), "sha256": file_sha256(path),
+            "size_bytes": path.stat().st_size}
+
+
 def _resolver(unit: UnitContext) -> EvidenceResolver:
     core, path = _core(unit)
     typed = parse_settings(unit.job.config.settings)
@@ -1052,6 +1068,90 @@ def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages
         failure_profile=settings["models"].get(typed.failure_verifier_profile),
         validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
         attempt_id=unit.job.attempt_id, unit_id=unit_id, outage_gate=outage_gate)
+
+
+def _reach_of(callers: ProgramCallers, path: str, lines: tuple[int, int], name: str) -> str:
+    """How outside input gets to a function, in the words of the check cards. Nothing is called unreachable."""
+    ways = callers.reached(path, *lines, name) if name else None
+    found = {("outside_input" if source == "network" else "reachable") if shown else "possibly_reachable"
+             for shown, source in ways or ()}
+    return next((word for word in ("outside_input", "possibly_reachable", "reachable") if word in found), "unknown")
+
+
+def _ask_check_cards(unit: UnitContext, infer: Infer, max_workers: int | None,
+                     batches: Sequence[Mapping[str, Any]], results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Ask the check cards after the answers of the assessor and the reviewer are final.
+
+    Nothing accepted changes here: the rows of reviewed claims are merged into the results by the join.
+    """
+    settings = unit.job.config.settings
+    typed = parse_settings(settings)
+    worker, reviewer = settings["model"], settings["models"][typed.reviewer_profile]
+    packages = unit.output("batching.build_packages")["packages"]
+    loaded = unit.output("characterization.load_inputs")
+    policy = unit.output("standards_selection.select_profiles")["selection"]["policy"]
+    library, failed = load_library(), threading.Event()
+    rows = unit.output("applicability.build_matrix")["rows"]
+    by_control = {**card_claims.packages_of_unasked(
+        rows, control_records(_catalogs(unit), asvs_level=int(policy["asvs_level"]),
+                              masvs_profile=str(policy["masvs_profile"])),
+        unit.output("characterization.classify_components")["classifications"], library,
+        retrieval_manifest=loaded["retrieval_manifest"]), **card_claims.packages_by_control(packages)}
+    callers = _program_callers(unit, loaded["evidence"])
+    gate = _outage_gate(unit, failed, infer)
+    base = _resolver(unit)
+    calls, parts = _part_pool(max_workers, "owasp-cards"), _part_pool(max_workers, "owasp-cards-part")
+
+    def run(work: Any, items: Iterable[Any]) -> list[Any]:
+        def one(item: Any) -> Any:
+            try:
+                return work(item)
+            finally:
+                _close_resolver_thread_pool(base)
+
+        futures = [calls.submit(one, item) for item in items]
+        try:
+            return [future.result() for future in futures]
+        except BaseException:
+            failed.set()
+            for future in futures:
+                future.cancel()
+            raise
+
+    def review(**given: Any) -> Mapping[str, Any]:
+        return run_batch(
+            repository_root=unit.job.repository_root, run_root=unit.job.run_root, settings=typed, worker_profile=worker,
+            reviewer_profile=reviewer, fallback_profile=reviewer, infer=infer, part_pool=parts,
+            failure_profile=settings["models"].get(typed.failure_verifier_profile),
+            attempt_id=unit.job.attempt_id, unit_id=unit.unit_id, outage_gate=gate, **given)
+
+    try:
+        _warm_resolver(base)
+        todo = card_checks.plan(
+            base, library, load_mapping(library), load_reference(unit.job.repository_root), settings=typed, packages=packages,
+            batch_results=batches, results=results, components={str(row["component_id"]) for row in rows if row["outcome"] != "not_applicable"},
+            reach=lambda path, lines, name: _reach_of(callers, path, lines, name),
+            count_gaps={"*": callers.gaps} if callers.gaps else None, asvs_level=int(settings["asvs_level"]))
+        asked = card_checks.ask_cards(
+            todo, repository_root=unit.job.repository_root, run_root=unit.job.run_root, resolver=base, infer=infer,
+            profile=worker, run=run, correlation={
+                "run_id": unit.job.run_id, "job_id": "job_owasp_control_assessment",
+                "attempt_id": unit.job.attempt_id, "step_id": "verification", "task_id": "independent_review"})
+        claims, unplaced = card_claims.claims_of(todo, asked.answers, by_control)
+        checked = card_claims.verify_claims(
+            todo, claims, repository_root=unit.job.repository_root, run_root=unit.job.run_root,
+            resolver=lambda: _clone_resolver(base), settings=typed, model=str(worker["model"]), by_control=by_control,
+            assignment=next((batch["assignment"] for batch in unit.output(
+                "batching.partition_work")["work"]["batches"]), {"persona": "api_web"}), review=review, run=run)
+    finally:
+        calls.shutdown(wait=True)
+        parts.shutdown(wait=True)
+        _close_resolver_core(base)
+        callers.close()
+    record = card_report.coverage(todo, asked, checked)
+    return {"coverage": record, "summary": card_report.summary(todo, asked, checked, record),
+            "notes": asked.notes, "rows": checked.rows, "receipts": [*asked.receipts, *checked.receipts],
+            "gaps": _gap_records(unit, card_report.gaps(todo, asked, checked, unplaced))}
 
 
 def _log_contained(unit: UnitContext, *, step_id: str, batch_id: str, error: Exception) -> None:
@@ -2664,7 +2764,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "unreviewed_cannot_verify_count": _unreviewed_cannot_verify(reviewed_batches),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
-        return {"verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),
+        typed = parse_settings(unit.job.config.settings)
+        cards = (_ask_check_cards(unit, transport(), max_workers, reviewed_batches, verified)
+                 if typed.check_cards.enabled and typed.mode is AssessmentMode.ASSESSMENT else None)
+        if cards:
+            gap_count += len(cards["gaps"])
+        return {**({"check_cards": cards} if cards else {}), "verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),
                 "batch_results": reviewed_batches,
                 "gaps": gaps,
                 "gap_count": gap_count, "terminal_status": _status(bool(gap_count))}
@@ -2686,15 +2791,21 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             finally:
                 _close_resolver_core(resolver)
         rows = unit.output("applicability.build_matrix")["rows"]
+        cards, by_cards = review.get("check_cards") or {"rows": (), "gaps": ()}, []
+        if cards["rows"]:
+            results = card_claims.merge_rows(results, cards["rows"])
+            by_cards = card_claims.rows_of_unasked(rows, cards["rows"])
+            results = [*results, *by_cards]
         results = name_uncompiled_citations(results,
                                             unit.output("characterization.load_inputs").get("evidence", ()))
         found = unit.output("batching.build_packages")["earlier_failures"]
         earlier, unread = [Earlier(**item) for item in found["found"]], found["unread"]
         notes, without_row = note_earlier(rows, results, earlier)
-        joined = deterministic_join(rows, results, notes)
+        joined = deterministic_join(rows, results, notes, {row["row_id"] for row in by_cards})
         earlier_gaps = _gap_records(unit, {reason: set() for reason in (*unread, *without_row)})
         caller_gaps = unit.output("batching.build_packages").get("gaps", ())
-        gapped = bool(_characterization_gaps(unit)) or bool(caller_gaps) or bool(earlier_gaps) or any(item["gaps"] for item in joined["results"])
+        gapped = bool(_characterization_gaps(unit)) or bool(caller_gaps) or bool(earlier_gaps) or bool(
+            cards["gaps"]) or any(item["gaps"] for item in joined["results"])
         disposition = coverage_disposition(joined["results"], gaps=gapped)
         return {"joined": joined, "artifact": _artifact(unit, "control-results.json", joined),
                 "result_count": len(joined["results"]),
@@ -2708,6 +2819,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     *unit.output("characterization.load_inputs").get("gaps", ()),
                     *unit.output("characterization.classify_components").get("gaps", ()),
                     *caller_gaps,
+                    *cards["gaps"],
                     *_row_gaps(unit, joined["results"], _row_places(joined["results"]), [
                         (review["verified_results"], review.get("gaps", ()))])]),
                 "coverage_disposition": disposition,
@@ -2878,6 +2990,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "Source procedures establish only their named subjects, not complete control or component safety.",
             "Runtime/manual evidence ingestion and live-model efficacy are separate, unpassed gates.",
         ]
+        cards = unit.output("verification.independent_review").get("check_cards") or {}
+        if cards:
+            value["check_cards"] = {**cards["summary"], "artifact": _publish_check_coverage(unit, cards)}
         value["telemetry"] = [batch["metrics"] for batch in unit.output(
             "verification.independent_review").get("batch_results", [])]
         value["non_dispatch_dispositions"] = unit.output("batching.build_packages")["non_dispatch_dispositions"]
@@ -2888,6 +3003,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value["gaps"] = sorted(set([*value["gaps"],
                                     *_characterization_gaps(unit),
                                     *unit.output("join.deterministic_join").get("earlier_failure_gaps", ()),
+                                    *(gap["reason"] for gap in cards.get("gaps", ())),
                                     *(gap["reason"] for gap in
                                       unit.output("batching.build_packages").get("gaps", ())),
                                     *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"]]))

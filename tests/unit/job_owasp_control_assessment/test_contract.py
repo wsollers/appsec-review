@@ -32,6 +32,7 @@ def test_job_contract_artifacts_and_registry_parity() -> None:
     assert job.dispatch is DispatchClass.REVIEW_GRAPH
     assert {artifact.name for artifact in job.produces} == {
         "owasp_model_receipts", "owasp_workbench", "owasp_documents", "owasp_control_gaps",
+        "owasp_check_coverage",
     }
     assert job.upstream_jobs == tuple(dict.fromkeys(a.job for a in job_module.CONSUMES))
     assert "job_security_tagging" in job.upstream_jobs

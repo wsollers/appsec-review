@@ -260,6 +260,7 @@ names.
 | Script | What it does |
 | --- | --- |
 | `archive-run-comparison.py` | Copies the reports, dossiers, findings summary and metrics of a finished run into one folder per run and profile. |
+| `compare-view-callers.py` | Builds the view of stored lead packages twice, without and with the nearest callers, and writes both with their sizes into a new folder. Calls no model and writes nothing into the run. |
 | `prepare-control-crosswalk.py` | Rebuilds the MITRE identifier list of the control crosswalk from a feed snapshot. |
 | `render-*.py` | Regenerate the checked-in SVG diagrams. |
 

@@ -144,6 +144,9 @@ NOT_THE_MODELS = frozenset({UNDECIDED, NO_CVSS, NO_LINE, "budget", "stopped", "s
 UNAVAILABLE = "provider_unavailable"
 UNUSABLE = "unusable_answers"       # too many in a row can't be used (``_LastAnswers``)
 MIN_MAIN_LINES = 8
+MAX_CUTS = 3                        # how often a lead's evidence is made smaller after the model counted too many tokens
+COUNTED_SHARE = 0.9                 # of the limit that the smaller request aims at, by the provider's count
+UNSENT_SHARE = 0.7                  # the same by the count made before sending, which is lower than the provider's
 GAP_FAILED = "first_check_failed"
 GAP_UNDECIDED = "first_check_undecided"
 GAP_NO_SOURCE = "first_check_no_source"
@@ -207,6 +210,12 @@ class _Entry:
     cause: str | None = None
     detail: str | None = None
     turn: int = 0               # its place in the order of asking (``_LastAnswers``)
+    full: Look | None = None    # the evidence before it was shortened
+
+
+def _second_evidence(evidence_sha256: str) -> str:
+    """The key of the same evidence in a second conversation."""
+    return sha256_hex({"first": evidence_sha256, **SECOND_COPY})
 
 
 def _worst(values: Iterable[Any]) -> str | None:
@@ -564,13 +573,13 @@ class _Check:
                  for entry in run_queue(read, leads, slots=self.slots, name="lead-first-check-source")}
         return [found[lead.observation_id] for lead in leads]
 
-    def _entry(self, lead: Lead, look: Look, stage: str, base: int) -> _Entry:
+    def _entry(self, lead: Lead, look: Look, stage: str, base: int, room: int | None = None) -> _Entry:
         """The lead's evidence, shortened to the request limit when it is too large on its own.
 
         Related code goes first, the largest block before the others, then the ends of the longest lines, the lead's
         own line last, then the lines farthest from it.
         """
-        room = self.profile.max_input_tokens - base
+        room = self.profile.max_input_tokens - base if room is None else room
         full, note, dropped = look, None, 0
         while True:
             finding, references = _finding(lead, look, reference=self.reference, impact=self.impact)
@@ -607,12 +616,34 @@ class _Check:
         entry = _Entry(lead, look, finding, references, evidence, self._fingerprint(evidence, self.profile), tokens,
                        note, not full.blocks or look.whole and len(look.own) == len(full.own),
                        self.unused_ratings.get(lead.observation_id, frozenset()),
-                       _worst(_usual_impacts(lead, self.impact).values()))
+                       _worst(_usual_impacts(lead, self.impact).values()), full=full)
         if tokens > room:
             entry.cause, entry.detail = "request_too_large", "the evidence does not fit the profile's input limit"
         if look.unreadable:
             entry.cause, entry.detail = "source_unreadable", look.unavailable
         return entry
+
+    def _shorten(self, entry: _Entry, stage: str, request: Any, attempt: Mapping[str, Any]) -> bool:
+        """Whether the evidence of a lead that alone was over the input limit is smaller now.
+
+        The estimate takes four characters for a token, but dense code has about two. So the count that the failed
+        attempt recorded for this request decides how much has to go.
+        """
+        over = attempt.get("over_cap") or {}
+        if over.get("dimension") != "input" or entry.full is None or not entry.full.blocks:
+            return False
+        estimate = estimated_tokens(request)
+        share = COUNTED_SHARE if "usage" in attempt else UNSENT_SHARE
+        wanted = int(estimate * min(1.0, over["cap"] / max(1, over["tokens"])) * share)
+        cut = self._entry(entry.lead, entry.full, stage, 0, room=entry.tokens - estimate + wanted)
+        if cut.tokens >= entry.tokens:
+            return False
+        entry.look, entry.finding, entry.references = cut.look, cut.finding, cut.references
+        entry.tokens, entry.shortened, entry.whole = cut.tokens, cut.shortened, cut.whole
+        entry.evidence_sha256 = _second_evidence(cut.evidence_sha256) if self.opinion else cut.evidence_sha256
+        entry.fingerprint = self._fingerprint(entry.evidence_sha256, self.profile)
+        entry.tries = 0
+        return True
 
     # -- asking -----------------------------------------------------------------------------------------
     def request(self, entries: Sequence[_Entry], stage: str, batch_id: str, **repair: Any) -> Any:
@@ -667,7 +698,7 @@ class _Check:
                             limits=RateLimitWatch(), _outage=0, _lock=threading.Lock())
             again = []
             for entry in group:
-                evidence = sha256_hex({"first": entry.evidence_sha256, **SECOND_COPY})
+                evidence = _second_evidence(entry.evidence_sha256)
                 again.append(replace(
                     entry, evidence_sha256=evidence, fingerprint=other._fingerprint(evidence, profiles[0]), tries=0,
                     answer=None, origin="model", batch_id=None, cause=None, detail=None))
@@ -682,17 +713,21 @@ class _Check:
         size = self.settings.batch_size
         return size if stage == FIRST_LOOK else min(size, SECOND_LOOK_BATCH)
 
+    def _use_stored(self, entry: _Entry) -> bool:
+        for profile in self.profiles:           # an earlier attempt may have stored either model's answer
+            fingerprint = self._fingerprint(entry.evidence_sha256, profile)
+            hit = cache_read(None, fingerprint, entry.lead.observation_id, shared=self.shared,
+                             namespace=self.namespace, object_schema=self.object_schema)
+            if hit is not None and self.usable(hit["item"], entry):
+                entry.fingerprint, entry.answer = fingerprint, dict(hit["item"])
+                entry.origin, entry.batch_id = "cache", hit.get("batch_id")
+                return True
+        return False
+
     def _ask(self, entries: Sequence[_Entry], stage: str, size: int) -> None:
         ready = [entry for entry in entries if entry.cause is None]
         for entry in ready:
-            for profile in self.profiles:           # an earlier attempt may have stored either model's answer
-                fingerprint = self._fingerprint(entry.evidence_sha256, profile)
-                hit = cache_read(None, fingerprint, entry.lead.observation_id, shared=self.shared,
-                                 namespace=self.namespace, object_schema=self.object_schema)
-                if hit is not None and self.usable(hit["item"], entry):
-                    entry.fingerprint, entry.answer = fingerprint, dict(hit["item"])
-                    entry.origin, entry.batch_id = "cache", hit.get("batch_id")
-                    break
+            self._use_stored(entry)
         room = self.profile.max_input_tokens - estimated_tokens(self.request((), stage, "size"))
         groups: list[list[_Entry]] = []
         used = 0
@@ -733,6 +768,18 @@ class _Check:
         delays = _limit_delays(self.turn["backoff_seconds"])
         patience = float(max(1, self.turn["max_attempts"]) * self.profile.timeout_seconds)
         queue: list[tuple[str, list[_Entry]]] = [(batch_id, group)]
+        cuts = Counter()
+
+        def shortened(entry: _Entry, request: Any, attempt: Mapping[str, Any]) -> bool:
+            """Whether the lead is done with, answered or asked again with less evidence."""
+            lead_id = entry.lead.observation_id
+            if cuts[lead_id] >= MAX_CUTS or not self._shorten(entry, stage, request, attempt):
+                return False
+            cuts[lead_id] += 1
+            if not self._use_stored(entry):
+                queue[:0] = self._halves(current_id, [entry])
+            return True
+
         while queue:
             safety.check_running()
             current_id, entries = queue.pop(0)
@@ -741,10 +788,11 @@ class _Check:
                     entry.cause, entry.detail = self.stopped, "the check stopped before this lead was answered"
                 continue
             request = self.request(entries, stage, current_id)
-            if estimated_tokens(request) > self.profile.max_input_tokens:
+            if (estimate := estimated_tokens(request)) > self.profile.max_input_tokens:
+                over = {"dimension": "input", "tokens": estimate, "cap": self.profile.max_input_tokens}
                 if len(entries) > 1:
                     queue[:0] = self._halves(current_id, entries)
-                else:
+                elif not shortened(entries[0], request, {"over_cap": over}):
                     entries[0].cause = "request_too_large"
                     entries[0].detail = "the evidence does not fit the profile's input limit"
                 continue
@@ -799,6 +847,8 @@ class _Check:
             retry = not safety.active() or too_large
             if retry and (len(entries) > 1 or (entries[0].tries < MIN_TRIES and not too_large)):
                 queue[:0] = self._halves(current_id, missing, size=max(1, len(entries) // 2))
+                continue
+            if too_large and len(entries) == 1 and shortened(entries[0], request, attempts[-1]):
                 continue
             for entry in missing:
                 entry.cause = cause or problems.get(entry.lead.observation_id, "invalid_output")

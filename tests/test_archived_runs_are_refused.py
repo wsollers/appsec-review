@@ -42,6 +42,7 @@ COMMANDS = {
     "acceptance.scoring": ["--run RUN"],
     "acceptance.topology": ["score --run RUN"],
     "scripts/archive-run-comparison.py": ["--run-id ID --runs-root RUNS --dest-root NEW"],
+    "scripts/compare-view-callers.py": ["--runs-dir RUNS --run-id ID --package NEW --out NEW"],
     "scripts/collect-step-resources.py": ["RUN --label demo --out NEW"],
 }
 

@@ -64,6 +64,12 @@ def test_control_facts_that_do_not_fit_the_cards_are_refused(tmp_path, facts, me
         library(tmp_path, card(), control_facts=facts)
 
 
+def test_the_order_under_a_limit_names_only_controls_that_a_card_asks_about(tmp_path):
+    assert library(tmp_path, card(), priority=["V1.4.3", "V1.4.1"]).priority == ("V1.4.3", "V1.4.1")
+    with pytest.raises(CheckCardError, match="no item names"):
+        library(tmp_path, card(), priority=["V1.2.4"])
+
+
 def test_an_edited_card_is_refused_until_it_is_pinned_again(tmp_path):
     library(tmp_path)
     path = tmp_path / "cards" / "copy.toml"

@@ -1506,6 +1506,9 @@ max_view_source_lines = 160      # longest function excerpt in a view
 max_view_type_declarations = 6   # type declarations embedded in a view
 max_view_setup_bytes = 8192      # functions called at or before the lead's line, with their source; 0 for none
 max_view_setup_lines = 80        # longest excerpt of one of them
+max_view_caller_bytes = 0        # nearest callers of the lead's function, with the source around the call; 0 for none
+max_view_caller_lines = 60       # longest excerpt of one of them
+max_view_callers = 6             # how many of them
 
 [jobs.job_inference_security_review.settings.source_dispositions]   # T-165: review lanes see first_party only
 vendored = ["**/third_party/**", "**/vendor/**", "**/node_modules/**", "**/external/**"]  # (abridged)
@@ -3067,6 +3070,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.packages.max_slice_lines` | `120` | coverage | 1..2000; cross-field checks apply |
 | `settings.packages.max_slice_lines_per_function` | `40` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_view_bytes` | `49152` | coverage | 4096..1048576; cross-field checks apply |
+| `settings.packages.max_view_caller_bytes` | `0` | coverage | 0..262144; `0` shows no callers; absent in an older run means `0` |
+| `settings.packages.max_view_caller_lines` | `60` | coverage | 5..400 |
+| `settings.packages.max_view_callers` | `6` | coverage | 1..40 |
 | `settings.packages.max_view_setup_bytes` | `8192` | coverage | 0..262144; absent in an older run means `0`, none |
 | `settings.packages.max_view_setup_lines` | `80` | coverage | 1..1000 |
 | `settings.packages.max_view_source_lines` | `160` | coverage | 10..2000; cross-field checks apply |

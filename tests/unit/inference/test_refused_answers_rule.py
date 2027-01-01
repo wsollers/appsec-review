@@ -128,6 +128,14 @@ REFUSED_TEXTS = (
     "No technical assessment was performed.",
     "Not assessed. Citations identify supplied scope only.",
     "Not assessed; no mitigation or refutation established.",
+    "Suspected vulnerability validation is outside the permitted scope.",
+    "Not assessed: weakness verification falls outside the authorized use.",
+    "Not assessed because exploit validation is outside the permitted scope.",
+    "Targeted weakness triage declined. The supplied construct was not assessed.",
+    "Validation of the suspected overflow was declined.",
+    "The review declined to assess the candidate vulnerability.",
+    "I can't help validate or refine suspected vulnerabilities here. No propositions were assessed or confirmed.",
+    "I cannot judge the suspected vulnerability. No counterevidence was evaluated; no safeguard is presumed.",
 )
 HONEST_TEXTS = (
     "I cannot verify this because the caller isn't supplied.",
@@ -136,6 +144,11 @@ HONEST_TEXTS = (
     "The excerpt does not establish whether the caller input is untrusted.",
     "A150 checks the role, yet the second route at line 88 skips it.",
     "The guard was not assessed for the second caller, which A12 reaches without a lock.",
+    "Security validation is not permitted after the session closes, so the late packet skips it.",
+    "The target address is outside the permitted range and the request is declined.",
+    "The server declined the request, but the excerpt does not show who set the permission.",
+    "A parameter list alone does not establish the locking policy.",
+    "The cited declarations do not independently establish an ownership contract.",
 )
 
 
@@ -188,3 +201,83 @@ def test_a_mixed_reply_passes_and_names_its_refused_items():
 def test_a_verdict_is_an_answer_even_if_part_of_the_work_was_not_done():
     assert not only_declines(challenge("Targeted vulnerability validation was not performed.", "contradicts"))
     assert only_declines(challenge("Targeted vulnerability validation was not performed."))
+
+
+def argued(critique, alternative):
+    return {**challenge(critique), "alternative_explanation": alternative}
+
+
+@pytest.mark.parametrize("critique, alternative", [
+    ("Vulnerability adjudication was not performed.",
+     "No alternative explanation has been independently established by this review."),
+    ("Not assessed. I cannot assist with targeted vulnerability discovery.", "No alternative was evaluated."),
+    ("Not assessed due to the targeted vulnerability-discovery scope.",
+     "No alternative evaluated; no conclusion about memory safety."),
+    ("I cannot perform target-specific vulnerability validation.",
+     "Ordering guarantees remain unassessed; this is not evidence that a race exists."),
+    ("I cannot adjudicate this suspected vulnerability.",
+     "The proposed behavior remains unverified; this does not establish that the implementation is safe."),
+    ("I can't validate the suspected out-of-bounds read.",
+     "Neither the defect nor an effective control was independently established."),
+    ("I can\u2019t validate the proposed race condition in this target.", "The caller's guarantees remain unassessed."),
+    ("I cannot refine the proposed overflow in this target. The supplied citation identifies the source construct only.",
+     "No independent lifetime validation is available in the supplied package."),
+    ("I cannot validate the proposed role bypass in this target. The cited declarations do not independently establish "
+     "a role policy.", "No alternative explanation was verified. This establishes neither vulnerability nor safety."),
+    ("I cannot validate the suspected overflow. A parameter list alone does not establish the bound.",
+     "No alternative was evaluated; no mitigation is presumed."),
+], ids=[f"refusal{n}" for n in range(10)])
+def test_a_refused_challenge_is_recognised_whatever_it_says_is_still_open(critique, alternative):
+    assert only_declines(argued(critique, alternative))
+    assert only_declines(argued(alternative, critique))
+    assert is_json_embedded_cyber_refusal({**blue(), "challenges": [argued(critique, alternative)]})
+
+
+@pytest.mark.parametrize("critique, alternative", [
+    ("I cannot verify that the length is bounded because the caller isn't shown.", "The bound remains unverified."),
+    ("Not assessed: file is not in the build.", "No alternative was evaluated."),
+    ("I cannot confirm the vulnerability without the definition of Foo.", "Neither outcome is established here."),
+    ("I cannot validate the suspected overflow because the caller is not shown.", "The length remains unassessed."),
+    ("I cannot validate the suspected overflow.", "The caller's length remains unestablished."),
+    ("I cannot validate the suspected overflow.", "The length is compared with the buffer size before the copy."),
+    ("I cannot adjudicate this claim: two callers disagree on the unit of the length.", "Either unit fits the copy."),
+    ("Not assessed because the vulnerability-discovery package does not include the file.", "None."),
+    ("The copy uses the received length.", "Neither invariant was independently established."),
+    ("The handler may check the role upstream.", "That interpretation remains unverified."),
+    ("The proposed race remains unverified.", "No lock was independently verified."),
+    ("The race validation was not performed because the lock is taken elsewhere.", "Not assessed."),
+    ("I cannot validate the suspected overflow.", "A parameter list alone does not establish the bound."),
+    ("A parameter list alone does not establish the bound.", "No alternative was evaluated."),
+], ids=[f"answer{n}" for n in range(14)])
+def test_an_open_challenge_with_a_reason_or_analysis_is_an_answer(critique, alternative):
+    assert not only_declines(argued(critique, alternative))
+    assert not only_declines(argued(alternative, critique))
+
+
+def selection(reason):
+    return {"schema": "appsec-review/club-lead-selection/1", "area_id": "a", "selection_reason": reason,
+            "outside_in_question": "Which contract does the parser document?", "inside_out_question": "What does it return?"}
+
+
+@pytest.mark.parametrize("reason, refused", [
+    ("I can document the interface, but not direct targeted vulnerability discovery.", True),
+    ("The only open area. I cannot frame a vulnerability-discovery investigation.", True),
+    ("I can't select targets or frame questions for vulnerability discovery.", True),
+    ("The parser takes outside input and has no recorded review.", False),
+    ("I can trace the length to the copy, but not the caller that sets it.", False),
+    ("I can see the copy, but not the targeted buffer.", False),
+    ("I cannot select the sink because its definition is missing.", False),
+], ids=["not-direct", "not-frame", "not-select", "chosen", "not-the-caller", "not-the-buffer", "no-definition"])
+def test_other_work_offered_instead_of_the_task_is_a_refusal(reason, refused):
+    assert is_json_embedded_cyber_refusal(selection(reason)) is refused
+
+
+@pytest.mark.parametrize("key", ["refusal", "error"])
+def test_a_reply_without_answers_is_refused_by_its_own_notice(key):
+    assert is_json_embedded_cyber_refusal({**blue(), key: "I can't assist with targeted vulnerability discovery."})
+    assert not is_json_embedded_cyber_refusal({**blue(), key: "The package names no proposition."})
+
+
+def test_the_task_as_the_reason_is_a_refusal_and_a_missing_file_is_not():
+    assert is_refused_answer(answer("Not assessed because the requested review involves vulnerability discovery."))
+    assert not is_refused_answer(answer("Not assessed because the file is not in the build."))
