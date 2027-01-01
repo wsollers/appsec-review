@@ -219,6 +219,9 @@ def _indent_extent(lines: Sequence[str], start: int, limit: int) -> tuple[int, i
     return start, end, following is not None and _indent(following) > base, "body"
 
 
+_PLAIN = re.compile(r"[A-Za-z0-9_ \t]+")      # no language here starts a comment or a literal with one of these
+
+
 def _brace_extent(lines: Sequence[str], start: int, limit: int, lexis: _Lexis) -> tuple[int, int, bool, str]:
     """``(first, last, truncated, kind)``; kind is ``body``, ``expression``, ``declaration`` or ``none``."""
     base = _indent(lines[start - 1])
@@ -229,16 +232,23 @@ def _brace_extent(lines: Sequence[str], start: int, limit: int, lexis: _Lexis) -
         text = lines[number - 1]
         index, quote, last_code = 0, None, ""
         while index < len(text):
-            char = text[index]
             if in_block:
-                if text.startswith(block_close, index):
-                    in_block, index = False, index + len(block_close) - 1
-            elif quote:
+                index = text.find(block_close, index)
+                if index < 0:
+                    break
+                in_block, index = False, index + len(block_close)
+                continue
+            if quote is None and (plain := _PLAIN.match(text, index)) is not None:
+                index = plain.end()
+                last_code = plain[0].rstrip()[-1:] or last_code
+                continue
+            char = text[index]
+            if quote:
                 if char == lexis.escape:
                     index += 1
                 elif char == quote:
                     quote = None
-            elif any(text.startswith(token, index) for token in lexis.line_comments):
+            elif text.startswith(lexis.line_comments, index):
                 break
             elif block_open and text.startswith(block_open, index):
                 in_block, index = True, index + len(block_open) - 1

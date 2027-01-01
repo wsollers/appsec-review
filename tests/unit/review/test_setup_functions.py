@@ -199,3 +199,31 @@ def test_a_lead_view_shows_the_called_function_as_source_and_what_is_not_resolve
     assert (row["path"], row["lines"], row["ref"], row["called"]["line"]) == ("src/reader.cpp", "1-4", rows["function"]["ref"], 2)
     assert row["called"]["why"] and row["called"]["resolved"] and row["label"] in {item["label"] for item in view["source"]}
     assert any("Length (line 2) is not resolved" in gap and "src/writer.cpp:1" in gap for gap in gaps)
+
+
+def test_a_name_is_looked_up_once_and_debug_symbols_are_left_out_of_it():
+    files = {"src/net.cpp": ["int fill(Box &box);", *USE], "src/a.cpp": READER}
+    reader = SourceReads(_core(files), job_id="job")
+    asked, find = [], reader.core.find
+    reader.core.find = lambda **options: asked.append(options) or find(**options)
+    finder = setup_functions(reader)
+    first = finder._indexed("Length")
+    asked_once = list(asked)
+    assert [(item.file.path, item.first, item.last) for item in first] == [("src/a.cpp", 1, 4)]
+    assert finder._indexed("Length") == first and asked == asked_once
+    assert {item["indexes"] for item in asked_once if "name" in item} == {("analysis", "graph")}
+
+
+def test_a_name_whose_lookup_ran_out_of_time_is_looked_up_again():
+    reader = SourceReads(_core({"src/a.cpp": READER}), job_id="job")
+    finder, indexed, asked = setup_functions(reader), reader.indexed, []
+
+    def late_once(name):
+        asked.append(name)
+        reader._late.count = 1
+        return indexed(name)
+
+    reader.indexed = late_once
+    for _ in range(3):
+        finder._indexed("Length")
+    assert asked == ["Length", "Length"]

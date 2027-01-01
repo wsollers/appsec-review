@@ -32,6 +32,7 @@ _FEW_FILES = 12                     # a name in more files is common: its uses a
 _CUT_LINES = 12                     # lines shown in part that a row lists with the place to read on
 _CUT_BYTES = 40                     # what one of them holds
 _AROUND_USE = 200                   # characters before and after a use in a line that is too long to show whole
+_TEXT_SYMBOLS = ("analysis", "graph")   # the indexes whose function symbols come from the source text
 _KEPT_EXTENTS = 8192             # three values for each function of a file
 _KEPT_SHOWN = 256
 _KEPT_WORDS = 4096
@@ -148,6 +149,21 @@ class SourceReads(AcceptedFunctionSources):
         if self.ran_out() > before:
             return None, f"{path} is in the source snapshot, but reading it ran out of time"
         return None, f"{path} is in the source snapshot but has no readable text"
+
+    def _code_file(self, path: str, name: str) -> _File | None:
+        """The file by its row in the source index, without a search for its functions in the code graph first."""
+        if not name and (identity := self._file_identities.get(path)) is not None:
+            file = self._related_file(path, identity)[0]
+            if file is not None:
+                return file
+        return super()._code_file(path, name)
+
+    @cached_property
+    def _file_identities(self) -> dict[str, str]:
+        """The row of each file in the parts of the source index that this process can read."""
+        return {str(path): str(identity) for shard in self._opened_source() for path, identity in shard.execute(
+            "SELECT l.path, e.identity FROM entities e JOIN locations l ON l.entity_id = e.identity "
+            "WHERE e.kind = 'source_file'")}
 
     def files_like(self, path: str, paths: frozenset[str] | None = None) -> list[str]:
         """The files whose path ends like this one, among ``paths`` if the caller has read the list."""
@@ -282,8 +298,10 @@ class SourceReads(AcceptedFunctionSources):
         return self._definitions(name, word, paths, file)
 
     def indexed(self, name: str) -> list[tuple[_File, int, int, str | None]]:
-        """The definitions of the name with a body that the index has, without a search through the files."""
-        return self._definitions(name, short_name(name), (), None)[0]
+        """The definitions of the name with a body that the index has, without a search through the files.
+
+        Debug symbols are left out: they name the same functions, in many more parts of the index."""
+        return self._definitions(name, short_name(name), (), None, indexes=_TEXT_SYMBOLS)[0]
 
     def line_text(self, file: _File, line: int, word: str, limit: int) -> str:
         """At most ``limit`` characters of a line, with the first use of the word if it has one."""
@@ -332,13 +350,14 @@ class SourceReads(AcceptedFunctionSources):
                 room -= _bytes(rows[-1])
         return rows, len(everywhere) - len(paths)
 
-    def _definitions(self, name: str, word: str, paths: Sequence[str], only: _File | None
-                     ) -> tuple[list[tuple[_File, int, int, str | None]], bool]:
+    def _definitions(self, name: str, word: str, paths: Sequence[str], only: _File | None, *,
+                     indexes: Sequence[str] | None = None) -> tuple[list[tuple[_File, int, int, str | None]], bool]:
         """The definitions with a body, and whether they are of exactly this name rather than of its last part."""
         found: dict[tuple[str, int], tuple[_File, int, int, str | None]] = {}
         for wanted in dict.fromkeys((name, word)):
             rows, _cut = self._rows(self.core.find, pages=None, kind="symbol", name=wanted,
-                                    **({"path": only.path} if only is not None else {}))
+                                    **({"path": only.path} if only is not None else {}),
+                                    **({"indexes": indexes} if indexes is not None else {}))
             for row in rows:
                 location, payload = row.get("location") or {}, row.get("payload")
                 kind = str(payload.get("kind") or "").lower() if isinstance(payload, Mapping) else ""

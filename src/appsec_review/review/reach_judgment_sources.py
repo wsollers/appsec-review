@@ -146,10 +146,12 @@ class AcceptedFunctionSources(AcceptedLookSources):
         paths, searched = self._indexed_with(word)
         _files, complete = self._source_files
         single = re.fullmatch(r"\w+", word) is not None
+        parts = re.findall(r"\w+", word)
         for path, words in self._words_of_long_files().items():
             if words is None:
                 complete = False
-            elif word in words if single else any(word in line for line in self.text(path) or ()):
+            elif word in words if single else (all(part in words for part in parts)
+                                               and any(word in line for line in self.text(path) or ())):
                 paths.add(path)
         return tuple(sorted(paths - {""})), complete and searched
 

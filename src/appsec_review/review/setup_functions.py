@@ -43,6 +43,7 @@ _THIN_STATEMENTS = 3                # a function up to this size only hands on w
 _SETTER_LINES = 6                   # shown on each side of the line that sets a field
 _MAX_SETTERS = 3
 _KEPT_FUNCTIONS = 4_096
+_KEPT_NAMES = 4_096
 _STEPS_BACK = 3                     # assignments that are followed from the reported line
 _OTHER_SHARE = 4                    # calls that have nothing to do with the values get at most this part of the room
 _MAX_MACRO_FILES = 60               # read to find a macro of a called name
@@ -196,6 +197,7 @@ class SetupFunctions:
         self.reader = reader
         core = reader.core
         self._core = core if callable(getattr(core, "run_read", None)) and hasattr(core, "indexes") else None
+        self._by_name: OrderedDict[str, list[tuple[str, int, int, str]]] = OrderedDict()
         self._recorded: OrderedDict[tuple[Any, ...], tuple[list[GraphCallSite], bool]] = OrderedDict()
         self._macros: dict[str, list[_Definition]] = {}
         self._bases: dict[tuple[str, str], bool] = {}
@@ -351,8 +353,23 @@ class SetupFunctions:
         return reached
 
     def _indexed(self, name: str) -> list[_Definition]:
-        return [_Definition(*item[:3], item[3] or "") for item in self.reader.indexed(name)
-                if short_name(item[3] or "") == short_name(name)]
+        with self._lock:
+            places = self._by_name.get(name)
+            if places is not None:
+                self._by_name.move_to_end(name)
+        if places is not None:          # only the places are kept, so that a common name doesn't hold all its files
+            files = {path: self.reader.file(path)[0] for path in {place[0] for place in places}}
+            if all(file is not None for file in files.values()):
+                return [_Definition(files[path], *rest) for path, *rest in places]
+        before = self.reader.ran_out()
+        found = [_Definition(*item[:3], item[3] or "") for item in self.reader.indexed(name)
+                 if short_name(item[3] or "") == short_name(name)]
+        if self.reader.ran_out() == before:
+            with self._lock:
+                self._by_name[name] = [(item.file.path, *item[1:]) for item in found]
+                while len(self._by_name) > _KEPT_NAMES:
+                    self._by_name.popitem(last=False)
+        return found
 
     def _show_end(self, method: _Definition, found: _Collected, *, called_at: int) -> None:
         """What happens when the temporary object that a method is called on goes away at the end of the statement."""
