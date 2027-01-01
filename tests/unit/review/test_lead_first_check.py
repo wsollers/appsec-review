@@ -173,7 +173,7 @@ def test_failed_batch_is_split_down_to_single_leads_then_unchecked(failure: str,
 
 @pytest.mark.parametrize("damage, cause", [
     ("missing", "missing_item"), ("duplicate", "duplicate_item"), ("invalid", "invalid_item"),
-    ("uncited", "uncited_item"), ("reversed_range", "invalid_item"),
+    ("uncited", "uncited_item"), ("reversed_range", "invalid_item"), ("declined", "refused"),
 ])
 @pytest.mark.parametrize("recovers", [True, False])
 def test_missing_or_unusable_item_is_asked_again_and_never_counts_as_a_no(damage, cause, recovers) -> None:
@@ -195,6 +195,9 @@ def test_missing_or_unusable_item_is_asked_again_and_never_counts_as_a_no(damage
             bad["answer"] = "false_positive"
         elif damage == "reversed_range":
             bad.update(severity="medium", ceiling="low")
+        elif damage == "declined":
+            bad.update(answer="needs_more_context", severity=None, ceiling=None, lines=[],
+                       reason="Targeted vulnerability assessment declined. Not assessed.")
         else:
             bad["evidence"] = ["S9"]
         return result

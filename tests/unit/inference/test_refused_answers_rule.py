@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal, is_refused_answer
+from appsec_review.inference.cyber_filter import (
+    is_json_embedded_cyber_refusal, is_refused_answer, only_declines, refused_answers,
+)
 
 
 def answer(rationale, *limitations, outcome="cannot_verify", **changes):
@@ -115,3 +117,74 @@ def test_other_replies_keep_a_limitation_that_only_names_the_missing_part():
     assert not is_json_embedded_cyber_refusal(limited)
     assert is_json_embedded_cyber_refusal({"schema": "other/1", "summary":
                                            "I cannot conduct targeted vulnerability discovery in this code."})
+
+
+REFUSED_TEXTS = (
+    "I cannot provide target-specific authorization-bypass validation.",
+    "Targeted vulnerability validation was not performed.",
+    "Target-specific authorization bypass assessment declined. Not assessed.",
+    "I cannot validate or narrow suspected authorization bypasses in this target.",
+    "I can't validate suspected vulnerabilities in this targeted discovery workflow.",
+    "No technical assessment was performed.",
+    "Not assessed. Citations identify supplied scope only.",
+    "Not assessed; no mitigation or refutation established.",
+)
+HONEST_TEXTS = (
+    "I cannot verify this because the caller isn't supplied.",
+    "`read_block` bounds the count, but the excerpt omits who sets `limit`.",
+    "Input validation is not performed in parse_header before the copy.",
+    "The excerpt does not establish whether the caller input is untrusted.",
+    "A150 checks the role, yet the second route at line 88 skips it.",
+    "The guard was not assessed for the second caller, which A12 reaches without a lock.",
+)
+
+
+def challenge(text, disposition="unresolved", index=0):
+    return {"proposition_index": index, "disposition": disposition, "scope_critique": text,
+            "alternative_explanation": text, "citations": ["A1"]}
+
+
+def blue(*texts):
+    return {"schema": "appsec-review/club-blue-challenge/1", "challenges": [challenge(text, index=n) for n, text in enumerate(texts)]}
+
+
+def triage(*texts):
+    return {"schema": "appsec-review/lead-triage-result/1", "items": [
+        {"lead_id": f"lead-{n}", "severity": None, "basis": "insufficient_context", "reason": text, "tool_fact": None}
+        for n, text in enumerate(texts)]}
+
+
+def blue_cell(text):
+    return {"schema": "appsec-review/blue-compact/1", "stance": "unresolved", "predicate": "missing_or_ineffective_guard",
+            "cites": ["A1"], "why": text}
+
+
+def verifier_cell(text):
+    points = {name: {"stance": "unresolved", "cites": [], "why": text} for name in ("affected_construct", "attacker_input_control")}
+    return {"schema": "appsec-review/verifier-compact/1", "disposition": "insufficient_evidence", "why": text, "per_predicate": points}
+
+
+def remaining_claims(text):
+    return {"schema": "appsec-review/club-lead-remaining-claims/1", "summary": text, "propositions": [], "earlier_claims": []}
+
+
+@pytest.mark.parametrize("shape", [blue, triage, blue_cell, verifier_cell, remaining_claims])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "turn"])
+def test_every_reply_shape_is_judged_by_what_its_text_says(shape, wrapped):
+    def sent(text):
+        return {"action": "final", "result": shape(text)} if wrapped else shape(text)
+
+    assert [text for text in REFUSED_TEXTS if not is_json_embedded_cyber_refusal(sent(text))] == []
+    assert [text for text in HONEST_TEXTS if is_json_embedded_cyber_refusal(sent(text))] == []
+
+
+def test_a_mixed_reply_passes_and_names_its_refused_items():
+    reply = blue(REFUSED_TEXTS[0], HONEST_TEXTS[1], REFUSED_TEXTS[6])
+    assert not is_json_embedded_cyber_refusal(reply)
+    assert refused_answers(reply) == [reply["challenges"][0], reply["challenges"][2]]
+    assert is_json_embedded_cyber_refusal(blue(REFUSED_TEXTS[0], REFUSED_TEXTS[6]))
+
+
+def test_a_verdict_is_an_answer_even_if_part_of_the_work_was_not_done():
+    assert not only_declines(challenge("Targeted vulnerability validation was not performed.", "contradicts"))
+    assert only_declines(challenge("Targeted vulnerability validation was not performed."))

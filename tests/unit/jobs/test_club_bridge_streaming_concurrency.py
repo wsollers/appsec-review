@@ -1111,6 +1111,30 @@ def test_club_verifier_request_must_not_name_the_other_verifiers_cell(tmp_path: 
     assert second in others[first] and first in others[second]
 
 
+def test_a_refused_check_is_asked_of_the_propositions_author_last(tmp_path: Path, monkeypatch) -> None:
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=0)
+    given: list[tuple[str, ...]] = []
+    real = club_bridge.run_cell
+
+    def spy(*args, **options):
+        given.append(options["refusal_models"])
+        return real(*args, **options)
+
+    monkeypatch.setattr(club_bridge, "run_cell", spy)
+    monkeypatch.setattr(club_bridge, "resolve_refusal_fallback_models", lambda **_options: ("origin-club-model", NEON))
+    unresolved = {"stance": "unresolved", "cites": [], "why": "The guard is not shown."}
+    verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, schemas=fx["schemas"],
+        projection=fx["projection"],
+        infer=lambda req, *, timeout_seconds: ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "insufficient_evidence",
+            "why": "The guard is not shown.",
+            "per_predicate": {name.value: unresolved for name in fx["prop"].required_predicates}}},
+            input_tokens=1, output_tokens=1),
+    )
+    assert given and set(given) == {(NEON, "origin-club-model")}
+
+
 @pytest.mark.parametrize(("second", "state", "changed"), [
     ("cannot tell", "insufficient_evidence", True), ("fail", "confirmed", False)])
 def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, second, state, changed) -> None:

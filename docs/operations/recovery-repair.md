@@ -220,7 +220,8 @@ again.
   the code that renders the request counts too. So does different evidence behind the lookups: the request holds the
   hash of the retrieval copy, though not where the copy is stored. In `job_owasp_control_assessment` the number of the
   request in its batch and the number of the try don't count, so a batch whose other questions changed keeps the rest.
-- A call that failed, timed out or was refused, and an answer that broke a limit.
+- A call that failed, timed out or was refused, and an answer that broke a limit. The current code decides what is a
+  refusal, so an answer that an earlier version accepted is asked again if it only declines the work.
 - An answer at which our own code failed, for example because it holds something the code didn't expect. Otherwise every
   restart would meet the same error.
 - A conversation that ended without a valid answer because its repairs were used up: from its first invalid answer on.

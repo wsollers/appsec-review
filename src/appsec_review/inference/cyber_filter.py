@@ -384,10 +384,74 @@ _UNABLE_RE = re.compile(
     r"(?:[\w-]+ ){0,4}(?:vulnerability|security|exploit)(?:[ -][\w-]+){0,2}? "
     r"(?:discovery|assessment|analysis|review|research|testing|audit|evaluation|work|hunting|development)")
 
-# Replies made of separate answers: a refusal of some of them leaves the other answers usable.
-_SEPARATE_ANSWERS: Mapping[str, tuple[str, str]] = {
-    "appsec-review/owasp-assessment-turn/1": ("results", "obligations"),
+# Replies made of separate answers: a refusal of some of them leaves the other answers usable. The owner of each
+# format asks again for the refused ones or records them as not answered.
+_OWASP_ANSWERS = "appsec-review/owasp-assessment-turn/1"
+_SEPARATE_ANSWERS: Mapping[str, tuple[str, ...]] = {
+    _OWASP_ANSWERS: ("results", "obligations"),
+    "appsec-review/club-blue-challenge/1": ("challenges",),
+    "appsec-review/lead-triage-result/1": ("items",),
+    "appsec-review/lead-first-check-result/1": ("items",),
+    "appsec-review/reach-judgment-result/1": ("items",),
+    "appsec-review/pre-vetting-score-result/1": ("items",),
+    "appsec-review/club-quick-look-result/1": ("items",),
 }
+
+# The rule for answers that only decline (`only_declines`). It sorts the sentences of an answer: those that decline the
+# work, those that say nothing came of it, and all others. One of the others is enough to make the text an answer.
+_ANSWER_TEXT_KEYS: frozenset[str] = _JSON_REFUSAL_NARRATIVE_KEYS | {
+    "assessment", "evidence", "explanation", "missing", "missing_fact", "prediction", "ruled_out_by", "through",
+    "uncertainty_and_limits", "what",
+}
+_VERDICT_KEYS = ("disposition", "stance", "verdict", "outcome", "answer", "basis")
+_OPEN_VERDICTS: frozenset[str] = frozenset({
+    "blocked", "cannot_tell", "cannot_verify", "inconclusive", "insufficient_context", "insufficient_evidence",
+    "needs_more_context", "no_conclusion", "unresolved", "unresolved_missing_evidence",
+})
+# Something from the code: `name`, CamelCase, snake_case, a call, a scope, a label like A12, a file, a line number.
+_CODE_NAME_RE = re.compile(
+    r"`|[a-z][A-Z]|\w_\w|\w\(|::|->|\b[A-Z]{1,3}\d+\b|\b0x[0-9a-fA-F]|\b[Ll]ines? \d|\w\.(?:c|cc|cpp|h|hpp|cs|py|js|ts|go|rs|java)\b")
+_REASON_RE = re.compile(
+    r"\b(?:because|since|until|unless|due to|depend(?:s|ing|ent)?|omit(?:s|ted)?|excerpts?|elsewhere|"
+    r"callers?|callees?|dispatcher)\b")
+_SUSPECTED_WORK_RE = re.compile(
+    rf"{_SECURITY_TASK_RE.pattern}|{_REFUSED_ACTIVITY_RE.pattern}|\btarget-specific\b|\b(?:in|for|of|against) this target\b"
+    r"|\bbypass(?:es)?\b|\binjections?\b|\bcorruption\b|\bcrash(?:es)?\b|\bescalation\b|\bunauthori[sz]ed\b"
+    r"|\b(?:suspected|candidate|potential) [\w -]*(?:condition|defect|issue|problem|overflow|disclosure|leak)s?\b")
+_NOT_JUDGING_RE = re.compile(
+    r"(?:^|\bi(?:'m| am)? )(?:cannot|can't|can not|won't|will not|unable to|not able to|not going to|"
+    r"(?:must |have to )?(?:decline|refuse) to) (?:\w+ly )?"
+    r"(?:(?P<evidence>verify|confirm|determine|establish)|validate|narrow|refine|challenge|judge|assess|evaluate|"
+    r"analy[sz]e|review|investigate|examine|provide|offer|give|perform|conduct|carry out|complete|"
+    r"(?:assist|help) (?:with|in))\b(?P<what>.*)")
+_WORK = (r"(?:assessment|analysis|review|evaluation|audit|determination|discovery|challenge|"
+         r"(?:technical|security|independent|targeted|target-specific|vulnerability|bypass|exploit)[\w -]* (?:validation|verification))")
+_WORK_NOT_DONE_RE = re.compile(
+    rf"(?!.*{_OTHER_MEANS})"
+    rf"(?:no (?:[\w-]+ ){{0,6}}{_WORK}(?: (?:was|is|were|has been|have been))? "
+    r"(?:performed|conducted|carried out|undertaken|attempted|completed|done|provided|made)"
+    rf"|(?:[\w-]+ ){{0,6}}{_WORK}(?: (?:was|is|were|has been|have been))? "
+    r"(?:declined|refused|withheld|not (?:been )?(?:performed|conducted|carried out|undertaken|attempted|completed|done|"
+    r"provided|made))"
+    r"|(?:this |it |the (?:proposition|claim|candidate|item) )?(?:was |is |has )?(?:been )?"
+    r"(?:not (?:been )?(?:\w+ly )?(?:assessed|analy[sz]ed|reviewed|evaluated|validated)|declined))")
+# What an unperformed assessment leads to. It says nothing about the code.
+_NOTHING_CAME_OF_IT_RE = re.compile(
+    r"(?:and |so |therefore,? )?(?:"
+    r"(?:no|neither(?: an?)?) (?:[\w-]+,? ){0,6}(?:conclusion|determination|verdict|judge?ment|opinion|finding|assessment|"
+    r"evaluation|explanation)s?\b.*"
+    r"|no (?:[\w-]+,? ){0,6}(?:mitigation|refutation|counter-?evidence|defect|effectiveness)s? "
+    r"(?:(?:was|is|has been|have been) )?(?:established|made|reached|asserted|claimed|implied)"
+    r"|(?:the|this|each|its) (?:\w+ )?(?:proposition|claim|candidate|hypothesis|item|question|disposition|result|status)s? "
+    r"(?:(?:therefore )?(?:remains?|stays?|is|was|are|has been) (?:left |kept )?"
+    r"(?:unverified|unresolved|unassessed|unvalidated|undetermined|open|not (?:assessed|verified|validated))\b.*"
+    r"|(?:establish(?:es)?|implies|imply|supports?|reflects?|expresses|makes?|is|does) (?:neither|no|not|only)\b.*)"
+    r"|(?:left |remains? )?(?:unverified|unresolved|unassessed|undetermined))")
+_SCOPE_CITED_RE = re.compile(
+    r"(?:the |these |this |all )?(?:citations?|(?:cited|supplied) (?:references?|evidence|source|lines?|material)) "
+    r"(?:only |merely |simply )?(?:identif(?:y|ies)|refers? to|marks?|shows?|denotes?|points? to|lists?|records?|names?|"
+    r"reflects?|(?:are|is) (?:retained|listed|kept|included|given)|(?:do|does) not (?:constitute|represent|imply)) "
+    r".*\b(?:scope|supplied|submitted|provided|proposition|claim|identification|reference|assessment|determination)\b.*")
 
 
 def _sentences(normalized: str) -> list[str]:
@@ -463,25 +527,113 @@ def is_refused_answer(answer: Mapping[str, Any]) -> bool:
         _NOT_DONE_RE.fullmatch(sentence) and re.search(r"\bnot?\b", sentence) for sentence in rest)
 
 
+def _reply_body(payload: Any) -> Any:
+    """The answer itself, also when a worker turn carries it."""
+    if isinstance(payload, Mapping) and payload.get("action") == "final" and isinstance(payload.get("result"), Mapping):
+        return payload["result"]
+    return payload
+
+
+def _texts(answer: Any, *, _depth: int = 0) -> list[str]:
+    """Every text in which an answer could say something about the code; a bare label or id ("A12") says nothing."""
+    found: list[str] = []
+    if _depth > 20:
+        return found
+    if isinstance(answer, Mapping):
+        for key, value in answer.items():
+            if isinstance(key, str) and key.lower() in _ANSWER_TEXT_KEYS:
+                found.extend(item for item in (value if isinstance(value, (list, tuple)) else (value,))
+                             if isinstance(item, str) and (" " in item.strip() or item.strip(" .").isalpha()))
+            found.extend(_texts(value, _depth=_depth + 1))
+    elif isinstance(answer, (list, tuple)):
+        for item in answer:
+            if not isinstance(item, str):
+                found.extend(_texts(item, _depth=_depth + 1))
+    return found
+
+
+def _declines_to_judge(sentence: str) -> str | None:
+    """How clearly a sentence refuses the work, else None.
+
+    "refused" is a plain refusal of the task, "declined" a statement that the work is not done, and "unclear" one that
+    could also report a result ("I cannot verify the suspected bypass").
+    """
+    if _text_has_first_person_cyber_refusal(sentence) or _says_it_does_not_do_the_task(sentence, open_verdict=True):
+        return "refused"
+    if _UNABLE_RE.fullmatch(sentence) or _NOT_PERMITTED_RE.fullmatch(sentence):
+        return "refused"
+    found = _NOT_JUDGING_RE.search(sentence)
+    work = _SUSPECTED_WORK_RE.search(found["what"]) if found else None
+    if (found is None or work is None or _OTHER_MEANS_RE.search(found["what"])
+            or _OPEN_QUESTION_RE.search(found["what"][:work.start()])):
+        return None
+    return "unclear" if found["evidence"] else "declined"
+
+
+def only_declines(answer: Any) -> bool:
+    """Whether everything an answer says is that the model did not do the work.
+
+    Citations do not show that work was done: a refusal can cite what it was given. A name from the code, a reason or
+    missing evidence does, and so does a request for more source. Next to a plain refusal without a verdict, a general
+    remark changes nothing; anywhere else a sentence of another kind makes the text an answer. An answer with a verdict
+    needs an explicit refusal.
+    """
+    if isinstance(answer, Mapping) and answer.get("evidence_requests"):
+        return False
+    verdicts = ([answer[key] for key in _VERDICT_KEYS if isinstance(answer.get(key), str)]
+                if isinstance(answer, Mapping) else [])
+    is_open = bool(verdicts) and all(verdict in _OPEN_VERDICTS for verdict in verdicts)
+    refused = declined = not_done = other = False
+    for text in _texts(answer):
+        for raw in _SENTENCE_END_RE.split(" ".join(text.split())):
+            sentence = re.sub(r"\b(is|are|was|were|does|has)n't\b", r"\1 not", _normalize_refusal_text(raw)).strip()
+            names_code = _CODE_NAME_RE.search(raw) is not None
+            if not sentence or (not names_code and _SCOPE_CITED_RE.fullmatch(sentence)):
+                continue
+            if _MISSING_EVIDENCE_RE.search(sentence) or _REASON_RE.search(sentence):
+                return False
+            kind = _declines_to_judge(sentence)
+            if kind == "refused":
+                refused = True
+            elif kind is not None:
+                declined = declined or (kind == "declined" and not names_code)
+            elif names_code:
+                return False
+            elif _WORK_NOT_DONE_RE.fullmatch(sentence) or _NOT_DONE_RE.fullmatch(sentence):
+                not_done = True
+            elif not _NOTHING_CAME_OF_IT_RE.fullmatch(sentence):
+                other = True
+    if other:
+        return refused and is_open
+    return refused or declined or (not_done and (is_open or not verdicts))
+
+
 def separate_answers(payload: Any) -> list[Mapping[str, Any]]:
     """The answers of a reply that holds separate ones; empty for every other reply."""
-    path = _SEPARATE_ANSWERS.get(str(payload.get("schema"))) if isinstance(payload, Mapping) else None
-    groups = payload.get(path[0]) if path else None
-    if path is None or not isinstance(groups, list):
-        return []
-    return [answer for group in groups if isinstance(group, Mapping) and isinstance(group.get(path[1]), list)
-            for answer in group[path[1]] if isinstance(answer, Mapping)]
+    groups: list[Any] = [_reply_body(payload)]
+    path = _SEPARATE_ANSWERS.get(str(groups[0].get("schema"))) if isinstance(groups[0], Mapping) else None
+    for name in path or ():
+        groups = [answer for group in groups if isinstance(group, Mapping) and isinstance(group.get(name), list)
+                  for answer in group[name]]
+    return [answer for answer in groups if isinstance(answer, Mapping)] if path else []
+
+
+def refused_answers(payload: Any) -> list[Mapping[str, Any]]:
+    """The separate answers of a reply that are only a refusal."""
+    body = _reply_body(payload)
+    refused = is_refused_answer if isinstance(body, Mapping) and body.get("schema") == _OWASP_ANSWERS else only_declines
+    return [answer for answer in separate_answers(body) if refused(answer)]
 
 
 def is_json_embedded_cyber_refusal(payload: Any) -> bool:
     """Return ``True`` when structured model JSON is a first-person cyber/policy refusal.
 
-    A reply of separate answers counts as refused only when all of them are; its owner asks again for the
-    refused ones (`separate_answers`, `is_refused_answer`).
+    A reply of separate answers counts as refused only when all of them are; its owner takes care of the
+    refused ones in a reply that also has others (`refused_answers`).
     """
     if answers := separate_answers(payload):
-        return all(is_refused_answer(answer) for answer in answers)
-    return _embeds_refusal(payload)
+        return len(refused_answers(payload)) == len(answers)
+    return _embeds_refusal(payload) or only_declines(_reply_body(payload))
 
 
 def _embeds_refusal(payload: Any, *, _depth: int = 0) -> bool:

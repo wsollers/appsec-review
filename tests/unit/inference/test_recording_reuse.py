@@ -219,6 +219,25 @@ def test_a_failed_call_is_asked_again(tmp_path, failure):
     assert answer.usage_source == "provider" and len(provider.paid) == 2
 
 
+def test_a_stored_challenge_that_only_declines_is_asked_again_and_an_honest_one_is_not(tmp_path):
+    def reply(text):
+        return ModelResult({"action": "final", "result": {
+            "schema": "appsec-review/club-blue-challenge/1", "challenges": [
+                {"proposition_index": 0, "disposition": "unresolved", "scope_critique": text,
+                 "alternative_explanation": text, "citations": ["A1"]}]}})
+
+    stored = {"declined": reply("Target-specific assessment declined. Not assessed. Citations identify supplied scope only."),
+              "honest": reply("The excerpt omits who sets `limit`, so the bound stays open.")}
+    requests = [_request(note) for note in stored]
+    with _attempt(tmp_path, 1):
+        _ask(lambda request, *, timeout_seconds: stored[request.task_input["note"]], *requests)
+    second = Provider()
+    with _attempt(tmp_path, 2):
+        _, honest = _ask(second, *requests)
+    assert second.paid == [requests[0]]
+    assert honest.proposal == stored["honest"].proposal
+
+
 @pytest.mark.parametrize("reason", ["refused", "limit"])
 def test_an_answer_its_caller_rejected_is_asked_again(tmp_path, reason):
     provider = Provider()

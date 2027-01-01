@@ -66,6 +66,7 @@ from .teams import (
     _Cell,
     _actor,
     _mark_aborted,
+    _models,
     _not_launched,
     _resolve_ctx_remediation_attempts,
     _run,
@@ -356,6 +357,7 @@ def _cell(
         effective_fallback=effective_fallback,
         profile_override=profile,
         verifier_slot=verifier,
+        authors=_models(peers or ()),
     )
 
 

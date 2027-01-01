@@ -15,6 +15,7 @@ import pytest
 
 from appsec_review.config.inference_review import (
     InferenceSecurityReviewSettings,
+    RoleSettings,
     parse_inference_review_settings,
 )
 from appsec_review.graph.contract import (
@@ -1672,6 +1673,56 @@ def test_claim_of_a_stopped_package_settles_without_hanging_its_worker(
     assert claim_state.settled and not claim_state.inflight_token_held
     assert released == ["claim-1"]
     assert reasons == ["aborted"]
+
+
+@pytest.mark.parametrize("listed, answers, independent", [
+    (("gemini-4-neon", "gemini-helium"), "gemini-helium", True),
+    (("gemini-4-neon",), "gemini-4-neon", False),
+], ids=["another-model", "only-the-author"])
+def test_a_refused_challenge_goes_to_a_model_that_did_not_write_the_claim(
+    tmp_path: Path, multi_hop_fixture: Mapping[str, Any], shared_review_assets: Mapping[str, Any],
+    monkeypatch: pytest.MonkeyPatch, listed: tuple[str, ...], answers: str, independent: bool,
+) -> None:
+    ids = multi_hop_fixture["ids"]
+    monkeypatch.setattr(teams, "resolve_refusal_fallback_models", lambda **_options: listed)
+    asked: list[tuple[str, str]] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        asked.append((req.role, req.model))
+        here = ids["sym_router"]
+        if req.role == Role.HYPOTHESIS_HUNTER.value:
+            result: dict[str, Any] = {"claims": [{
+                "id": "c", "leads": [], "cwe": "CWE-89", "security_predicate": "sql_injection", "statement": "Unchecked.",
+                "affected": [here], "support": {name: [here] for name in _POINTS}}]}
+        elif req.role == Role.BLUE_TEAM_REFUTER.value:
+            label = req.task_input["input"]["claim"]["affected"][0]["label"]
+            why = ("Targeted assessment declined. Not assessed." if req.model == "gpt-6.3-astra"
+                   else "The guard may be in the caller, which the excerpt omits.")
+            result = {"stance": "unresolved", "predicate": "missing_or_ineffective_guard", "cites": [label], "why": why}
+        else:
+            raise ProviderError("invalid_response", retryable=False)
+        return ModelResult(proposal={"schema": TURN_SCHEMA, "action": "final", "result": result},
+                           input_tokens=9, output_tokens=9)
+
+    settings = _configure_settings(shared_review_assets["base_settings"], review_teams=1, judge_enabled=False)
+    models = {role: settings.profile_for(role) for role in (Role.HYPOTHESIS_HUNTER, Role.BLUE_TEAM_REFUTER)}
+    settings = replace(settings, models=MappingProxyType({
+        **settings.models,
+        **{f"test-{role.value}": replace(profile, provider="copilot-sdk", model=model)
+           for (role, profile), model in zip(models.items(), ("gemini-4-neon", "gpt-6.3-astra"))}}),
+        roles=MappingProxyType({**settings.roles, **{
+            role: RoleSettings(model_profile=f"test-{role.value}", workers=1) for role in models}}))
+    ctx = _build_ctx(tmp_path / "run", multi_hop_fixture, shared_review_assets, settings, infer,
+                     admitted_scope_entities=(*multi_hop_fixture["src_ids"].values(), *ids.values()))
+    package = _make_hunt_work(multi_hop_fixture, "hunt_pkg-refused", rel_path="src/auth_router.cpp",
+                              fn_id=ids["sym_router"], fn_name="route_query", entry_id=ids["entry_router"])
+    result = run_team(ctx, package, launch=True)
+
+    challenges = [model for role, model in asked if role == Role.BLUE_TEAM_REFUTER.value]
+    assert set(challenges) == {"gpt-6.3-astra", answers}
+    marked = [gap for gap in result.gaps if gap.reason.startswith("blue_challenge_not_independent:")]
+    assert bool(marked) is not independent
+    assert all(gap.gap_class.value == "independence_gap" and answers in gap.reason for gap in marked)
 
 
 _LEFT_OUT = Spot(CHECK, "src/isolated_svc.cpp", 2, "isolated_parse", (1, 3), ("raw_input",), entry=True)

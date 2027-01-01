@@ -321,6 +321,15 @@ def test_a_known_exploited_issue_is_never_rated_below_high(tmp_path, settings) -
     assert "exploited" not in json.dumps(model.requests[0].task_input)
 
 
+def test_a_declined_item_is_asked_again_and_gives_no_rating(tmp_path, settings) -> None:
+    declined = {"severity": "info", "lines": [], "reason": "Targeted vulnerability assessment declined. Not assessed."}
+    answers = iter([declined])
+    model = _Model(lambda number: next(answers, "low") if number == 2 else "high")
+    scores = _score(_context(tmp_path, settings, model), settings, (1, 2, 3))
+    assert [_numbers(request) for request in model.requests] == [[1, 2, 3], [2]]
+    assert [scores[f"claim-{n:03d}"].floor for n in (1, 2, 3)] == ["high", "low", "high"]
+
+
 def _given(severity: str, **values: Any) -> PreVettingScore:
     return PreVettingScore("CVE-1", "scored", severity, severity, None, "A reason.", **values)
 

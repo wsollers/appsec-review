@@ -591,6 +591,26 @@ def test_a_restarted_attempt_sends_the_open_batches_unchanged(tmp_path, monkeypa
     assert paid == asked
 
 
+def test_only_the_declined_findings_of_a_batch_are_asked_again(tmp_path: Path) -> None:
+    declined = {"severity": None, "basis": "insufficient_context", "reason": "Targeted assessment declined. Not assessed."}
+    asked: list[list[str]] = []
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        ids = [item["lead_id"] for item in request.task_input["findings"]]
+        asked.append(ids)
+        items = [{**_item_for_lead(name), **(declined if name == "lead-01" and len(ids) > 1 else {})} for name in ids]
+        return ModelResult({"schema": RESULT_SCHEMA, "items": items}, input_tokens=9, output_tokens=9)
+
+    owner = _shared_owner(tmp_path)
+    with publication_scope_for_owner(owner):
+        outcome = run_triage([_lead(f"lead-{n:02d}") for n in range(4)], infer=infer, profile=PROFILE,
+                             settings=_settings(), guidance=GUIDANCE, read_excerpt=_reader, reference=None,
+                             schemas=SCHEMAS, shared=owner)
+    assert asked == [["lead-00", "lead-01", "lead-02", "lead-03"], ["lead-01"]]
+    assert {name: found.assessed and found.assessed.value for name, found in outcome.assessments.items()} == {
+        name: _item_for_lead(name)["severity"] for name in asked[0]}
+
+
 def _caused_by_machine(error: Exception) -> Exception:
     error.__cause__ = OSError(errno.EMFILE, "Too many open files")
     return error
