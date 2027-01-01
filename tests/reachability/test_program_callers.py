@@ -125,6 +125,21 @@ def test_calls_that_only_the_linked_program_shows(program):  # noqa: F811
         ("reference", False, "setup", 3), ("binary only", False, "parse", 7)]
 
 
+def test_a_lookup_by_set_does_not_read_the_calls_of_every_set(program):  # noqa: F811
+    program.load((ONE, [target_set("T", ["first", "second"]), candidates("parse", "T")]))
+    build = callers._Build(program.store)
+    asked = []
+    build.program.store.set_trace_callback(asked.append)
+    number, = build.program.store.execute("SELECT id FROM functions WHERE key=?", (key("first"),)).fetchone()
+    asked.clear()
+    found, *_ = build.calls(number)
+    build.program.store.set_trace_callback(None)
+    plans = [step[3] for text in asked if "target_set" in text
+             for step in build.program.store.execute("EXPLAIN QUERY PLAN " + text)]
+    build.program.store.close()
+    assert found and plans and not [step for step in plans if step.startswith("SCAN")]
+
+
 def test_a_store_that_cannot_be_used_is_a_gap(tmp_path):
     good, bad = build(tmp_path / "s", EDGES, [INPUT], functions=FUNCTIONS), tmp_path / "bad"
     bad.write_text("no store")
