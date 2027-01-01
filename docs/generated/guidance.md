@@ -299,6 +299,32 @@ Jobs: `job_post_build_security_assessment`.
 }
 ```
 
+## roles club_area_scout
+
+Jobs: `job_inference_security_review`.
+
+```json
+{
+  "lens": "skeptical",
+  "output_schema": "club-quick-look-result",
+  "outputs": [],
+  "path": "pipeline/prompt-fragments/roles/club_area_scout.md",
+  "prohibited": [
+    "accept_claim",
+    "execute_code",
+    "override_score",
+    "propose_claim",
+    "read_target_guidance",
+    "refute_claim",
+    "request_unlisted_tool",
+    "set_claim_state",
+    "widen_scope"
+  ],
+  "responsibility": "Take one quick look at the source of one area that the independent review club has not read, and say how much a full review of it would be worth and where to start.",
+  "tools": []
+}
+```
+
 ## roles club_blue_challenger
 
 Jobs: `job_inference_security_review`.

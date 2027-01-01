@@ -5732,9 +5732,10 @@ class ClubManager:
         self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[Any, ...]] = {}
         self._caller_entities_cache: dict[Any, Any] = {}
         self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
-        self._selection_blocks = _selection_blocks(
-            [item.area_id for item in scope.board_items], settings.max_areas_per_run
-        )
+        # The areas that the quick look promoted are read in addition to the configured number.
+        self._area_limit = (ALL if settings.max_areas_per_run == ALL else
+                            int(settings.max_areas_per_run) + scope.promoted_areas)
+        self._selection_blocks = _selection_blocks([item.area_id for item in scope.board_items], self._area_limit)
         self._busy_blocks: set[int] = set()
         self._block_free = threading.Condition(self._lock)
         self._cells_asked: Counter[str] = Counter()
@@ -7380,8 +7381,7 @@ class ClubManager:
 
     def _area_limit_reached(self) -> bool:
         """Whether an explicitly configured area count is used up. Call with ``self._lock`` held."""
-        limit = self._settings.max_areas_per_run
-        return limit != ALL and self._claimed_areas_count >= limit
+        return self._area_limit != ALL and self._claimed_areas_count >= self._area_limit
 
     def _claim_area(self, team: TeamRegistration, area_id: str, reason: str) -> bool | None:
         """Claim one area for a team; ``None`` means the configured area count is used up."""

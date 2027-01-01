@@ -212,7 +212,9 @@ flowchart LR
    (`dissection_scope.py`) using structural topology, entrypoints, sinks, and change/environment
    signals without scanner findings. `coordination.max_areas_per_run` is `"all"` by default: every
    eligible area goes on the board, most exposed first ([T-5275](../../TODO.md)). A number caps the board
-   and records what it leaves out.
+   and records what it leaves out. `coordination.quick_look_promoted_areas`, off by default, has a small model
+   choose some of those areas for the teams as well
+   ([quick look](../../operations/job_independent_review_club.md#quick-look-at-the-areas-over-the-limit)).
    - **Slices.** An area holds what one turn can show in full, so a large file is divided at function
      boundaries over several areas (`area:<component>:m01`, `:m02`, ..., `area_slices.py`). The board
      item records the lines of each part in `source_ranges`; a file without an entry there belongs to

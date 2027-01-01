@@ -418,7 +418,7 @@ def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: Ve
     (configuration / "manifest.json").write_bytes(canonical_json({
         "schema": "appsec-review/run-configuration/2", "resolved_sha256": digest,
         "resolved": {"path": "resolved.json", "sha256": digest}}))
-    monkeypatch.setattr(club_job, "_assemble_verified_scope", lambda _unit, _settings: area.scope)
+    monkeypatch.setattr(club_job, "_assemble_verified_scope", lambda _unit, _settings, _look=None: area.scope)
     monkeypatch.setattr(club_job, "_open_club_retrieval_core", lambda _unit, _scope: area.core)
     settings = parse_independent_club_settings(jobs["job_independent_review_club"]["settings"])
     unit_root = area.attempt_root / "steps" / "unit"

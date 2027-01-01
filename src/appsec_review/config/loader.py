@@ -1251,6 +1251,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                         "max_autonomous_followups_per_team": int,
                         "max_followup_depth": int,
                         "max_reanalysis_bounces": int,
+                        "quick_look_promoted_areas": int,
                     },
                     counts=("max_areas_per_run",),
                 )

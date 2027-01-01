@@ -297,6 +297,25 @@
       "build_security_assessor": {
         "responsibility": "Explain supplied deterministic build-security checks through requested settings, observed compile/link evidence and actual artifact properties; missing or failed producers remain gaps."
       },
+      "club_area_scout": {
+        "lens": "skeptical",
+        "output_schema": "club-quick-look-result",
+        "outputs": [],
+        "path": "pipeline/prompt-fragments/roles/club_area_scout.md",
+        "prohibited": [
+          "accept_claim",
+          "execute_code",
+          "override_score",
+          "propose_claim",
+          "read_target_guidance",
+          "refute_claim",
+          "request_unlisted_tool",
+          "set_claim_state",
+          "widen_scope"
+        ],
+        "responsibility": "Take one quick look at the source of one area that the independent review club has not read, and say how much a full review of it would be worth and where to start.",
+        "tools": []
+      },
       "club_blue_challenger": {
         "lens": "skeptical",
         "output_schema": "club-blue-challenge",
@@ -1211,6 +1230,9 @@
         "pre_vetting_score": {
           "path": "pipeline/guidance/tasks/inference-security-review/pre_vetting_score.md"
         },
+        "quick_look_area": {
+          "path": "pipeline/guidance/tasks/inference-security-review/quick_look_area.md"
+        },
         "sink_up": {
           "path": "pipeline/guidance/tasks/inference-security-review/sink_up.md"
         },
@@ -1342,6 +1364,9 @@
       ],
       "build_security_assessor": [
         "job_post_build_security_assessment"
+      ],
+      "club_area_scout": [
+        "job_inference_security_review"
       ],
       "club_blue_challenger": [
         "job_inference_security_review"
@@ -2205,6 +2230,9 @@
       "appsec-review/club-blue-challenge/1",
       "appsec-review/club-lead-reconciliation/1",
       "appsec-review/club-lead-selection/1",
+      "appsec-review/club-quick-look-object/1",
+      "appsec-review/club-quick-look-result/1",
+      "appsec-review/club-quick-look/1",
       "appsec-review/club-reviewer-observation/1",
       "appsec-review/code-graph-checkpoint/1",
       "appsec-review/code-graph-index/1",
@@ -3362,6 +3390,9 @@
       "club-blue-challenge/1",
       "club-lead-reconciliation/1",
       "club-lead-selection/1",
+      "club-quick-look-object/1",
+      "club-quick-look-result/1",
+      "club-quick-look/1",
       "club-reviewer-observation/1",
       "code-graph-checkpoint/1",
       "code-graph-index/1",
@@ -22893,7 +22924,7 @@
               "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.assemble_board",
               "id": "board.assemble_board",
               "internal_tools": [],
-              "line": 544,
+              "line": 573,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
@@ -22917,7 +22948,7 @@
               "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.run_teams",
               "id": "club.run_teams",
               "internal_tools": [],
-              "line": 577,
+              "line": 613,
               "pool": "inference_teams",
               "settings": {},
               "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
@@ -22941,7 +22972,7 @@
               "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.publish_handoff",
               "id": "publication.publish_handoff",
               "internal_tools": [],
-              "line": 685,
+              "line": 724,
               "pool": "lifecycle",
               "settings": {},
               "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
@@ -22959,7 +22990,7 @@
               "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.publish_ledger_and_timeline",
               "id": "publication.publish_ledger_and_timeline",
               "internal_tools": [],
-              "line": 669,
+              "line": 708,
               "pool": "lifecycle",
               "settings": {},
               "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
@@ -56517,10 +56548,10 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "21d85e30de8fcb99e57870af4eabb3d20a18c1af954b19f74c23458626d3468b",
+    "appsec-review.toml": "144415d93f861a658c670da45a8df5cc1fca58a332e916d598965714d16e070a",
     "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
     "docs/intelligence-buckets.json": "28f79e1102c52926935e84d418c3de5b504638d8ba83a57b396452ba1d670272",
-    "pipeline/guidance/registry.json": "e2c43b6dd1e959429f51fd0cbc03e9e350b6da780b274c7014025cef2a727c75",
+    "pipeline/guidance/registry.json": "931c3d0222c59fc4c414a737e081a1c2f9731445457487b7d916a4f08765116e",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
     "src/appsec_review/acceptance/__init__.py": "df4d9f44a3263bd86f55dac08f2e25ad71b074411d78adc2e8dcf377178688ce",
@@ -56604,12 +56635,12 @@
     "src/appsec_review/config/host_pins.py": "d7f4a411be50fe0d4c197a0bed15f4a2474dc06fa682999aaf3f10fccbe061ee",
     "src/appsec_review/config/image_builder_service.py": "a2cbaa1f748c630ba1816afc31a29de62494f4036cab087f0a2c4c9aa6148d3a",
     "src/appsec_review/config/image_pin_verification.py": "ebc74bd6cef04001bef7237939e73f72f585fe34f1328f4caadae845616a240a",
-    "src/appsec_review/config/independent_club.py": "721fc99639898172f31f9d137a4a9a4a713f1aaaee04a13e400fff74b644bbc3",
+    "src/appsec_review/config/independent_club.py": "271f7eb892859fc7debced319e8986356033a6bd1a7b6c189a59e3136c775a36",
     "src/appsec_review/config/inference_review.py": "b144e2fc8a986d387c0e1177ca625ff0d0b7f12574251abd026e99d5bcb2a88e",
     "src/appsec_review/config/inference_settings.py": "27f5f59a46ec526c3a45b83a4d149b08909dbf7ce111f4969973b80aa9a91c06",
     "src/appsec_review/config/limits.py": "52b08058aafd0fdcd110c4008026d970b8d3d75727fd56126f68f89ce7a8cc61",
     "src/appsec_review/config/linked_binary_index.py": "052df8f6f51d910a1c94c11abb4c9ed4090640bbefa3334c37dcea98b8cf2ee3",
-    "src/appsec_review/config/loader.py": "f4830749b1f6ed1844f6161a0f558933f85dd156c02e4e4ededef96b68d50d3e",
+    "src/appsec_review/config/loader.py": "18802a4fadbb8bfc06ebea8ee1053a85308cdccb53ffa3f199fc9c0d8693b0e6",
     "src/appsec_review/config/native_dagster.py": "b1be8153fa77a1a565ceff7449adc5a2e01adc031ce356abaf50c0d26bbc3bb7",
     "src/appsec_review/config/native_engine.py": "b21229a3ffafb5e87e4f339b7b0e6dc3489ee6611bc06c348e310da09d189fab",
     "src/appsec_review/config/operational.py": "7e49cdf47cfe20f23a37a1e61e3865d84228b8131d4f6a0e643cd930f68eece6",
@@ -56700,7 +56731,7 @@
     "src/appsec_review/guidance/fragments.py": "bececbb73099c868e6fb0abc36cbcaffff32fa67b0437c007a4de30de79977a6",
     "src/appsec_review/guidance/routing.py": "fc269ade666aa52611ead9913e867bf7c52ebdaa828e2dac6aedb445214728b3",
     "src/appsec_review/guidance/skills.py": "baf6898814715169c9c42a9ec6a9d1ceeb03fb3e203fcf20a101ac7c489e0a9a",
-    "src/appsec_review/guidance/workers.py": "53901f85e3ba53993e613247c72b25bc45f7600f05559992faf2c5cf8a5afe2e",
+    "src/appsec_review/guidance/workers.py": "303bcd66f5ad800f6123a975e8a56e10553a8a813bbdf09805b541d24d83bdfd",
     "src/appsec_review/identifiable_data.py": "e2cc7522b5792a0aab79c9441eb7f8756a3c1983ed6848acf0d71df05517eb8d",
     "src/appsec_review/indexing/behavior.py": "b46f1f4a3fcdacdd4798f9c4ac898c3c68a8659a17bdc76f8ce0e1b1bd2f8ebc",
     "src/appsec_review/indexing/build_facts.py": "795c2c87021422d8017be2cf6e42d21c831a01710bdbfc0239b650bf064c6fc9",
@@ -56736,11 +56767,11 @@
     "src/appsec_review/inference/recording.py": "2c3cab66fa527137ed616f2fb88ed23a3f05a5cdfa3fadf63e4c7e74ec21176a",
     "src/appsec_review/inference/refusal_fallback.py": "db1d99ea254c9d2f20ae1e65969eab23792f3efad9f457e86102e066f8d57bce",
     "src/appsec_review/inference/request.py": "bb3eac3dc7fc58832f62b8c1d0aada0acc28b9b211520099e66a640a0101dab4",
-    "src/appsec_review/inference/response_contract.py": "45560e0e79552ea7e29dd69821e670db8f684504ff881ba4a9b6fe8617ea7d94",
+    "src/appsec_review/inference/response_contract.py": "2c95a3a764ffc1c9a3d40f7b0fb70853f94595d8d191529f7f1b7ab1ce91c30d",
     "src/appsec_review/inference/response_remediation.py": "ebeeadcd39cc4ef84ae2ca0bb52991eaa1f5bce01d1d5e269808f3258399a001",
     "src/appsec_review/inference/untrusted_boundary.py": "2442b4815c0d4ff7c1284e2de7b20f21491d0e4369ea0afbdd4128e51f51b165",
     "src/appsec_review/inference/usage.py": "4af6c3421e294f7447c7b15592e40f80e4a20b8d5dc3084eb29cd681172a6567",
-    "src/appsec_review/inference/wire_codec.py": "d29269f4d0352130caf9dc0a7025d80970e3c0191c1f393463e2564dec7f84b5",
+    "src/appsec_review/inference/wire_codec.py": "d816dff102d7f0e99bde418254281bb750f88e50c3504c1e54af4d22661878ba",
     "src/appsec_review/interchange.py": "f216fc3fa376d6d1311ca8a9eea727aec5929ca955dfc1f203f36f5e44acb5bf",
     "src/appsec_review/jobs/__init__.py": "fa204c0a8c018dea722fc544c0690911aa316cb72e6b03d0189414614242cb62",
     "src/appsec_review/jobs/accepted_review.py": "741dee705592c1151bf8ceab5055086d7ef82d3c798b47a280b528bfc9316fbb",
@@ -56908,11 +56939,12 @@
     "src/appsec_review/jobs/job_independent_review_club/area_preview.py": "db7092b52eb20266e0e2532914337b07884fd2db02251d2285011687f0bd573f",
     "src/appsec_review/jobs/job_independent_review_club/area_slices.py": "fa766980d15189daba5267d2eb03eb70bb644b3642905b6369517924bceda092",
     "src/appsec_review/jobs/job_independent_review_club/coordination.py": "d53fd46c18fdd8e574240c298e2de3f46b1a96e37f0ec78c5802bc9ba10ecb68",
-    "src/appsec_review/jobs/job_independent_review_club/dissection_scope.py": "58ba4dcb680cfd164d9f70f891cf5de98b28fd408df97fad660e88224f262837",
-    "src/appsec_review/jobs/job_independent_review_club/job.py": "2bcc0b8ff3c5182f3c54b726d6733341fb3aa01af18e3318166e59d48643ca78",
-    "src/appsec_review/jobs/job_independent_review_club/manager.py": "5051c17ac441347923217ac4cc4fb6f0c047a50662a2b77c086a887acdee283e",
+    "src/appsec_review/jobs/job_independent_review_club/dissection_scope.py": "60e033a55e56ff1a0422d656d6fa0acf7bcfb2c3403b129ce8de4f70e17f6dc6",
+    "src/appsec_review/jobs/job_independent_review_club/job.py": "70f7d2356b53072cdae6093d1897b507f2a34b59eab741fef603cb0fd50a1ce8",
+    "src/appsec_review/jobs/job_independent_review_club/manager.py": "f00b9bcf50dd0e08673905d97dc6022a7fd371200382b52fa9c545cb99f5cf64",
     "src/appsec_review/jobs/job_independent_review_club/message_handlers.py": "ebc6c1c655d642f5954f2711f8e77738458d9ade729f4c7547c8ddb91efb9bb3",
     "src/appsec_review/jobs/job_independent_review_club/publication.py": "dd265293e85882018741bc99be941d2673c7cc8be9312a36c4b084379283b6e3",
+    "src/appsec_review/jobs/job_independent_review_club/quick_look.py": "44392371d3ee3d676b199c7ba36d4a76a3837bbd298be00ffc7eb1b513617a92",
     "src/appsec_review/jobs/job_independent_review_club/same_source.py": "b57ff743f5057cdbffa8f2e883a5d31a4b0007de3ab8a6f7e5535610144007a9",
     "src/appsec_review/jobs/job_independent_review_club/timeline.py": "0689fe82fb13420b6c94cd083a9e1491b784f48cb7d09aafee12005ccb97a831",
     "src/appsec_review/jobs/job_inference_security_review/__init__.py": "7574aec567bf34250e3c6fb49f1f088855c2a71756bb5a5bae7e68d9af9c535e",
@@ -57855,7 +57887,7 @@
     "src/appsec_review/review/library_scores.py": "4ad9d95eef4b138872f91f543a57d033fa944775e373071e338ef7b1c6614049",
     "src/appsec_review/review/line_owners.py": "94d85d21cfc95d4d24a366c9476b82a0d299b0243d0200116d76c0b6ffdd3878",
     "src/appsec_review/review/memory_context.py": "a7a3a606c94512decf9ca8c2950089effb33e43b1d83dfe44661ad2197af79fd",
-    "src/appsec_review/review/models.py": "ea56fde317a4fc0efcb421dcfc778d214d5398c07a1c7bd3598b030897f70542",
+    "src/appsec_review/review/models.py": "212e4b5e48be4e6e0d198d0048e1a027d9922c98f4054023a7d55f4e7efd8251",
     "src/appsec_review/review/named_credentials.py": "6eb1bab2ffc93ac11c6b165ccad8f0dfe49ecd2a81abe1fa4608494bb6761b5b",
     "src/appsec_review/review/native_continuity.py": "3a0bc103e78bb4d4ab75cb7f8c1a960b0c93acac8baeab8c98c61b767443f0b5",
     "src/appsec_review/review/neighborhood.py": "8846c3ce584c5a9164d93521ea9fe203a5bece28141502da67d3640f68a73145",

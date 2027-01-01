@@ -811,6 +811,35 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 3e. The quick look at areas that the club has not read
+    if schema == "appsec-review/club-quick-look-result/1":
+        expected_format = {
+            "required": ["schema", "items"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "items": [{
+                    "lead_id": "A1",
+                    "concerns": [{
+                        "function": "<name as the source writes it, or null>",
+                        "source": "S1",
+                        "first_line": 1,
+                        "last_line": 2,
+                        "what": "<what could go wrong>",
+                        "ruled_out_by": "<what would show that it can not>",
+                    }],
+                    "score": 50,
+                    "reason": "<one plain sentence>",
+                }],
+            },
+        }
+        invariants = (
+            "Exact `lead_id` bijection: `items` MUST contain one entry per supplied `lead_id` in `findings`, with no duplicates and no missing entries.",
+            "Each concern names a label from that finding's `sources`, lines that are shown there, and a function whose name is in the shown source.",
+            "`concerns` is empty when no shown line looks wrong; the score still says how risky the work of the area is.",
+        )
+        return ResponseContract(schema, None, role, expected_format, {}, invariants).to_dict()
+
     # 4. Hunt campaign plan
     if schema in {"appsec-review/hunt-plan/1", "appsec-review/hunting-campaign-plan/1"}:
         enums = _load_schema_enums("inference-security-review/hunting-campaign-plan.schema.json")
