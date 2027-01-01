@@ -953,7 +953,8 @@ Secret literals are redacted without erasing security-relevant identifiers, by t
 `review/secret_redaction.py` with short literals beside a credential name also hidden; a string or a single word that
 `#define` or `-D` gives such a name counts as one. `L"x"`, `_T("x")`, `TEXT("x")` and a raw string are read as the
 string in them. After `#define` a number, an expression, a constant or a name of several words stays readable, because
-it is code. Only the text an excerpt can show is read. Redaction, clipping,
+it is code. So does the name before `->member` or `<Type>(` in an assignment, unless it has more than two digits or
+the form of a known key. Only the text an excerpt can show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
 An optional first pass (`owasp_workbench/first_pass.py`, off by default) lets a cheaper model say, before the worker

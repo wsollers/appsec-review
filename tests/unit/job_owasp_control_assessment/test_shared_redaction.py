@@ -44,6 +44,11 @@ from appsec_review.review.secret_redaction import redact_source_text
     'password = R"()";',
     'password = LoadText("login.password");',
     "password = TEXT(name);",
+    "m_loginTokenTask = workerExecutor->createTask(arg);",
+    "token = holder.sessionState->token;",
+    "accessToken = *ptr2Session->value;",
+    "auto passwordTask = &m_Executor2Session->task;",
+    "token = makeShared2Session<std::vector<Session>>(size);",
 ])
 def test_code_beside_a_credential_name_is_not_a_secret(line):
     assert evidence.redact(line) == (line, False)
@@ -80,6 +85,12 @@ def test_code_beside_a_credential_name_is_not_a_secret(line):
     ("Authorization: Bearer abc123456", "abc123456"),
     ('if (token == "Zk39fLq0Xw7Tb2")', "Zk39fLq0Xw7Tb2"),
     ("url = https://svc:pw1@db.example/x", "pw1"),
+    ("token = aB3xK9mQ2rT7vL5n->x", "aB3xK9mQ2rT7vL5n"),
+    ("token = aB3xK9-mQrTvLn->x", "aB3xK9-mQrTvLn"),
+    ("token = ghp_abcdefghijklmnopqrstuvwxyzabcdefghij->x", "ghp_abcdefghijklmnopqrstuvwxyzabcdefghij"),
+    ("password = Correct-Horse-Battery->", "Correct-Horse-Battery"),
+    ("password = CorrectHorse2Battery-> ", "CorrectHorse2Battery"),
+    ("password = CorrectHorse2Battery<b>", "CorrectHorse2Battery"),
     ('x = "aB3dE5fG7hI9jK1lM3nO5pQ7->";', "aB3dE5fG7hI9jK1lM3nO5pQ7"),
     ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
 ])

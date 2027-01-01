@@ -594,6 +594,29 @@ def _is_used_as_code(text: str, start: int, end: int, quotes: _Quotes) -> bool:
     )
 
 
+_CODE_NAME = re.compile(r"[&*!]*(?P<name>[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)(?P<arrow>-?)")
+_MEMBER_AFTER_ARROW = re.compile(r">\s*[~*(A-Za-z_]")
+_TEMPLATE_CALL = re.compile(r"<[A-Za-z0-9_:<>,.&*\s]{1,256}>\s*[({]")
+
+
+def _is_member_or_template_expression(line_body: str, val_start: int, val_end: int) -> bool:
+    """Whether an unquoted value is the name before ``->member`` or ``<Type>(``; the value itself ends at ``<`` or ``>``.
+
+    A name with more than two digits stays a possible secret.
+    """
+    code = _CODE_NAME.fullmatch(line_body, val_start, val_end)
+    if code is None:
+        return False
+    name = code["name"]
+    follows = _MEMBER_AFTER_ARROW if code["arrow"] else _TEMPLATE_CALL
+    return (
+        follows.match(line_body, val_end) is not None
+        and sum(ch.isdigit() for ch in name) <= 2
+        and not re.search(r"[0-9a-fA-F]{16,}", name)
+        and not (_KNOWN_SECRET_TOKEN.search(name) and _valid_known_secret_match(name))
+    )
+
+
 def _is_safe_prose_snake_identifier(core: str) -> bool:
     return bool(
         re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", core)
@@ -1005,6 +1028,8 @@ def _redact_single_code_line(
         if op == ":" and last_equals >= match.end():
             return match.group(0)
         if _is_unquoted_code_expression(out, match.start("uval"), match.end("uval"), uval):
+            return match.group(0)
+        if _is_member_or_template_expression(out, match.start("uval"), match.end("uval")):
             return match.group(0)
         if not _is_genuine_code_secret_literal(uval, on_secret_lhs=True):
             return match.group(0)
