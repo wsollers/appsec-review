@@ -385,6 +385,7 @@ def run_ids_in(path: Path, size: int, mtime_ns: int) -> frozenset[str]:
             window = tail + chunk
             found |= set(re.findall(RUN_ID.pattern.encode(), window))
             tail = window[-14:]
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)     # see pack()
     return frozenset(item.decode() for item in found)
 
 
