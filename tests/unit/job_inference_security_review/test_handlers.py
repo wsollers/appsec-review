@@ -41,6 +41,7 @@ from appsec_review.review.models import (
 )
 from appsec_review.review.pre_vetting import budget_end
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
+from appsec_review.review.repeated_patterns import RepeatedPattern
 from appsec_review.review.ship_block import SEVERITY_PROVIDER
 from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.runtime.job import JobContext
@@ -613,6 +614,49 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
     assert {entry["residual_coverage"] for lead_id, entry in admission.items()
             if rows.get(lead_id, {}).get("state") == "does_not_look_real"} == {"first_check_does_not_look_real"}
     assert triage["terminal_status"] == "COMPLETED_WITH_GAPS" and triage["first_check"] == block["counts"]
+
+
+@pytest.mark.parametrize("triage_enabled", [False, True])
+def test_the_gate_settles_the_leads_that_were_checked_and_not_the_further_sites_of_a_pattern(
+        _index_template, tmp_path, monkeypatch, triage_enabled) -> None:
+    """A further site is never checked, so the gate must not miss it. Triage can change which lead is one."""
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
+    settings = _fast_settings(load_config(config_path).job(JOB_ID).typed_settings, triage_enabled=triage_enabled)
+    settings = replace(settings, first_check=FirstCheckSettings(True, 4, model_profile="triage"))
+    groups: list[tuple[str, str]] = []
+
+    def grouped(leads, _source_lines):
+        found = sorted(leads, key=lambda lead: lead.observation_id)
+        assessed = any(lead.triage_state is not None for lead in found)
+        kept, member = (found[1], found[0]) if assessed else (found[0], found[1])
+        groups.append((kept.observation_id, member.observation_id))
+        return (RepeatedPattern("repeated-pattern-0123456789abcdef", kept.scanner, str(kept.rule_id), kept.reported_severity,
+                                str(kept.message), "shape", (kept.observation_id,), (member.observation_id,)),)
+
+    monkeypatch.setattr("appsec_review.review.lead_families.group_repeated_patterns", grouped)
+    other_roles = _fast_infer(ScriptedInfer({"ids": _index_template.ids}))
+
+    def infer(request, *, timeout_seconds):
+        if request.role != FIRST_CHECKER:
+            return other_roles(request, timeout_seconds=timeout_seconds)
+        return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
+            {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
+             "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
+
+    job = build_job(infer=infer, repository_root=ROOT)
+    job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings)
+    outputs: dict[str, dict] = {}
+    for uid in EARLY_UNITS[:5]:
+        outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
+
+    assert len(set(groups)) == (2 if triage_enabled else 1)
+    kept, member = groups[-1]
+    rows = {row["lead_id"] for row in _read(job_ctx.run_root, outputs["triage.lead_severity"]["artifact"])["first_check"]["leads"]}
+    assert kept in rows and member not in rows
+    admission = {entry["lead_id"]: entry for entry in _read(
+        job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])["admission"]}
+    assert (admission[member]["status"], admission[member]["canonical_lead_id"]) == ("not_admitted", kept)
 
 
 def _parse_output(run_root, monkeypatch, *, first: int = 2) -> None:
