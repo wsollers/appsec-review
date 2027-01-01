@@ -31,6 +31,7 @@ from appsec_review.graph.contract import (
     Mode,
 )
 from appsec_review.machine_faults import raise_machine_fault
+from appsec_review.retrieval.by_name import lookup
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.models import IntegrityError
@@ -410,7 +411,7 @@ def execute_expand(
             call_tool, call_params = tool, dict(params)
         if call_tool == QUERY_CODE_GRAPH and type(call_params.get("depth")) is int:
             call_params["depth"] = min(call_params["depth"], graph_depth_cap(core))
-        raw_resp = getattr(core, call_tool)(**call_params)
+        raw_resp = lookup(core, call_tool)(**call_params)
         resp = sanitize_retrieval_response(call_tool, raw_resp, capability=capability, scanner_blind=blind)
         manifest = resp.get("index_manifest") or manifest
         gaps.extend(str(item) for item in resp.get("coverage_gaps", ()) or ())
@@ -515,7 +516,7 @@ class ScannerBlindRetrievalCore:
             def _forbidden_idx(*_args: Any, **_kwargs: Any) -> Any:
                 raise PermissionError(f"{name} reads only forbidden scanner indexes")
             return _forbidden_idx
-        target = getattr(self._core, name)
+        target = lookup(self._core, name)
         if name not in TOOL_SCHEMAS or not callable(target):
             return target
 
@@ -568,7 +569,7 @@ class _BoundCellRetrievalCore:
         return _attach_clamped_depth_metadata(response, clamped_depth, clamped_note)
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._core, name)
+        return lookup(self._core, name)
 
 
 def bind_cell_core(

@@ -195,6 +195,29 @@ tool_sha256 = "{"b" * 64}"
     assert {"job_language_build", "job_codeql_analysis"} <= set(named.kept)
 
 
+ROUTES = "job_input_route_index"
+
+
+def test_an_old_run_gets_the_input_routes_for_its_open_reviews_and_repeats_nothing_finished() -> None:
+    from appsec_review.orchestration.topology import upstream_closure
+
+    edges, enabled = graph_edges(), real_jobs()
+    readers = {job for job, needs in edges.items() if ROUTES in needs}
+    assert readers == {"job_independent_review_club", "job_inference_security_review"}
+    club = upstream_closure("job_independent_review_club", project_dependencies(edges, enabled), enabled)
+    finished = tuple(sorted(set(club) - {"job_independent_review_club", ROUTES}))
+    assert {"job_language_build", "job_codeql_analysis", "job_program_reachability"} <= set(finished)
+    plan = planned(facts((ROUTES,), edges, tuple(enabled)), finished)
+    before = {job: tuple(item for item in needs if item != ROUTES) for job, needs in edges.items() if job != ROUTES}
+    without = planned(facts((), before, tuple(enabled - {ROUTES})), finished)
+    assert plan.new == (ROUTES,) and ROUTES in plan.roots and not plan.sealed_rerun
+    assert set(plan.kept) == set(finished) and set(plan.rerun) == {ROUTES, *without.rerun}
+
+    # When both reviews are finished, nothing that reads the routes runs again, so they aren't made.
+    done = tuple(sorted(enabled - {ROUTES, "job_final_report_publication"}))
+    assert planned(facts((ROUTES,), edges, tuple(enabled)), done).left_out == (ROUTES,)
+
+
 def test_the_graph_is_read_again_when_anything_it_came_from_changed(tmp_path: Path) -> None:
     from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 

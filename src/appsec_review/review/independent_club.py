@@ -228,6 +228,10 @@ class ComponentBoardItem:
     claimed_by_team: str | None = None
     # Files of ``source_paths`` this area reviews only in part. A path without a range is assigned whole.
     source_ranges: tuple[SourceRange, ...] = ()
+    # What is known about outside input getting to this area, in sentences for the reviewers.
+    outside_input: tuple[str, ...] = ()
+    # Whether other areas have the same source lines, in sentences for the reviewers.
+    same_source: tuple[str, ...] = ()
 
     def ranges_for(self, path: str) -> tuple[SourceRange, ...]:
         return tuple(item for item in self.source_ranges if item.path == path)
@@ -243,6 +247,9 @@ class ComponentBoardItem:
             body["source_ranges"] = [item.to_dict() for item in self.source_ranges]
         else:
             del body["source_ranges"]
+        for key in ("outside_input", "same_source"):
+            if value := body.pop(key):
+                body[key] = list(value)
         body["selection_provenance"] = self.selection_provenance.value
         body["state"] = self.state.value
         for key in ("behavior_tags", "available_sources", "missing_sources", "shared_boundaries",
@@ -461,6 +468,10 @@ class TimelineEvent:
         }
 
 
+#: Starts the gap about the areas that ``max_areas_per_run`` left out. The final report finds it by this.
+AREAS_NOT_CHECKED = "club_areas_not_checked: "
+
+
 @dataclass(frozen=True, slots=True)
 class ClubCohortAccounting:
     """Published accounting record consumed by smoke_score, scorecard, and telemetry reports."""
@@ -509,6 +520,8 @@ class ClubCohortAccounting:
     missing_sources_by_kind: Mapping[str, int]
     propositions_deduplicated: int = 0
     areas_unfinished: int = 0
+    areas_over_limit: int = 0               # left out by ``max_areas_per_run``; not in ``areas_available``
+    areas_repeated_over_limit: int = 0      # left out too, but an area on the board has all their source lines
     work_complete: bool = True
     stage_stall_seconds: int = 0
     propositions_set_aside: Mapping[str, int] = field(default_factory=dict)
@@ -541,6 +554,8 @@ class ClubCohortAccounting:
             "areas_closed": self.areas_closed,
             "areas_uncovered": self.areas_uncovered,
             "areas_unfinished": self.areas_unfinished,
+            "areas_over_limit": self.areas_over_limit,
+            "areas_repeated_over_limit": self.areas_repeated_over_limit,
             "work_complete": self.work_complete,
             "area_claim_collisions": self.area_claim_collisions,
             "assignments_by_lifecycle": dict(sorted(self.assignments_by_lifecycle.items())),

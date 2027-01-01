@@ -95,6 +95,9 @@ Relevant bounded procedures and design references:
   [`architecture/library-reachability.md`](architecture/library-reachability.md).
 - [`operations/job_linked_binary_index.md`](operations/job_linked_binary_index.md) ? the linked binaries of a Windows build: which are
   read, how to set up a host, outcomes and gaps; design in [`architecture/binary-evidence.md`](architecture/binary-evidence.md).
+- [`operations/job_input_route_index.md`](operations/job_input_route_index.md) ? where outside input enters each C++ program and how
+  it gets to each function, for the reviewers to look up; design in
+  [`architecture/reachability-core.md`](architecture/reachability-core.md#routes-of-outside-input).
 - [`operations/job_program_reachability.md`](operations/job_program_reachability.md) ? the program store of each C++ CodeQL
   database that the vetting asks for reachability: settings, failures, restart, import from another host; design in
   [`architecture/reachability-core.md`](architecture/reachability-core.md).

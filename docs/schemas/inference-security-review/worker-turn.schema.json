@@ -1489,6 +1489,92 @@
           ],
           "properties": {
             "tool": {
+              "const": "query_input_routes"
+            },
+            "parameters": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "entries",
+                    "routes",
+                    "reaches"
+                  ]
+                },
+                "function_name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "input_kind": {
+                  "type": "string",
+                  "enum": [
+                    "network",
+                    "ipc",
+                    "file",
+                    "command_line",
+                    "environment"
+                  ]
+                },
+                "include_passed_on": {
+                  "type": "boolean"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "cursor": {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                "locator": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "line"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "line": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10000000
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "parameters"
+          ],
+          "properties": {
+            "tool": {
               "const": "query_observations"
             },
             "parameters": {

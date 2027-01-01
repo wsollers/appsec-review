@@ -229,6 +229,7 @@ and the ten jobs that decide findings with Lean models.
 | `job_threat_model_report` | Standalone visual report over generated threat-model artifacts | [job_threat_model_report](../operations/job_threat_model_report.md) |
 | `job_library_reachability` | Opt-in analysis of known CVEs in bundled native libraries: version, linkage per binary, callers of the vulnerable function | [job_library_reachability](../operations/job_library_reachability.md) |
 | `job_linked_binary_index` | Opt-in reading of the binaries that a Windows build script linked, for calls through pointers | [job_linked_binary_index](../operations/job_linked_binary_index.md) |
+| `job_input_route_index` | Where outside input enters each C++ program and how it gets to each function, for the reviewers to look up | [job_input_route_index](../operations/job_input_route_index.md) |
 | `job_program_reachability` | Program store of each C++ CodeQL database, for the reachability check before vetting | [job_program_reachability](../operations/job_program_reachability.md) |
 | `job_review_data_indexing` | `Artifact` inventory (`appsec-review/dataset-inventory/1`) and publication audit (`appsec-review/dataset-audit/1`) | [review-data-indexing](../operations/review-data-indexing.md) |
 | `job_review_package_assembly` | Deterministic pre-adjudication lead and hunt packages without `max_units` / package-drop caps | [review-package-contract](review-package-contract.md) |

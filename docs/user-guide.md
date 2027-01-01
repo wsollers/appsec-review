@@ -116,6 +116,8 @@ classes:
   C++ code. It makes no model calls, but compiles again what the compiled analysis did not keep.
   [`job_program_reachability`](operations/job_program_reachability.md) prepares, for each C++ database, what the check needs
   that decides which issues untrusted input can reach. The review stops before the paid part if that fails.
+  [`job_input_route_index`](operations/job_input_route_index.md) makes from it an index of where outside input enters and what it
+  gets to, which the reviewers look up.
   [`job_linked_binary_index`](operations/job_linked_binary_index.md) reads the linked binaries of a Windows build for it, and is off
   until the host has the image for it.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
@@ -545,7 +547,7 @@ query the accepted run index through **31 bounded, injection-safe retrieval tool
   `resolve_evidence`, `coverage`, `query_dataset_inventory`.
 - **Syntax, CFG, CPG & CodeQL Graphs:** `query_syntax`, `query_cfg_function`,
   `query_guard_dominators`, `query_cpg_slice`, `query_call_paths`, `query_code_graph`,
-  `list_codeql_databases`, `query_codeql_neighborhood`, `query_codeql`, `query_precomputed`.
+  `list_codeql_databases`, `query_codeql_neighborhood`, `query_codeql`, `query_input_routes`, `query_precomputed`.
 - **Scanners, Symbols, Binaries & Supply Chain:** `query_observations`, `query_debug_symbols`,
   `query_artifacts`, `query_build_security`, `query_ci_configuration`, `query_sca_reachability`,
   `query_sanitizer_readiness`.

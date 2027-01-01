@@ -229,18 +229,18 @@ def load_runtime_skill(repository_root: Path, name: str, *, job_id: str,
 
 
 def select_review_procedures(*, role: str, task: str, binary_evidence: bool = False,
-                             persona: str | None = None) -> tuple[str, ...]:
+                             persona: str | None = None, input_routes: bool = False) -> tuple[str, ...]:
     """Select bounded procedures from trusted dispatch IDs, never from target text.
 
     ``binary_evidence`` comes from the accepted retrieval manifest (a ``binary`` shard holds a
     configured binary), never from the model, and adds the binary-derived evidence procedure.
+    ``input_routes`` says that the cell is granted the lookup for routes of outside input.
     """
+    evidence = (("binary-evidence",) if binary_evidence else ()) + (("outside-input-routes",) if input_routes else ())
     if role in {"club_team_lead", "club_outside_in_reviewer", "club_inside_out_reviewer"}:
-        return ("independent-club-workflow",) + (("binary-evidence",) if binary_evidence else ())
+        return ("independent-club-workflow",) + evidence
     if role == "club_blue_challenger":
-        return ("independent-club-workflow", "effective-control-verification") + (
-            ("binary-evidence",) if binary_evidence else ()
-        )
+        return ("independent-club-workflow", "effective-control-verification") + evidence
     stateful = ("stateful-invariant-analysis",) if (
         persona in {"business_logic_abuse", "authentication_session", "filesystem_resources"}
         and (role, task) in {
@@ -249,7 +249,7 @@ def select_review_procedures(*, role: str, task: str, binary_evidence: bool = Fa
             ("blue_team_refuter", "blue_control"), ("independent_verifier", "blind_verifier"),
         }
     ) else ()
-    selected = stateful + (("binary-evidence",) if binary_evidence else ())
+    selected = stateful + evidence
     if role in {"hypothesis_hunter", "red_team_analyst"}:
         return (("generative-investigation", "effective-control-verification") if task == "control_gap"
                 else ("generative-investigation",)) + selected

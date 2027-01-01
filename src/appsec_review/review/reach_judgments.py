@@ -57,6 +57,7 @@ from typing import Any, NamedTuple, Protocol
 
 from appsec_review.inference.errors import ExecutionLimit
 from appsec_review.reachability.cuts import Cuts, Found
+from appsec_review.reachability.input_routes import compiles
 from appsec_review.reachability.query import (BASES, NOT_HERE, OUTSIDE_FUNCTIONS, View, answer_items, locate, not_here,
                                               open_programs, view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
@@ -634,12 +635,6 @@ def _without_function(item: Mapping[str, Any], programs: Sequence[Program], foun
     if any(OUTSIDE_FUNCTIONS & reasons for reasons in said) or any(program.files(path) for program in silent):
         return NO_FUNCTION_THERE
     return NO_TRACE if silent else ""
-
-
-def _builds(program: Program, path: str) -> bool:
-    """Whether the program has what this file calls. A gap about a file also puts it in the store's list of files, for example
-    the gap that says that it's no part of the build."""
-    return bool(program.in_build(path) or (files := program.files(path)) and not any(program.file_gaps.get(file) for file in files))
 
 
 class _Step:
@@ -1343,7 +1338,7 @@ class _Step:
                 searched = False
                 continue
             with self.lock:
-                built = any(_builds(program, path) for program in self.programs)
+                built = any(compiles(program, path) for program in self.programs)
             for number in self._left_out(path, name) if built else self._may_call(path, text, name):
                 found.setdefault(self.named.place(path, number), []).append(number)
         self.outside[of] = tuple((place, tuple(lines)) for place, lines in sorted(found.items())), searched

@@ -110,6 +110,7 @@ the remediation reviewer is final-only. The table describes retrieval responsibi
 | `query_cpg_slice` / `query_call_paths` | Query `analysis/alternate-cpg`; depth/hop bounds are configurable up to 16, further constrained by stored coverage and the cell grant. Empty results do not exclude longer or unresolved paths. |
 | `query_code_graph` / `query_codeql_neighborhood` / `query_codeql` / `trace` | Inspect accepted semantic facts and relations within exact graph scopes. |
 | `query_observations` | Read scanner reports and retained reported paths; corroboration is not independent proof. |
+| `query_input_routes` | List where outside input enters the C/C++ builds, known routes to a function or line, and what an entry place leads to. A route that isn't known proves nothing. |
 | `query_debug_symbols` / `query_build_security` / `query_artifacts` | Inspect accepted layout, mapping and binary-mitigation facts; unresolved mappings remain explicit. |
 | `query_engineering_signals` / `query_hotspots` / `coverage` / `query_ci_configuration` | Read available history, change, test, profile, priority and CI context without inventing missing measurements. |
 | `query_threat_boundaries` / `query_owasp_gaps` / `query_doc_drift` | Separate routing hypotheses, independently assessed scoped gap candidates and provisional document drift. |

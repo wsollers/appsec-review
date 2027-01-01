@@ -7524,6 +7524,7 @@ class ClubManager:
                 "missing_sources": entry.get("missing_sources", ()),
                 **_shown_shared_boundaries(entry.get("shared_boundaries", ())),
                 "entity_count": len(entry.get("entity_ids", ())),
+                **{key: entry[key] for key in ("outside_input", "same_source") if entry.get(key)},
             })
 
         sel_pkg_sha = canonical_digest({"run_id": self._run_id, "board": compact_candidates})
@@ -10988,6 +10989,8 @@ class ClubManager:
                 verifier_handoff_places=count_places((prop.proposition_id, prop.same_place_as) for prop in ordered_props),
                 missing_sources_by_kind=dict(self._scope.missing_sources_by_kind),
                 areas_unfinished=int(work["failed"]) + int(work["waiting"]),
+                areas_over_limit=len(self._scope.omitted_areas) - self._scope.areas_repeated_over_limit,
+                areas_repeated_over_limit=self._scope.areas_repeated_over_limit,
                 work_complete=bool(work["complete"]),
             )
 

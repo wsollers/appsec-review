@@ -216,6 +216,12 @@ capabilities constrain these reads. This is a retrieval tool, not a runtime
 skill or an interactive debugger; see [the design](debug-symbol-indexing.md) and
 [operations](../operations/debug-symbol-indexing.md).
 
+`query_input_routes` answers where outside input enters the C/C++ builds, how it gets to a function, file or line, and
+what an entry place leads to. It reads the files of [`job_input_route_index`](../operations/job_input_route_index.md), not a
+retrieval index. A row has the identity of its source file and is cited like other source evidence. A function without a
+known route is never a row: a coverage gap names it and says that this does not show that input can't get there.
+Review cells and MCP have it, and the runtime skill `outside-input-routes` explains it to reviewers.
+
 Export packs and language catalogs now exist for C/C++, Java/Kotlin, JavaScript/TypeScript,
 Python, Ruby, Go, C#, Rust and deferred Swift. Actual availability depends on accepted databases,
 configured pins and per-family coverage; only C/C++ has native cross-check producers. Swift

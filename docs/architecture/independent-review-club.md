@@ -54,8 +54,56 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 | Admitted structural, compiler, and binary dissection | Source & Tree-sitter AST/CFG (`job_tree_sitter_ast`), Joern CPG (`job_cpg_analysis`), SVF alias/indirect-call slices (`job_svf_alias_analysis`), CodeQL structural graph facts (`job_code_graph_index`), clangd C/C++ symbols (`job_cpp_symbol_index`), build-bound PDB/DWARF symbols (`job_debug_symbol_indexing`), Clang AST & LLVM IR (`job_cpp_compiled_analysis`), build/link receipts & `peelf_viewer` `peelf_dissection/1` `BINARY_FUNCTION` entities (`job_project_build`, `job_language_build`, `job_build_iteration`, `job_post_build_security_assessment`), produced binary/archive catalogs (`job_artifact_indexing`), Ghidra pseudo-C (`job_binary_evidence_indexing`), DFD flows (`job_threat_model_generation`), ASVS -> `FM-*` -> MITRE crosswalk (`asvs-5.0.0-r2`), non-SAST behavior/PII metadata tags (`job_security_tagging`), coverage/profile/history (`job_test_coverage`, `job_profile_data`, `job_source_history_analysis`, `job_change_context_analysis`, `job_target_catalog`) | Bound to the run's accepted manifest and non-SAST `IndexSelection`; `cell_retrieval.filter_graph_rows` strips any `asr:tool_observation:` entity or reference from `graph` shards; `query_artifacts` queries only non-SAST `artifacts` catalog shards |
 | Neutral component board (including untagged first-party) | `ComponentBoardItem` records (`appsec-review/independent-club-board/1`) with `SelectionProvenance` in `blind_inventory`, `behavior_tag`, `untagged_first_party`, `shared_boundary`, `sast_tainted_withheld`, `unknown_withheld`; `:m01..` slice coalescing, `128`-symbol callable-first area view (`MAX_AREA_SYMBOLS = 128`, `MAX_AREA_NON_CALLABLE_SYMBOLS = 16`, `_ClubAreaView.files` parity), `A1..Am` pinned selection labels, SAST-blind contract chunks, full config excerpts, `24KB`/`48KB` inline windows, and DFD `/api/...` route peer snippets | First-party components without security tags remain eligible (`untagged_first_party = true`), while zero-code scaffolding areas are deterministically excluded and SAST-tainted or unknown-provenance entries are withheld (`withheld_non_blind_components`) |
 | Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
-| Read by the issue gate only | Program stores of `job_program_reachability` (functions, calls and inputs of each C++ database, no alerts) and the severity ratings of the club's own propositions | The gate works in the coordinator. No worker prompt or lookup contains a store, a rating or an answer about reachability |
+| Read by the issue gate only | Program stores of `job_program_reachability` (functions, calls and inputs of each C++ database, no alerts) and the severity ratings of the club's own propositions | The gate works in the coordinator. No worker prompt or lookup contains a rating, or what the gate decided about an issue |
+| Routes of outside input | `job_input_route_index`: where outside input enters the C/C++ builds, and the known ways from there to a function. Facts about the code only, made before any issue is judged | Reviewers, challengers and reanalysis get them through `query_input_routes`, and each area carries a short hint (`outside_input`). They hold no alert, severity, issue or gate decision. A route that isn't known is always reported as unknown, never as "not reachable" |
 | PII metadata-only anchor (`PiiMetadataRef`) | `job_security_tagging` privacy/data-classification metadata (`entity_id`, `classification_kind`, `category`, `resolving_source_id`) | Carries structural classification, read, and movement metadata only—never personal values, sample payloads, or value hashes; privacy-tag `read_excerpt` calls return metadata-only gaps |
+
+### Order of the areas
+
+`area_input.py` orders the board by what [the routes of outside input](reachability-core.md#routes-of-outside-input) say about each
+area. There are five kinds of areas, and they take turns, so each kind has a share of the places wherever the list is cut:
+
+| Kind | Turns | Areas |
+| --- | --- | --- |
+| Network | 3 of 6 | A known route starts at a network, at another process, or at a source that isn't known |
+| Local | 1 of 6 | A known route starts at a file, the command line or the environment |
+| Passed on | 1 of 6 | Outside data is known to get there, but not where it came in |
+| No known route | 1 of 6 | Nothing is known, which doesn't mean that no input gets there |
+| Not covered | Its part of all areas | No build of the index compiles it, for example another language, a file left out of the builds, or a build whose index failed. The others share the rest |
+
+- An area with network and local routes waits in both kinds. When a kind has no area left, the others share its turns.
+- Areas without a known route never have more places than a kind with evidence that still has areas waiting. That doesn't hold
+  for areas that the index doesn't cover: nothing was measured there, so they keep the share that they have in the whole list.
+- Within a kind, 0 to 2 calls from the input count as equally close, then 3 to 5, then more. Among equally close areas the more
+  exposed one comes first (direct graph facts such as sinks and entry points, behaviour tags, PII metadata, shared boundaries),
+  then the one whose route is established in every step, then the shorter route.
+- When several projects compile the same files, each has an area for them. Such an area comes after all areas with source of
+  their own if **one** earlier area has all its source lines; a partial overlap doesn't count. The repeats take turns by kind too.
+  Both areas say so in `same_source`, and whether the recorded compiler commands of their files have different defines. No
+  recorded difference proves nothing, so a repeat stays an area of its own.
+
+An area is the part of a file that its team reads, so a large function can be in several areas. All of them count as having
+the route of the function. The entry place is in the hint of the area that has its line.
+
+The hint names up to three places where input enters the area, or else the nearest known route, and also the best established
+one if that is longer. It says so if nothing is known, or if no index covers the area. A file that isn't shown to reviewers is
+not named. Without the index the areas are in the order of their exposure, no area has a hint, and the gap `board_order` says why.
+
+With `max_areas_per_run`, the areas after the cut are **not checked**, except repeats of an area on the board. Those have a count
+(`areas_repeated_over_limit`) and a gap of their own, and `same_source_as` names the area that has their lines. Whether that one
+was finished is in its own state, and what other compiler settings change in the repeat was not looked at. The board document has their number before the cut
+(`areas_before_limit`) and each one with its files (`omitted_areas`). The gap `club_areas_not_checked` points there, and the final
+report has the number under [`packages_not_checked`](../operations/final-report.md).
+
+To see the order before the paid part begins, run this on a run whose index and review data are finished. It asks no model and
+writes nothing:
+
+```bash
+python -m appsec_review.jobs.job_independent_review_club.area_preview runs/<run-id> --first 40 100
+```
+
+It also prints how many of these places, and of all areas, don't repeat the source of an earlier area. Run it where the target's source has the path that the run recorded, as in the application container. For a large program it takes
+as long as the board of the job, about half an hour for 39 GB of code property graph.
 
 ### Files without a single owner
 
@@ -76,7 +124,7 @@ club reviews such a file once, in an area of its own. It is not withheld.
   hold classes derived from scanner results. A project file that cannot be read is an `input_unavailable` gap.
 - The areas of all other files, with their IDs and evidence, are the same as without these files. The lead's selection
   prompt lists all open areas, so it does change.
-- `max_areas` limits the whole board. The areas are ranked first, and a `truncated` gap states how many were left out.
+- `max_areas_per_run` limits the whole board, these areas included ([Order of the areas](#order-of-the-areas)).
 
 ## Roles and information boundaries
 

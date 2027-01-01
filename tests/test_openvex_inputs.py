@@ -335,6 +335,8 @@ def test_real_hash_bound_disk_and_exact_classifier_projection(tmp_path, monkeypa
     (inputs.REVIEW_JOB, "review.a", "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3",
      "unscored_claim_gaps", "claims_not_scored"),
     ("job_independent_review_club", "review.a", f"{NOT_CHECKED} (review.a)", "unanswered_packages", "packages_not_checked"),
+    ("job_independent_review_club", "assemble_board", "club_areas_not_checked: 2 of 5 areas were left out", "areas_not_checked",
+     "packages_not_checked"),
 ])
 def test_a_gate_that_names_a_gap_of_an_earlier_job_is_still_exported(
         tmp_path, monkeypatch, job_id, unit_id, text, key, limitation):

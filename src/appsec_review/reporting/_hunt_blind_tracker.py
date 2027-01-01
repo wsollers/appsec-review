@@ -2037,6 +2037,7 @@ def build_hunt_blind_tracker(
             "total": club_total,
             "areas_closed": int(club_sum.get("areas_closed") or 0),
             "areas_available": int(club_sum.get("areas_available") or 0),
+            "areas_over_limit": int(club_sum.get("areas_over_limit") or 0),
             "propositions_proposed": int(club_sum.get("propositions_proposed") or club_total),
             "real_issue": club_real,
             "not_an_issue": club_no,
@@ -2295,8 +2296,9 @@ def _render_hunt_blind_html(
     observed_at = str(json_doc.get("observed_at") or "")
     dagster_str = str(json_doc.get("dagster_run_id") or "unavailable")
 
+    over_limit = f", {l_club['areas_over_limit']} more not checked" if l_club["areas_over_limit"] else ""
     club_sub = (
-        f"{l_club['total']} propositions ({l_club['areas_closed']}/{l_club['areas_available']} areas)"
+        f"{l_club['total']} propositions ({l_club['areas_closed']}/{l_club['areas_available']} areas{over_limit})"
         if l_club["available"]
         else "Waiting"
     )

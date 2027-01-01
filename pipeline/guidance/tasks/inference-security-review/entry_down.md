@@ -1,13 +1,15 @@
 ---
 id: entry_down
-version: 2
+version: 3
 roles: ["hypothesis_hunter"]
-requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_threat_boundaries", "read_excerpt", "trace"]
+requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_input_routes", "query_threat_boundaries", "read_excerpt", "trace"]
 max_tokens: 400
 ---
 ## Question
 Follow the inputs of the entry point named in the task input inward through this unit. Where does
 attacker-influenced data reach a security-relevant operation without an effective guard?
+For C/C++ code, `query_input_routes` (mode `reaches`) lists what the input of an entry place is known to lead to;
+its list can lack functions.
 When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
 `find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
 `stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks

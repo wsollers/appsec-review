@@ -82,6 +82,7 @@ flowchart TB
     ev --> prio
     cql --> libs["job_library_reachability: CVEs of bundled libraries, linkage and callers (off by default; manual opt-in)"]
     cql --> prog["job_program_reachability: whole-program store for the reachability check of issues"]
+    prog --> inro["job_input_route_index: where outside input enters and what it gets to, for reviewers to look up"]
     dep --> prio
     ctx --> prio
     cgi --> tag["job_security_tagging"]

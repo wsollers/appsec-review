@@ -34,6 +34,7 @@ REVIEW_SELECTORS = {
     "query_codeql_neighborhood": "database plus exactly one of seed, symbol, observation",
     "query_debug_symbols": "exact subject or artifact_identity; coverage and address require artifact_identity",
     "query_cfg_function": "subject, function_name or locator",
+    "query_input_routes": "routes and reaches need function_name or locator; input_kind and include_passed_on only with entries",
     "query_guard_dominators": "subject, locator or node_id; line identifies a site",
     "query_cpg_slice": "criterion_node_id, locator, line or function_name",
 }
@@ -348,6 +349,8 @@ _DATASETS = {
     "sanitizer_readiness": tuple(_Source(index, projection="sanitizer_readiness")
                                 for index in ("build_security", "inventory")),
 }
+# Datasets that another job's index serves, not a shard of the review index: name and the index its places come from.
+_FILE_DATASETS = {"input_routes": "source"}
 _TOOL_DATASET = {
     "read_excerpt": "source", "query_syntax": "syntax", "query_cfg_function": "cfg",
     "query_guard_dominators": "cfg", "query_cpg_slice": "alternate_cpg", "query_call_paths": "alternate_cpg",
@@ -355,7 +358,8 @@ _TOOL_DATASET = {
     "query_codeql_neighborhood": "codeql_databases", "query_codeql": "codeql_observations",
     "query_observations": "scanner_observations", "query_artifacts": "artifacts",
     "query_build_security": "build_security", "query_ci_configuration": "ci_configuration",
-    "query_debug_symbols": "debug_symbols", "query_change_context": "change_context", "query_hotspots": "hotspots",
+    "query_debug_symbols": "debug_symbols", "query_input_routes": "input_routes",
+    "query_change_context": "change_context", "query_hotspots": "hotspots",
     "query_dataset_inventory": "dataset_inventory", "query_precomputed": "precomputed",
     "query_threat_boundaries": "threat_boundaries", "query_owasp_gaps": "control_evidence",
     "query_doc_drift": "document_context", "query_engineering_signals": "engineering_signals",
@@ -429,7 +433,27 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
                 ce["availability"] = "partial" if sealed_gaps else "available"
                 ce["gap"] = "producer_coverage_gap" if sealed_gaps else None
                 ce["producer"] = "job_owasp_control_assessment"
+    populations["input_routes"] = _input_routes(core, bool(admitted))
     return populations
+
+
+def _input_routes(core: Any, admitted: bool) -> dict[str, Any]:
+    """The row of the index of outside-input routes. It is no shard of the review index: another job makes it."""
+    found = (core.run_read(f"{__name__}:_input_route_population") if admitted and hasattr(core, "run_read") else
+             {"count": 0, "builds": 0, "gaps": 0, "reason": None, "sha256": None})
+    state, reason = (("not_admitted", "index_not_admitted") if not admitted else
+                     ("unavailable", "no_accepted_shard") if not found["builds"] else
+                     ("partial", "producer_coverage_gap") if found["gaps"] else
+                     ("unavailable", "no_backing_rows") if not found["count"] else ("available", None))
+    return {"name": "input_routes", "availability": state, "evidence_authority": "context",
+            "row_count": found["count"] if admitted else None, "known_row_count": found["count"], "shard_count": found["builds"],
+            "coverage_gap_count": found["gaps"], "gap": reason, "producer": "job_input_route_index" if found["builds"] else None,
+            "accepted_sha256": found["sha256"], "bindings_sha256": _digest([found["sha256"]]) if found["sha256"] else None}
+
+
+def _input_route_population(core: Any) -> dict[str, Any]:
+    from appsec_review.retrieval.input_routes import population
+    return population(core)
 
 
 def _sealed_control_gaps(core: Any) -> Any:
@@ -543,7 +567,7 @@ def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admi
 def _population_row(raw: Mapping[str, Any], index_names: Sequence[str] = ()) -> dict[str, Any]:
     name = raw["name"]
     state = raw["availability"]
-    if (name not in {*_DATASETS, "indexed_entities", *(f"index/{i}" for i in index_names)}
+    if (name not in {*_DATASETS, *_FILE_DATASETS, "indexed_entities", *(f"index/{i}" for i in index_names)}
             or state not in {"available", "unavailable", "not_admitted", "partial"}):
         raise GuidanceError("invalid review dataset state")
     row = dataset(name, available=False, authority=raw["evidence_authority"], producer=raw.get("producer"),
@@ -579,7 +603,7 @@ def _reviewer_rows(raw_rows: Sequence[Mapping[str, Any]], tools: set[str], index
                    ) -> list[dict[str, Any]]:
     """Join backing populations and *issued* routes; generic lookups address indices, not specialized projections."""
     from appsec_review.review.capability import INDEX_PARAMETER_TOOLS
-    expected = {*_DATASETS, "indexed_entities", *(f"index/{i}" for i in indexes)}
+    expected = {*_DATASETS, *_FILE_DATASETS, "indexed_entities", *(f"index/{i}" for i in indexes)}
     if len(raw_rows) != len(expected) or {r["name"] for r in raw_rows} != expected:
         raise GuidanceError("incomplete reviewer evidence directory")
     rows = []
@@ -590,6 +614,11 @@ def _reviewer_rows(raw_rows: Sequence[Mapping[str, Any]], tools: set[str], index
             row["operations"] = sorted(tools & INDEX_PARAMETER_TOOLS)
         elif name == "indexed_entities":
             row["operations"] = sorted(tools - _TOOL_DATASET.keys())
+        elif name in _FILE_DATASETS:
+            if _FILE_DATASETS[name] not in indexes:
+                continue
+            row["indexes"] = [_FILE_DATASETS[name]]
+            row["operations"] = sorted(t for t in tools if _TOOL_DATASET.get(t) == name)
         else:
             scope = sorted({s.index for s in _DATASETS[name]} & set(indexes))
             if not scope:

@@ -133,6 +133,7 @@ def _build_club_fixture(run_root: Path) -> tuple[str, str, str]:
         {
             "areas_available": 2,
             "areas_closed": 2,
+            "areas_over_limit": 7,
             "propositions_emitted": 4,
             "verifier_handoffs_emitted": 3,
         },
@@ -509,6 +510,7 @@ def test_verifier_leads_three_state_progression_and_html_controls(tmp_path: Path
     assert "V1.2 Injection Prevention" in html_text
     assert "Published source files and SHA-256 digests" in html_text
     assert "finding-111" in html_text
+    assert "reviewed 2 of 2 areas without seeing SAST alerts. 7 more areas were not checked" in html_text
 
     # Safety guard: refusing to write into immutable jobs/ directory
     with pytest.raises(ValueError, match="refusing to write telemetry trackers inside immutable jobs directory"):

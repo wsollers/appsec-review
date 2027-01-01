@@ -78,19 +78,22 @@ def _location(path: str, text: str, line: int = 1) -> SourceLocation:
     )
 
 
-def _shard(run_root: Path, name: str, producer: dict[str, Any], entities: list[EntityRecord]) -> IndexIdentity:
+def _shard(
+    run_root: Path, name: str, producer: dict[str, Any], entities: list[EntityRecord], part: str | None = None,
+) -> IndexIdentity:
+    shard_id = part or name
     fingerprint = index_fingerprint(
-        name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": name}], tool_identity=producer,
+        name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": shard_id}], tool_identity=producer,
         parser_identity="test/1", normalizer_identity="test/1", mapping_identity="test/1",
     )
     path = run_root / "data/indices" / name / f"{fingerprint}.sqlite"
-    builder = IndexBuilder(path, name=name, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=name)
+    builder = IndexBuilder(path, name=name, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
     for entity in entities:
         builder.add_entity(entity)
-    builder.add_coverage(name, "complete", None)
+    builder.add_coverage(shard_id, "complete", None)
     return IndexIdentity(
         name, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
-        path.relative_to(run_root).as_posix(), producer, (), name,
+        path.relative_to(run_root).as_posix(), producer, (), shard_id,
     )
 
 
@@ -134,7 +137,8 @@ def _evidence(files: dict[str, str]) -> dict[str, tuple[dict[str, Any], list[Ent
 
 def _board(
     base: Path, *, files: dict[str, str] | None = None, components: tuple[str, ...] = tuple(COMPONENTS),
-    unlisted: tuple[str, ...] = (), damaged: tuple[str, ...] = (), **limits: Any,
+    unlisted: tuple[str, ...] = (), damaged: tuple[str, ...] = (),
+    more: tuple[tuple[str, dict[str, Any], list[EntityRecord], str], ...] = (), **limits: Any,
 ) -> DissectionBoardScope:
     """``unlisted`` files are missing from the source index, ``damaged`` files changed after they were indexed."""
     files = FILES if files is None else files
@@ -155,6 +159,7 @@ def _board(
         _shard(run_root, "source", {"job": "job_target_catalog"}, sources),
         _shard(run_root, "components", {"job": "job_target_catalog"}, owners),
         *(_shard(run_root, name, producer, rows) for name, (producer, rows) in _evidence(files).items()),
+        *(_shard(run_root, *shard) for shard in more),
     ))
     return assemble_dissection_board(
         run_root=run_root, manifest_path=manifest, manifest_sha256=file_sha256(manifest), **limits)
@@ -210,6 +215,21 @@ def test_areas_of_files_with_an_owner_do_not_change(tmp_path: Path) -> None:
         item.to_dict() for item in settled.board_items]
 
 
+def test_debug_records_of_every_binary_reach_their_area(tmp_path: Path) -> None:
+    """Each binary has its own shard, and a later one names files that no earlier one did."""
+    shards = []
+    for path in (TOOL, LOOSE, CLIENT_ONLY):
+        program = LogicalIdentity.derive(EntityKind.EXECUTABLE, SNAPSHOT, {"name": path})
+        record = _entity(EntityKind.SYMBOL, f"debug:{path}", {
+            "record_kind": "symbol", "native_key": "1", "artifact_identity": program.value, "compiler_target": "clang",
+            "artifact_sha256": "a" * 64, "debug_sha256": "b" * 64,
+        }, _location(path, FILES[path]))
+        shards.append((path, record, ("debug_symbols", {"job": "job_debug_symbol_indexing"}, [record], Path(path).stem)))
+    scope = _board(tmp_path, more=tuple(shard for _path, _record, shard in shards))
+    shown = {path: item.entity_ids for item in scope.board_items for path in item.source_paths}
+    assert [path for path, record, _shard in shards if record.identity.value not in shown[path]] == []
+
+
 def test_the_areas_do_not_depend_on_the_order_of_the_catalog(tmp_path: Path) -> None:
     forward, backward = _board(tmp_path / "a"), _board(tmp_path / "b", components=tuple(reversed(COMPONENTS)))
     assert [item.to_dict() for item in forward.board_items] == [item.to_dict() for item in backward.board_items]
@@ -239,7 +259,7 @@ def test_a_limit_ranks_the_areas_and_counts_what_it_leaves_out(tmp_path: Path) -
     limited = _board(tmp_path / "limited", files=files, max_areas=3)
     assert [item.area_id for item in limited.board_items] == [item.area_id for item in every.board_items[:3]]
     left_out = len(every.board_items) - 3
-    assert any(gap["code"] == "truncated" and f"{left_out} eligible area(s) omitted" in str(gap)
+    assert any(gap["code"] == "truncated" and f"{left_out} of {left_out + 3} areas were left out by max_areas_per_run = 3" in str(gap)
                for gap in limited.producer_gaps)
 
 

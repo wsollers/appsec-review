@@ -28,6 +28,7 @@ ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
     "job_lean_correspondence",
     "job_linked_binary_index",
     "job_program_reachability",
+    "job_input_route_index",
 })
 
 
@@ -161,6 +162,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("linked_binary_indexes", ("job_linked_binary_index",), "artifact_only", (), ("coverage",)),
     # The whole-program stores lie in the metadata folder; the gate opens them there, no query server does.
     ("program_reachability_stores", ("job_program_reachability",), "artifact_only", (), ("coverage",)),
+    # Where outside input enters and what it gets to. The lookup reads the job's own files, not the review data index.
+    ("input_routes", ("job_input_route_index",), "artifact_only", (), ("query_input_routes", "coverage")),
     ("review_decisions", ("job_inference_security_review",), "extend", ("review_package",), ("coverage",)),
     ("attack_chains", ("job_inference_security_review",), "artifact_only", (), ("coverage",)),
     ("remediation_plans", ("job_remediation_planning",), "artifact_only", (), ("coverage",)),

@@ -78,6 +78,8 @@ from appsec_review.jobs.artifacts import (
     GENERATED_THREAT_MODEL,
     HISTORY_DOCUMENTS,
     HISTORY_SIGNALS,
+    INPUT_ROUTE_INDEXES,
+    INPUT_ROUTE_SUMMARY,
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     LLVM_IR,
@@ -250,6 +252,8 @@ CONSUMES: tuple[Artifact, ...] = (
     DOCUMENT_ISSUE_LEDGER,
     DOCUMENT_DRIFT_ISSUES,
     PROGRAM_REACHABILITY_SUMMARY,
+    INPUT_ROUTE_SUMMARY,
+    INPUT_ROUTE_INDEXES,
 )
 
 TOPOLOGY: Mapping[str, tuple[str, ...]] = {
@@ -638,6 +642,8 @@ def build_job(
             areas_closed=acct.areas_closed,
             areas_uncovered=acct.areas_uncovered,
             areas_on_board=acct.areas_available,
+            areas_over_limit=acct.areas_over_limit,
+            areas_repeated_over_limit=acct.areas_repeated_over_limit,
             areas_unfinished=acct.areas_unfinished,
             sealed_outside_in=acct.sealed_outside_in_count,
             sealed_inside_out=acct.sealed_inside_out_count,

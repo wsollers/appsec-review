@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import pytest
@@ -13,6 +15,7 @@ import pytest
 from appsec_review.config.independent_club import IndependentClubSettings, parse_independent_club_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.job_independent_review_club import manager as club_manager
+from appsec_review.jobs.job_independent_review_club.area_preview import main as area_preview, preview
 from appsec_review.jobs.job_independent_review_club.area_slices import (
     SLICE_FILE_CHARS,
     SLICE_ITEM_CHARS,
@@ -25,6 +28,8 @@ from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     assemble_dissection_board,
 )
 from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
+from appsec_review.reachability import Edge, Function, Root
+from appsec_review.reachability.input_routes import Routes, build as build_routes
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -36,9 +41,11 @@ from appsec_review.retrieval import (
     index_fingerprint,
     write_manifest,
 )
-from appsec_review.review.independent_club import ComponentBoardItem, SourceRange
+from appsec_review.review.independent_club import AREAS_NOT_CHECKED, ComponentBoardItem, SourceRange
 from appsec_review.storage import canonical_json, file_sha256
 from tests.config_support import toml_document
+from tests.reachability.test_reachability_core import build
+from tests.unit.retrieval.test_input_routes_lookup import _forget, publish  # noqa: F401
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "5" * 64
@@ -61,7 +68,7 @@ def _location(path: str, raw: bytes, start: int, end: int) -> SourceLocation:
     )
 
 
-def _shard(run_root: Path, name: str, job: str, entities: list[EntityRecord]) -> IndexIdentity:
+def _shard(run_root: Path, name: str, job: str, entities: list[EntityRecord], **producer: str) -> IndexIdentity:
     fingerprint = index_fingerprint(
         name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": name}], tool_identity={"job": job},
         parser_identity="test/1", normalizer_identity="test/1", mapping_identity="test/1",
@@ -73,7 +80,7 @@ def _shard(run_root: Path, name: str, job: str, entities: list[EntityRecord]) ->
     builder.add_coverage(name, "complete", None)
     return IndexIdentity(
         name, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
-        path.relative_to(run_root).as_posix(), {"job": job}, (), name,
+        path.relative_to(run_root).as_posix(), {"job": job, **producer}, (), name,
     )
 
 
@@ -106,6 +113,12 @@ def _long_file() -> tuple[list[str], list[tuple[str, int, int]]]:
 
 @pytest.fixture
 def target(tmp_path: Path) -> _Target:
+    return _target(tmp_path)
+
+
+def _target(tmp_path: Path, projects: tuple[str, ...] = ("engine",), compile_flags: tuple[dict[str, Any], ...] = (),
+            ecosystem: str = "cpp") -> _Target:
+    """A run whose projects all have the same folder, and so the same files."""
     run_root = tmp_path / "runs" / RUN_ID
     long_lines, functions = _long_file()
     assert len(long_lines) > 3_900
@@ -145,10 +158,13 @@ def target(tmp_path: Path) -> _Target:
         facts[sink.identity.value] = end - 1
         graph += [symbol, sink, record(EntityKind.SOURCE_SPAN, path, f"{name}:span", start, end, {})]
     graph.append(record(EntityKind.SINK_SITE, RULES, "rules:sink", 1, 1, direct))
-    component = record(EntityKind.COMPONENT, SMALL, "engine", 1, 1, {
-        "component_id": "engine", "name": "engine", "root": "engine",
-        "manifest": "engine/CMakeLists.txt", "ecosystem": "cpp",
-    })
+    components = [record(EntityKind.COMPONENT, SMALL, project, 1, 1, {
+        "component_id": project, "name": project, "root": "engine",
+        "manifest": "engine/CMakeLists.txt", "ecosystem": ecosystem,
+    }) for project in projects]
+    flags = [record(EntityKind.PRECOMPUTED_FACT, SMALL, "build_provenance compile_flags", number, number, {
+        "fact_type": "compile_flags", "result": result,
+    }) for number, result in enumerate(compile_flags, 1)]
     sources = [
         EntityRecord(
             LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": path}), path, path,
@@ -161,7 +177,8 @@ def target(tmp_path: Path) -> _Target:
     write_manifest(manifest, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=target_root, indexes=(
         _shard(run_root, "source", "job_target_catalog", sources),
         _shard(run_root, "graph", "job_code_graph_index", graph),
-        _shard(run_root, "components", "job_target_catalog", [component]),
+        _shard(run_root, "components", "job_target_catalog", components),
+        *([_shard(run_root, "precomputed", "job_precomputed_index", flags, query_set="build_provenance")] if flags else ()),
     ))
     sha = file_sha256(manifest)
     scope = assemble_dissection_board(run_root=run_root, manifest_path=manifest, manifest_sha256=sha)
@@ -366,7 +383,7 @@ def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
         "resolved": {"path": "resolved.json", "sha256": digest},
     }))
     area = next(item for item in target.scope.board_items if len(item.ranges_for(LONG)) == 2)
-    scope = replace(target.scope, board_items=(area,))
+    scope = replace(target.scope, board_items=(area,), omitted_areas=({"area_id": "over the limit"},))
 
     tasks: list[str] = []
 
@@ -409,6 +426,8 @@ def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
     assert named and named <= set(manager._cached_area_constructs(area))
     result = manager.run()
 
+    counts = result.accounting.to_dict()
+    assert (counts["areas_available"], counts["areas_over_limit"], result.board_document["areas_before_limit"]) == (1, 1, 2)
     unshown = [gap for gap in result.producer_gaps if "did not show all of the area's source" in str(gap["reason"])]
     states = {row["area_id"]: row["state"] for row in result.board_document["board_items"]}
     assert bool(unshown) is cut
@@ -417,3 +436,110 @@ def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
     assert Counter(tasks) == Counter({
         "select_and_frame_area": 1, "outside_in_reading": 1, "inside_out_reading": 1, "reconcile_readings": 1,
     })
+
+
+def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_it_left_out(target: _Target) -> None:
+    sources = {"run_root": target.run_root, "manifest_path": target.scope.manifest_path,
+               "manifest_sha256": target.scope.manifest_sha256}
+    before = target.scope.board_items
+    assert any(gap["scope_id"] == "board_order" and "job_input_route_index" in gap["reason"] for gap in target.scope.producer_gaps)
+    last = next(area for area in reversed(before) if LONG in area.source_paths)
+    line = last.ranges_for(LONG)[0].start_line + 30  # Past the lines that the area before it shows too.
+    chain = ["Read", "Parse", "Check", "Small"]  # Three calls: up to two count as equally close.
+    functions = [*(Function(name, name, LONG, line, line + 2, True, False) for name in chain[:3]),
+                 Function("Small", "Small", SMALL, 1, 3, True, False)]
+    store = build(target.run_root / "engine.sqlite",
+                  [Edge(a, b, "direct_call", LONG, line + 1) for a, b in zip(chain, chain[1:])],
+                  (Root("Read", "untrusted_input", source="network", detail="recv", path=LONG, line=line + 1),),
+                  functions=functions, name="engine")
+    publish(target.run_root, [store])
+    whole = assemble_dissection_board(**sources)
+    assert {area.area_id for area in whole.board_items} == {area.area_id for area in before}
+    assert whole.board_items[0].area_id == last.area_id and SMALL in whole.board_items[1].source_paths
+    assert whole.read_view_sha256 == target.scope.read_view_sha256 and not whole.leaked_sast_fields
+    assert not any(gap["scope_id"] == "board_order" for gap in whole.producer_gaps)
+    capped = assemble_dissection_board(**sources, max_areas=1)
+    assert [area.area_id for area in capped.board_items] == [last.area_id]
+    document = capped.to_dict()
+    omitted = document["omitted_areas"]
+    assert document["areas_before_limit"] == len(before)
+    assert [row["area_id"] for row in omitted] == [area.area_id for area in whole.board_items[1:]]
+    assert {row["status"] for row in omitted} == {"not checked"}
+    assert (omitted[0]["outside_input"], omitted[0]["steps_from_outside_input"]) == ("network, other process or unknown source", 3)
+    # A file with another area on the board is no unchecked file; the omitted area has the lines.
+    unchecked = {row["path"] for row in document["skipped_sources"] if "omitted_areas" in row["reason"]}
+    assert unchecked == {path for area in before for path in area.source_paths} - {LONG}
+    assert any(row["source_paths"] == [LONG] and row["source_ranges"] for row in omitted)
+    reason, = [gap["reason"] for gap in capped.producer_gaps if gap["reason"].startswith(AREAS_NOT_CHECKED)]
+    assert f"{len(before) - 1} of {len(before)} areas were left out by max_areas_per_run = 1 and not checked, 1 of them with" in reason
+    assert f"{len(unchecked)} file(s) are in none of the checked areas" in reason and all(path in reason for path in unchecked)
+    text = preview(whole, 1)
+    assert text.startswith(f"{len(before)} areas, {len(before)} of them distinct") and "First 1 areas: 1 distinct places" in text and last.area_id in text and capped.board_items[0].area_id == last.area_id
+    assert re.search(r"network, other process or unknown source +1 +1/2 +1/1 +\. +\. +0/1 ", text)
+    assert re.search(rf"no known route +0 +0/{len(before) - 2} ", text)
+    # A run without the index can be shown with files of its own.
+    index = target.run_root / "own-index.sqlite"
+    build_routes(store, index)
+    for published in (target.run_root / "jobs/job_input_route_index").glob("*/current"):
+        published.unlink()
+    assert assemble_dissection_board(**sources).known_input == {}
+    with closing(Routes(index, store)) as own:
+        assert preview(assemble_dissection_board(**sources, input_routes=[own]), 1) == text
+    assert not whole.to_dict()["omitted_areas"] and whole.to_dict()["areas_before_limit"] == len(before)
+
+
+def test_documentation_does_not_stop_the_board_if_its_files_have_no_single_owner_and_are_split(tmp_path: Path) -> None:
+    scope = _target(tmp_path, ("client", "server"), ecosystem="other").scope
+    assert {LONG, SMALL, RULES} <= {path for area in scope.board_items for path in area.source_paths}
+    assert NOTES in {row["path"] for row in scope.skipped_sources}
+
+
+def test_areas_with_the_source_of_another_project_come_last_and_are_counted_apart(tmp_path: Path) -> None:
+    flags = tuple({"source_inputs": [f"target:{SMALL}"], "command_facts": [{"ordered_tokens": [{"kind": "define", "safe_value": value}]}]}
+                  for value in ("/DSERVER=1", "/DCLIENT=1"))
+    target = _target(tmp_path, ("client", "server"), flags, "native")
+    scope = target.scope
+    sources = {"run_root": target.run_root, "manifest_path": scope.manifest_path, "manifest_sha256": scope.manifest_sha256}
+    areas, same = scope.board_items, scope.same_source_as
+    own = len(areas) - len(same)
+    # The documentation has no project of its own, so there is one area of it.
+    assert own == len(same) + 1 and [area.area_id in same for area in areas] == [False] * own + [True] * len(same)
+    small = [area for area in areas if SMALL in area.source_paths]
+    assert len(small) == 2 and all("different defines for 1 of its" in area.same_source[1] for area in small)
+    assert all("doesn't prove" in area.same_source[1] for area in areas if area.area_id in same and area not in small)
+    text = preview(scope, own, len(areas))
+    assert f"{len(areas)} areas, {own} of them distinct" in text and text.count(f": {own} distinct places") == 2
+    assert f"repeats {same[areas[-1].area_id]}" in text
+
+    # Every source line is on the board: only the other project's way to compile it is left out.
+    def cut(length: int) -> tuple[DissectionBoardScope, list[str], list[str]]:
+        capped = assemble_dissection_board(**sources, max_areas=length)
+        gaps = [gap for gap in capped.producer_gaps if gap["scope_id"] in {"board_items", "repeated_areas"}]
+        return (capped, [gap["reason"] for gap in gaps if gap["reason"].startswith(AREAS_NOT_CHECKED)],
+                [gap["reason"] for gap in gaps if not gap["reason"].startswith(AREAS_NOT_CHECKED)])
+
+    capped, not_checked, repeated = cut(own)
+    assert capped.areas_repeated_over_limit == len(same) and not not_checked and f"{len(same)} of {len(areas)} areas" in repeated[0]
+    assert {row["same_source_as"] for row in capped.omitted_areas} == set(same.values())
+    assert not any("omitted_areas" in row["reason"] for row in capped.skipped_sources)
+
+    # A repeat of an area that is left out as well was not looked at in any form.
+    capped, (not_checked,), (repeated,) = cut(1)
+    status = {row["area_id"]: row["status"] for row in capped.omitted_areas}
+    only = capped.board_items[0].area_id
+    assert [area_id for area_id, text in status.items() if text != "not checked"] == [area_id for area_id, first in same.items() if first == only]
+    assert f"{len(areas) - 2} of {len(areas)} areas were left out" in not_checked and f"{len(same) - 1} of them with the same source" in not_checked
+    assert repeated.startswith(f"1 of {len(areas)} areas") and capped.areas_repeated_over_limit == 1
+
+
+def test_the_preview_says_what_is_missing_and_refuses_a_run_without_its_source(
+    target: _Target, capsys: pytest.CaptureFixture[str],
+) -> None:
+    arguments = [str(target.run_root), "--manifest", str(target.scope.manifest_path)]
+    assert area_preview(arguments) == 0
+    assert all(f"note: {gap['reason']}" in capsys.readouterr().out for gap in target.scope.producer_gaps[:1])
+    source = Path(json.loads(target.scope.manifest_path.read_text())["target_root"])
+    source.rename(source.with_name("moved"))
+    with pytest.raises(SystemExit):
+        area_preview(arguments)
+    assert "the target's source isn't at" in capsys.readouterr().err

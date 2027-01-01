@@ -377,14 +377,6 @@ def compose_bundle(repository_root: Path, *, role: str, persona: str, stack: str
     _require(role in task_prompt.roles, f"task {task} is not assigned to role {role}")
     unlisted = sorted(set(task_prompt.requests_tools) - set(role_record["tools"]))
     _require(not unlisted, f"task {task} requests a tool absent from role {role}: {', '.join(unlisted)}")
-    procedures = [
-        load_runtime_skill(root, name, job_id=f"job_{job.replace('-', '_')}", fallback_to_package=False)
-        for name in select_review_procedures(role=role, task=task, binary_evidence=binary_evidence,
-                                            persona=persona)
-    ]
-    for procedure in procedures:
-        _validate_procedure_cached(procedure, tools)
-
     _require(isinstance(task_input, Mapping) and all(_KEY.fullmatch(str(key)) for key in task_input),
              "task input keys must be lower_snake_case")
     widened = sorted(set(task_input) & TASK_INPUT_FORBIDDEN)
@@ -399,6 +391,15 @@ def compose_bundle(repository_root: Path, *, role: str, persona: str, stack: str
         raise IntegrityError(f"capability grants tools outside role {role}: "
                              f"{', '.join(sorted(set(granted) - set(role_record['tools'])))}")
     capability = _json_value({**capability, "granted_tools": sorted(granted)}, "capability receipt")
+
+    procedures = [
+        load_runtime_skill(root, name, job_id=f"job_{job.replace('-', '_')}", fallback_to_package=False)
+        for name in select_review_procedures(role=role, task=task, binary_evidence=binary_evidence,
+                                            persona=persona,
+                                            input_routes="query_input_routes" in granted)
+    ]
+    for procedure in procedures:
+        _validate_procedure_cached(procedure, tools)
 
     lens = role_record["lens"]
     coverage = expand_coverage(persona_fragment.covers, persona_fragment.standards, vocabulary, crosswalk)

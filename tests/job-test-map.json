@@ -888,6 +888,15 @@
       "acceptance": [],
       "live": []
     },
+    "job_input_route_index": {
+      "unit": [
+        "tests/reachability/test_input_routes.py",
+        "tests/unit/job_input_route_index/test_job.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_program_reachability": {
       "unit": [
         "tests/reachability/test_published_stores.py",
@@ -1476,6 +1485,7 @@
         "job_poc_generation",
         "job_post_build_security_assessment",
         "job_profile_data",
+        "job_input_route_index",
         "job_program_reachability",
         "job_project_build",
         "job_remediation_planning",
@@ -1552,6 +1562,7 @@
         "job_poc_generation",
         "job_post_build_security_assessment",
         "job_profile_data",
+        "job_input_route_index",
         "job_program_reachability",
         "job_project_build",
         "job_remediation_planning",

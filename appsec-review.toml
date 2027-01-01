@@ -2291,6 +2291,27 @@ workers = 1
 workers = 1
 [jobs.job_program_reachability.steps.acceptance.tasks.publish_handoff]
 
+# Where outside input enters each C++ program and how it gets to each function, for the reviewers to look up
+# (docs/operations/job_input_route_index.md). Made from the finished program stores; asks no model. Without it, reviewers are
+# told that it is missing, and the review goes on.
+[jobs.job_input_route_index]
+name = "input_route_index"
+workers = 1
+
+[jobs.job_input_route_index.settings]
+enabled = true
+# The process that makes the index of one store. A program with a million functions took 0.3 GB and 12 seconds.
+build_memory_mb = 4096
+build_timeout_seconds = 3600
+
+[jobs.job_input_route_index.steps.index]
+workers = 1
+[jobs.job_input_route_index.steps.index.tasks.stores]
+
+[jobs.job_input_route_index.steps.acceptance]
+workers = 1
+[jobs.job_input_route_index.steps.acceptance.tasks.publish_handoff]
+
 # What the linked binaries of a Windows script build say about calls through pointers, for the program store
 # (docs/operations/job_linked_binary_index.md). Off by default: it needs a host with Windows containers and an image with
 # the tool peelf-index. Such a host sets all this in data/local-exclusions.toml. A run frozen without this job can be

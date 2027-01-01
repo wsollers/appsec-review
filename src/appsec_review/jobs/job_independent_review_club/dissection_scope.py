@@ -12,9 +12,10 @@ from __future__ import annotations
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import hmac
+from itertools import accumulate
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -29,9 +30,11 @@ from appsec_review.debug_symbols.filtering import (
     is_system_or_builtin_path,
     is_third_party_path,
 )
+from appsec_review.indexing.compile_facts import FACT_TYPE as COMPILE_FLAGS
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.cataloging import manifest_ecosystem
 from appsec_review.jobs.component_ownership import resolve_ownership
+from appsec_review.jobs.job_independent_review_club.area_input import AreaInput, by_outside_input, order_gaps
 from appsec_review.jobs.job_independent_review_club.area_slices import (
     SLICE_FILE_CHARS,
     AreaSlice,
@@ -39,10 +42,12 @@ from appsec_review.jobs.job_independent_review_club.area_slices import (
     is_data_table,
     slice_area,
 )
+from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies, recorded_defines
 from appsec_review.jobs.project_sources import ProjectListing, ProjectUnreadable, project_listing
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.index import INDEX_NAMES, IndexSelection, load_verified_manifest
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_lines, source_native
+from appsec_review.reachability.input_routes import Routes
 from appsec_review.review.capability import (
     IN_PROCESS_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
@@ -53,6 +58,7 @@ from appsec_review.review.capability import (
 )
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.independent_club import (
+    AREAS_NOT_CHECKED,
     BOARD_SCHEMA,
     JOB_ID,
     LOGICAL_ID_RE,
@@ -92,6 +98,7 @@ DISSECTION_TOOLS: tuple[str, ...] = (
     "query_doc_drift",
     "query_engineering_signals",
     "query_guard_dominators",
+    "query_input_routes",
     "query_owasp_gaps",
     "query_precomputed",
     "query_sanitizer_readiness",
@@ -286,6 +293,16 @@ class DissectionBoardScope:
     leaked_sast_fields: tuple[str, ...]
     # First-party files that no area reviews: path, line count (None when unread) and reason.
     skipped_sources: tuple[dict[str, Any], ...] = ()
+    # The areas after the last one that ``max_areas_per_run`` admits, in their work order. They aren't on the board.
+    omitted_areas: tuple[dict[str, Any], ...] = ()
+    # What ``area_input`` knows of every area, also of the omitted ones; empty without an index. Not part of the document.
+    known_input: Mapping[str, AreaInput] = field(default_factory=dict, repr=False, compare=False)
+    # The areas whose source lines are all in an earlier area, each with that one. ``omitted_areas`` and ``same_source`` have it too.
+    same_source_as: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def areas_repeated_over_limit(self) -> int:
+        return sum(row.get("status") == _SAME_SOURCE for row in self.omitted_areas)
 
     @property
     def terminal_status(self) -> ProducerStatus:
@@ -313,6 +330,8 @@ class DissectionBoardScope:
             "binary_evidence_present": self.binary_evidence_present,
             "leaked_sast_fields": list(self.leaked_sast_fields),
             "skipped_sources": [dict(row) for row in self.skipped_sources],
+            "areas_before_limit": len(self.board_items) + len(self.omitted_areas),
+            "omitted_areas": [dict(row) for row in self.omitted_areas],
         }
 
 
@@ -470,6 +489,9 @@ _MAX_SLICE_SOURCE_BYTES = 32_768
 _SKIP_NO_CODE = "documentation or static text without code"
 _SKIP_DATA_TABLE = "pure data table without a function"
 _SKIP_BY_POLICY = "left out by source policy: "
+_SAME_SOURCE = "same source lines as an area on the board"
+_SKIP_OVER_LIMIT = "not checked: all areas with it are over max_areas_per_run, omitted_areas lists them"
+_NAMED_PATHS_CHARS = 1_000  # of the files that the gap about the omitted areas names
 _REVIEW_GUIDANCE = "review_guidance"
 
 _EXECUTABLE_CODE_EXTS: frozenset[str] = frozenset({
@@ -1356,8 +1378,11 @@ def _paths_with_direct_facts(
     return found
 
 
-def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...]:
-    """Work order of the board: an area with more kinds of exposure comes first, then the one with more of each.
+def _exposure(item: ComponentBoardItem, direct_facts: int) -> tuple[int, ...]:
+    """Sort key of an area by what is exposed in it: one with more kinds of exposure comes first, then the one with more of each.
+
+    It is the work order of the board without an index of input routes, and else decides among areas of one kind that are about
+    as close to outside input (``area_input``).
 
     A deadline or budget can end the club before the board is empty, so the areas left over must be the least
     exposed ones. SAST results may not decide it: the club works without them. Boundaries count last because their
@@ -1365,7 +1390,32 @@ def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...
     """
     boundaries = sum(not name.startswith((_UNRESOLVED_OWNER, _LISTED_BY)) for name in item.shared_boundaries)
     signals = (direct_facts, len(item.behavior_tags), len(item.pii_metadata), boundaries)
-    return (-sum(map(bool, signals)), *(-count for count in signals), item.component_id, item.area_id)
+    return -sum(map(bool, signals)), *(-count for count in signals)
+
+
+def _omitted_area(item: ComponentBoardItem, known: AreaInput | None, first: str | None, on_board: bool) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "area_id": item.area_id, "component_id": item.component_id, "name": item.name,
+        "status": _SAME_SOURCE if on_board else "not checked", **({"same_source_as": first} if first else {}),
+        "source_paths": list(item.source_paths), "source_ranges": [part.to_dict() | {"path": part.path} for part in item.source_ranges],
+    }
+    if known is not None:
+        row |= {"outside_input": known.group, "steps_from_outside_input": known.distance}
+    return row
+
+
+def _omitted_reason(omitted: Sequence[Mapping[str, Any]], total: int, limit: CountLimit, unchecked: Sequence[str], *,
+                    routes_known: bool) -> str:
+    """The final report repeats this text (``areas_not_checked`` of the publication gate): the counts come before the names."""
+    with_route = sum(row.get("steps_from_outside_input") is not None for row in omitted)
+    repeats = sum("same_source_as" in row for row in omitted)
+    named = [path for path, end in zip(unchecked, accumulate(len(path) + 2 for path in unchecked)) if end <= _NAMED_PATHS_CHARS]
+    more = f" and {len(unchecked) - len(named)} more" if len(named) < len(unchecked) else ""
+    return (f"{AREAS_NOT_CHECKED}{len(omitted)} of {total} areas were left out by max_areas_per_run = {limit} and not checked"
+            + (f", {with_route} of them with a known route of outside input" if routes_known else "")
+            + (f", {repeats} of them with the same source lines as another one of them" if repeats else "")
+            + "; omitted_areas in the board artifact (board.json) lists them. "
+            f"{len(unchecked)} file(s) are in none of the checked areas" + (f": {', '.join(named)}{more}" if named else ""))
 
 
 def assemble_dissection_board(
@@ -1375,8 +1425,12 @@ def assemble_dissection_board(
     manifest_sha256: str,
     max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
+    input_routes: Sequence[Routes] | None = None,
 ) -> DissectionBoardScope:
-    """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board."""
+    """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board.
+
+    ``input_routes`` replaces the index of outside-input routes of the run, for a preview of a run that has none yet.
+    """
     parse_count_limit(max_areas, "max_areas")
     from appsec_review.storage.validation import current_validation, validation_scope
 
@@ -1389,6 +1443,7 @@ def assemble_dissection_board(
                 manifest_sha256=manifest_sha256,
                 max_areas=max_areas,
                 source_dispositions=source_dispositions,
+                input_routes=input_routes,
             )
     return _assemble_dissection_board_impl(
         resolved_run_root,
@@ -1396,6 +1451,7 @@ def assemble_dissection_board(
         manifest_sha256=manifest_sha256,
         max_areas=max_areas,
         source_dispositions=source_dispositions,
+        input_routes=input_routes,
     )
 
 
@@ -1406,6 +1462,7 @@ def _assemble_dissection_board_impl(
     manifest_sha256: str,
     max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
+    input_routes: Sequence[Routes] | None = None,
 ) -> DissectionBoardScope:
     resolved_manifest_path = Path(manifest_path).resolve()
     dispositions = _resolve_source_dispositions(resolved_run_root, source_dispositions)
@@ -2029,7 +2086,8 @@ def _assemble_dissection_board_impl(
     # The areas of files without a single owner get their evidence next to the other areas, never instead of them:
     # the content of every other area, and with it a recorded answer about it, does not depend on them.
     unresolved_by_path = {
-        path: cids for path in owner_marks if (cids := area_ids_by_path.pop(path, ()))
+        # Documentation of an area that was split stays with the area that there was before.
+        path: cids for path in owner_marks if (cids := tuple(cid for cid in area_ids_by_path.pop(path, ()) if cid in areas))
     }
     unresolved_cids = {cid for cids in unresolved_by_path.values() for cid in cids}
     unresolved_build_cids = tuple(sorted(
@@ -2138,6 +2196,7 @@ def _assemble_dissection_board_impl(
         file_id_by_path[path]: cids for path, cids in unresolved_by_path.items() if path in file_id_by_path
     }
 
+    compile_flags: list[Mapping[str, Any]] = []
     # A shard can hold tens of gigabytes. Its rows are read once, in the order they are stored, and never sorted;
     # only what an item can name is kept of them.
     for shard in admitted_shards:
@@ -2150,6 +2209,9 @@ def _assemble_dissection_board_impl(
             continue
 
         with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
+            if name == "precomputed" and query_set == "build_provenance":
+                compile_flags += [json.loads(row["payload_json"])["result"] for row in db.execute(
+                    "SELECT payload_json FROM entities WHERE name = ? ORDER BY identity", (f"{query_set} {COMPILE_FLAGS}",))]
             meta = dict(db.execute("SELECT key, value FROM metadata").fetchall())
             try:
                 kind_counts = json.loads(meta.get("entity_kind_counts", "{}"))
@@ -2527,7 +2589,7 @@ def _assemble_dissection_board_impl(
                         *((*place, 1, place[1]) for place in records[cid].items()),
                     ])
                     bucket = area_debug_symbols[cid]
-                    for *_place, identity in in_order:
+                    for *_, identity in in_order:
                         if len(bucket) < MAX_AREA_DEBUG_SYMBOLS or identity in bucket:
                             bucket[identity] = None
                             named.add(identity)
@@ -2925,8 +2987,18 @@ def _assemble_dissection_board_impl(
         boundaries.update(b for b in item.shared_boundaries if not b.startswith("dfd:"))
         sized_items[position] = (replace(item, shared_boundaries=tuple(sorted(boundaries))), direct_facts)
 
-    sized_items.sort(key=lambda entry: _review_order(*entry))
-    assembled_items = [item for item, _direct_facts in sized_items]
+    sized_items.sort(key=lambda entry: (_exposure(*entry), entry[0].component_id, entry[0].area_id))
+    in_exposure_order = [item for item, _direct_facts in sized_items]
+    copies = FirstCopies(in_exposure_order, recorded_defines(compile_flags))
+    assembled_items, known_input, missing_routes = by_outside_input(
+        resolved_run_root, in_exposure_order,
+        [_exposure(item, direct_facts) for item, direct_facts in sized_items], builds=input_routes, copies=copies,
+    )
+    assembled_items, same_source_as = copies.noted(assembled_items), copies.same_as
+    for text in order_gaps(missing_routes):
+        gaps.append(producer_gap(
+            GapCode.INPUT_UNAVAILABLE, text, unit_id=BOARD_UNIT_ID, scope_id="board_order", retryable=False,
+        ))
 
     covered_paths = {path for item in assembled_items for path in item.source_paths}
     skipped = tuple(row for path, row in sorted(skipped_sources.items()) if path not in covered_paths)
@@ -2969,16 +3041,37 @@ def _assemble_dissection_board_impl(
                 retryable=False,
             ))
 
+    omitted_areas: tuple[dict[str, Any], ...] = ()
     if len(assembled_items) > (admitted := limit_count(max_areas, len(assembled_items))):
-        omitted = len(assembled_items) - admitted
+        total, left_out = len(assembled_items), assembled_items[admitted:]
         assembled_items = assembled_items[:admitted]
-        gaps.append(producer_gap(
-            GapCode.TRUNCATED,
-            f"dissection board capped at {max_areas} areas; {omitted} eligible area(s) omitted",
-            unit_id=BOARD_UNIT_ID,
-            scope_id="board_items",
-            retryable=False,
-        ))
+        on_board = {item.area_id for item in assembled_items}
+        omitted_areas = tuple(
+            _omitted_area(item, known_input.get(item.area_id), first := same_source_as.get(item.area_id), first in on_board)
+            for item in left_out)
+        not_checked = [row for row in omitted_areas if row["status"] != _SAME_SOURCE]
+        checked = {path for item in assembled_items for path in item.source_paths}
+        unchecked = list(dict.fromkeys(path for item in left_out for path in item.source_paths if path not in checked))
+        skipped = tuple(sorted(
+            (*skipped, *({"path": path, "lines": None, "reason": _SKIP_OVER_LIMIT} for path in unchecked)),
+            key=lambda row: str(row["path"])))
+        if not_checked:
+            gaps.append(producer_gap(
+                GapCode.TRUNCATED, _omitted_reason(not_checked, total, max_areas, unchecked, routes_known=bool(known_input)),
+                unit_id=BOARD_UNIT_ID,
+                scope_id="board_items",
+                retryable=False,
+            ))
+        if repeated := len(omitted_areas) - len(not_checked):
+            gaps.append(producer_gap(
+                GapCode.TRUNCATED,
+                f"{repeated} of {total} areas were left out by max_areas_per_run = {max_areas} whose source lines are all in an area on "
+                "the board: same_source_as in omitted_areas of the board artifact (board.json) names it. What another project's "
+                "compiler settings change in them was not looked at",
+                unit_id=BOARD_UNIT_ID,
+                scope_id="repeated_areas",
+                retryable=False,
+            ))
 
     board_items = tuple(assembled_items)
     withheld_items = tuple(
@@ -3020,6 +3113,9 @@ def _assemble_dissection_board_impl(
         binary_evidence_present=binary_evidence_present,
         leaked_sast_fields=leaked_sast_fields,
         skipped_sources=skipped,
+        omitted_areas=omitted_areas,
+        known_input=known_input,
+        same_source_as=same_source_as,
     )
 
 

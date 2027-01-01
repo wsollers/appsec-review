@@ -769,6 +769,8 @@ def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
     expired = _yes_no(section.get("deadline_expired"))
 
     areas_available = _club_Sub_or_flat(section, "board_coverage", "areas_available", "areas_available")
+    over_limit = _number(_club_Sub_or_flat(section, "board_coverage", "areas_over_limit", "areas_over_limit"))
+    left_out = f"; {fmt.count(over_limit)} more not checked because of max_areas_per_run" if over_limit else ""
     areas_claimed = _club_Sub_or_flat(section, "board_coverage", "areas_claimed", "areas_claimed")
     areas_closed = _club_Sub_or_flat(section, "board_coverage", "areas_closed", "areas_closed")
     areas_uncovered = _club_Sub_or_flat(section, "board_coverage", "areas_uncovered", "areas_uncovered")
@@ -835,7 +837,7 @@ def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _field(
             "Board areas (claimed / closed / uncovered)",
             f"{fmt.count(areas_claimed)} claimed, {fmt.count(areas_closed)} closed, "
-            f"{fmt.count(areas_uncovered)} uncovered (of {fmt.count(areas_available)} available; "
+            f"{fmt.count(areas_uncovered)} uncovered (of {fmt.count(areas_available)} available{left_out}; "
             f"collisions: {fmt.count(collisions)}; untagged first-party: {fmt.count(untagged_total)})",
         ),
         _field(
@@ -877,7 +879,7 @@ def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
         or layer_failures > 0
     )
     meta = (
-        f"{fmt.count(areas_closed)}/{fmt.count(areas_available)} areas closed, "
+        f"{fmt.count(areas_closed)}/{fmt.count(areas_available)} areas closed{left_out}, "
         f"{fmt.count(verifier_handoffs)} verifier handoffs"
     )
     items: list[Any] = [

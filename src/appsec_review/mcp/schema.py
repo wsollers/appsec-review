@@ -266,6 +266,23 @@ TOOLS: tuple[dict[str, Any], ...] = (
          "edge_limit": {"type": "integer", "minimum": 1, "maximum": 100},
          "cursor": {"type": "string", "maxLength": 4096},
      }}},
+    {"name": "query_input_routes",
+     "description": "Where outside input enters C/C++ builds and which functions it is known to reach. "
+                    "entries lists entry places; routes gives known routes to a function, line or file; "
+                    "reaches lists what a place leads to, nearest first. Each step says where it is "
+                    "called and whether it is exact or possible. No known route never means that input can't get there; "
+                    "a route does not show which value arrives.",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["mode"], "properties": {
+         "mode": {"type": "string", "enum": ["entries", "routes", "reaches"]},
+         "function_name": {"type": "string", "minLength": 1, "maxLength": 4096},
+         "path": {"type": "string", "maxLength": 4096},
+         "line": {"type": "integer", "minimum": 1},
+         "folder": {"type": "string", "minLength": 1, "maxLength": 4096},
+         "input_kind": {"type": "string", "enum": ["network", "ipc", "file", "command_line", "environment"]},
+         "include_passed_on": {"type": "boolean"},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+         "cursor": {"type": "string", "maxLength": 4096},
+     }}},
     {"name": "query_guard_dominators",
      "description": "Return CFG branch guards and polarity dominating or enclosing a site.",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {

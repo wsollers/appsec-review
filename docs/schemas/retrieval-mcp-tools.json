@@ -324,6 +324,23 @@
       ]
     },
     {
+      "name": "query_input_routes",
+      "required": [
+        "mode"
+      ],
+      "properties": [
+        "mode",
+        "function_name",
+        "path",
+        "line",
+        "folder",
+        "input_kind",
+        "include_passed_on",
+        "limit",
+        "cursor"
+      ]
+    },
+    {
       "name": "query_guard_dominators",
       "required": [],
       "properties": [
