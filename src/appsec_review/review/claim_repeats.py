@@ -19,6 +19,8 @@ SAME_WORDING_AT_ONE_LINE = 0.3
 # Two named lines this close are one.
 _NEAR_LINES = 2
 _WORD_RE = re.compile(r"[a-z0-9_]+")
+_MIXED_CASE_RE = re.compile(r"[a-z][A-Z]")
+_NAME_RE = re.compile(r"\w+(?:::~?\w+)*")
 _LINE_RE = re.compile(r"(.+):(\d+)(?:-\d+)?")
 _ENTRY_POINT = "asr:entry_point:"
 
@@ -49,17 +51,29 @@ class PlacedClaim:
         """The places without the entry points, which say how input gets there, unless there is nothing else."""
         return frozenset(place for place in self.places if not place.startswith(_ENTRY_POINT)) or self.places
 
+    def _is_about_another_name(self, other: PlacedClaim) -> bool:
+        """Whether each statement names a function that the other doesn't, as those on two alike handlers do."""
+        return _not_named_in(self.key[1], other.key[1]) and _not_named_in(other.key[1], self.key[1])
+
     def is_said_by(self, other: PlacedClaim) -> bool:
         """Whether a check of ``other`` is one of this claim too."""
         if self.key == other.key:
             return True
-        if not self.code or not self.code <= other.code:
+        if not self.code or not self.code <= other.code or self._is_about_another_name(other):
             return False
         if not (self.lines and other.lines):
             return self.likeness(other) >= SAME_WORDING
         at_one_line = any(path == there and abs(line - at) <= _NEAR_LINES
                           for path, line in self.lines for there, at in other.lines)
         return at_one_line and self.likeness(other) >= SAME_WORDING_AT_ONE_LINE
+
+
+def _not_named_in(text: str, other: str) -> bool:
+    """Whether ``other`` lacks the first name from the code that ``text`` has, or one with its class or namespace."""
+    names = [name for name in _NAME_RE.findall(text) if "_" in name.strip("_") or "::" in name or _MIXED_CASE_RE.search(name)]
+    words = set(_WORD_RE.findall(other.lower()))
+    return any(not set(_WORD_RE.findall(name.lower())) <= words
+               for place, name in enumerate(names) if not place or "::" in name)
 
 
 def named_lines(texts: Sequence[str]) -> frozenset[tuple[str, int]]:
