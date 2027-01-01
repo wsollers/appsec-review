@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
+
 from appsec_review.reporting.target_classes import Row, lines, main
 from tests.unit.job_owasp_control_assessment.support import accepted_fixture
 from tests.unit.job_security_tagging.test_collation import CLI_MAIN, HTTP_LOGIN
@@ -42,6 +44,16 @@ def test_the_comparison_names_every_component_and_leaves_the_run_alone(tmp_path,
     assert rows["component:0003"]["why"] == ["door/main.c:11 opens a listening or bound socket"]
     assert "network client (ask/ask.c:3)" in rows["component:0004"]["why"][0]
     assert "it is empty" in rows["component:0005"]["why"][0]
+
+
+def test_the_source_can_be_somewhere_else_than_the_run_recorded(tmp_path, capsys) -> None:
+    fixture = accepted_fixture(tmp_path, source=HTTP_LOGIN, extra_files=FILES, extra_components=COMPONENTS)
+    recorded = fixture.target_root
+    moved = recorded.rename(tmp_path / "moved")
+    assert main(["--run", str(fixture.run_root), "--target", str(moved)]) == 0
+    assert "door/main.c:11 opens a listening or bound socket" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["--run", str(fixture.run_root), "--target", str(recorded)])
 
 
 def test_the_text_counts_the_changes_and_marks_them() -> None:

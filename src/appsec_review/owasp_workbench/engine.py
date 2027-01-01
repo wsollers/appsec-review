@@ -188,8 +188,9 @@ _NO_CLASS_NETWORK = ("collation assigned no target class to this component, but 
 _CLASS_GAPS = (_NO_CLASS, _CLASS_NOT_READ)
 _MAX_NAMED_COMPONENTS = 40
 INHERITED_BASIS = "inherited"
-# A network service only through a linked library or a declared message handler (``service_classes``).
-SERVICE_BASES = frozenset({"linked-listener", "message-handler"})
+# A network service only through a linked library, a class of the reviewed code or a declared message handler
+# (``service_classes``, ``listening_calls``).
+SERVICE_BASES = frozenset({"linked-listener", "listening-call", "message-handler"})
 _ROUTING_BASES = frozenset({"declared", "invoked", "derived", "reported"})
 _FACET_NAMESPACES = frozenset({"role", "exposure", "trust", "mechanism", "asset", "state"})
 
@@ -372,8 +373,8 @@ def _inherits(citations: Iterable[Mapping[str, Any]]) -> bool:
 
 def _class_basis(citations: Sequence[Mapping[str, Any]]) -> str:
     if any(item.get("basis") in SERVICE_BASES for item in citations):
-        return ("the class rests on a linked library that listens or on declared message handlers, with the lines and "
-                "build facts cited")
+        return ("the class rests on listening code that the component calls or links, or on declared message handlers, "
+                "with the lines and build facts cited")
     return ("the class is inherited from the programs that contain this library, with the build facts cited"
             if _inherits(citations) else "the class assignment is cited, not inferred")
 

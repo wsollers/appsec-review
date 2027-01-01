@@ -32,7 +32,9 @@ _MATCHED_BY = {
     "same_file": (2, "name within the same file"),
     "free_function": (2, "name among the functions outside classes"),
 }
-_NAME_ONLY = (3, "name only")
+_BY_NAME = (3, "name only")
+# What ``GraphCaller.by`` says of a call that wasn't matched by its text.
+ESTABLISHED, INDIRECT, POSSIBLE, NAME_ONLY = "established", "indirect", "possible", "name_only"
 _FEW_TARGETS = 4  # An indirect call that can reach more functions than this says little about any one of them.
 
 
@@ -80,7 +82,11 @@ class GraphCallSite(NamedTuple):
 
 
 class GraphCaller(NamedTuple):
-    """One step up in the graph: ``identity`` calls ``target`` at ``path`` and ``line``."""
+    """One step up in the graph: ``identity`` calls ``target`` at ``path`` and ``line``.
+
+    ``by`` is what decided where the call leads: a key of ``_MATCHED_BY``, ``name_only``, or for a call that a compiler
+    saw ``established``, ``indirect`` or ``possible``.
+    """
 
     identity: str
     name: str
@@ -88,6 +94,7 @@ class GraphCaller(NamedTuple):
     path: str
     line: int
     rank: int
+    by: str
 
 
 def functions_around(database: sqlite3.Connection, path: str, file_sha256: str, line: int) -> list[GraphFunction]:
@@ -119,8 +126,10 @@ def calling_functions(database: sqlite3.Connection, identities: Collection[str],
         if source not in places:
             continue
         name, path, line = places[source]
-        rank, _ = _strength(edge, bool(exact))
-        call = GraphCaller(source, name, target, path, int(edge.get("line") or line), rank)
+        rank, reason = _strength(edge, bool(exact))
+        by = (_resolution(edge) if edge.get("edge_subtype") == "syntactic_call" else ESTABLISHED if not rank else
+              INDIRECT if says_indirect(reason) else POSSIBLE)
+        call = GraphCaller(source, name, target, path, int(edge.get("line") or line), rank, by)
         if (source, target) not in found or call.rank < found[source, target].rank:
             found[source, target] = call
     return (sorted(found.values(), key=lambda item: (item.rank, item.path, item.line, item.identity))[:limit],
@@ -136,6 +145,31 @@ def functions_at(database: sqlite3.Connection, path: str, file_sha256: str, firs
         "locations l INDEXED BY locations_path_entity CROSS JOIN entities e ON e.identity=l.entity_id "
         "WHERE l.path=? AND l.entity_id>=? AND l.entity_id<? AND l.file_sha256=? AND l.start_line BETWEEN ? AND ?",
         (path, *_SYMBOLS, file_sha256, first, last))]
+
+
+def twins(database: sqlite3.Connection, identities: Collection[str]) -> dict[str, list[str]]:
+    """For each of these functions the other entities of the graph that stand for the same one.
+
+    A function that a compiler saw and the same function read from the source text are two entities. Calls lead to either,
+    and only their place and the last part of their name agree.
+    """
+    from appsec_review.reachability.store import short_name
+
+    files: dict[tuple[str, str], dict[tuple[int, str], list[str]]] = {}
+    for identity, name, path, sha256, line in read_packed(
+            database, "e.identity, e.name, l.path, l.file_sha256, l.start_line",
+            f"entities e JOIN locations l ON l.entity_id=e.identity WHERE e.identity {_LISTED}",
+            (json.dumps(sorted(identities)),)):
+        if path and sha256 and line:
+            files.setdefault((path, sha256), {}).setdefault((line, short_name(name)), []).append(identity)
+    found: dict[str, list[str]] = {}
+    for (path, sha256), wanted in sorted(files.items()):
+        lines = [line for line, _ in wanted]
+        for item in sorted(functions_at(database, path, sha256, min(lines), max(lines))):
+            for identity in wanted.get((item.start, short_name(item.name)), ()):
+                if item.identity != identity:
+                    found.setdefault(identity, []).append(item.identity)
+    return found
 
 
 def incoming_calls(database: sqlite3.Connection, identities: Collection[str], limit: int
@@ -243,11 +277,17 @@ def matched_by_object(reason: str | None) -> bool | None:
     return False if reason in {_TEXT + _MATCHED_BY[how][1] for how in ("own_class", "same_file", "free_function")} else None
 
 
+def _resolution(edge: dict) -> str:
+    """What decided where a call from the source text leads."""
+    how = next((item["call_resolution"] for item in edge["evidence"]
+                if isinstance(item, dict) and item.get("call_resolution")), "")
+    return how if how in _MATCHED_BY else NAME_ONLY
+
+
 def _strength(edge: dict, exact: bool) -> tuple[int, str | None]:
     evidence = [item for item in edge["evidence"] if isinstance(item, dict)]
     if edge.get("edge_subtype") == "syntactic_call":
-        how = next((item["call_resolution"] for item in evidence if item.get("call_resolution")), "")
-        rank, text = _MATCHED_BY.get(how, _NAME_ONLY)
+        rank, text = _MATCHED_BY.get(_resolution(edge), _BY_NAME)
         return rank, _TEXT + text
     callees = [(item.get("result") or {}).get("callee") or {} for item in evidence]
     several = [item.get("candidate_count") or 0 for item in callees if item.get("dispatch") in _INDIRECT]

@@ -5,15 +5,17 @@ listener of its own, so it has no class or only ``target:cli``. Here such a prog
 facts hold together: the build links the library into it, and a recorded chain of calls leads from the program's own
 code to the function of the library that listens. A link alone is not enough, because tools link the same libraries.
 
-A component that declares handlers for messages other machines send gets the class from those handlers.
+A component that declares handlers for messages other machines send gets the class from those handlers. One whose own
+code listens through a class of the reviewed code gets it from those calls (:mod:`.listening_calls`).
 
 Nothing here adds a role or asks a question twice: the library keeps its own questions.
 """
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 import re
 import sqlite3
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -22,10 +24,16 @@ from appsec_review.jobs.job_security_tagging.code_text import code_lines
 from appsec_review.jobs.job_security_tagging.socket_use import (
     SocketUse, includes_test_framework, may_use_sockets, socket_use,
 )
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.cpg_callers import calling_functions, functions_around
 from appsec_review.retrieval.cpg_index import alternate_cpg_shards
+from appsec_review.retrieval.source_text import SourceEncodingError
 
-from .preprocessor import without_lines
+from .listening_calls import Place, Sockets, listening_components
+from .preprocessor import Range, without_lines
+from .read_focus import SourceText
+from .subject_selection import C_CPP
+from .whole_source import WholeSource
 
 if TYPE_CHECKING:
     from .build_files import BuildFiles
@@ -33,6 +41,7 @@ if TYPE_CHECKING:
 
 NETWORK_SERVICE = "target:network-service"
 LINKED_LISTENER = "linked-listener"
+LISTENING_CALL = "listening-call"
 MESSAGE_HANDLER = "message-handler"
 _CPP = re.compile(r"\.(?:c|cc|cpp|cxx|c\+\+|h|hh|hpp|hxx|h\+\+|inl|ipp|m|mm|cu|ixx|cppm)$", re.I)
 _NEVER = frozenset({"target:test-only", "target:build-tooling"})
@@ -43,14 +52,6 @@ _MAX_FUNCTIONS = 2_000
 _MAX_PLACES = 40       # listening places of one library that are followed
 _MAX_FACTS = 3
 _WORK_STEP, _MAX_WORK = 10_000, 6_000  # SQLite steps per count, and counts per search: the same end on every machine
-
-
-class Place(NamedTuple):
-    """A line of a library that opens a listening or bound socket."""
-
-    path: str
-    sha256: str
-    line: int
 
 
 class Way(NamedTuple):
@@ -79,7 +80,13 @@ class AcceptedCode:
         self._tests = {str(path) for item in components for record in item.get("routing_context", ())
                        if "role:test" in {record.get("name"), record.get("tag")}
                        and isinstance(record.get("subject"), Mapping) and (path := record["subject"].get("path"))}
+        self._owned: dict[str, list[list[str]]] = {}  # the files of each component that has this file
+        for item in components:
+            for path in item.get("paths", ()):
+                self._owned.setdefault(str(path), []).append(item["paths"])
         self._uses: dict[str, tuple[str, SocketUse]] = {}
+        self._off: dict[str, tuple[Range, ...]] = {}
+        self._whole: WholeSource | None = None
         self._graphs: list[sqlite3.Connection] | None = None
         self._work = 0
 
@@ -94,25 +101,105 @@ class AcceptedCode:
     def is_test(self, path: str) -> bool:
         return path in self._tests
 
+    def is_first_party(self, path: str) -> bool:
+        return bool(self._resolver._is_first_party(path))
+
     def _read(self, path: str) -> tuple[str, SocketUse]:
         """The digest and the socket use of a C or C++ file; nothing for lines no reviewed build contains."""
-        from .evidence import workbench_text
+        if self._builds is not None and self._builds.leaves_out(path):
+            return "", SocketUse()
+        return self._look(path)
+
+    def _look(self, path: str) -> tuple[str, SocketUse]:
+        """The same, also for a file that no reviewed build contains."""
         if path not in self._uses:
             self._uses[path] = "", SocketUse()
-            source = self._sources.get(path)
-            if source is None or not _CPP.search(path) or (self._builds is not None and self._builds.leaves_out(path)):
+            if (found := self._text(path)) is None:
                 return self._uses[path]
-            entity = self._resolver._entity(source.identity)
-            text = workbench_text(self._resolver._source(entity))
-            if not may_use_sockets(text):
-                return self._uses[path]
-            if self._builds is not None:
-                text = without_lines(text, self._builds.off_lines(path, text))
-            code = code_lines(text.splitlines())
-            if includes_test_framework(code):
+            sha256, text = found
+            if includes_test_framework(text.splitlines()):
                 self._tests.add(path)
-            self._uses[path] = entity["location"]["file_sha256"], socket_use(code)
+            if may_use_sockets(text):
+                self._uses[path] = sha256, socket_use(code_lines(without_lines(text, self._switched_off(path, text)).splitlines()))
         return self._uses[path]
+
+    def _text(self, path: str) -> tuple[str, str] | None:
+        """The digest and the text of an accepted C or C++ file, checked against its digest."""
+        from .evidence import workbench_text
+        source = self._sources.get(path)
+        if source is None or not _CPP.search(path):
+            return None
+        entity = self._resolver._entity(source.identity)
+        try:
+            return entity["location"]["file_sha256"], workbench_text(self._resolver._source(entity))
+        except SourceEncodingError:
+            return None
+
+    def _switched_off(self, path: str, text: str) -> tuple[Range, ...]:
+        if path not in self._off:
+            self._off[path] = self._builds.off_lines(path, text) if self._builds is not None else ()
+        return self._off[path]
+
+    def _can_listen(self, path: str) -> bool:
+        """A look at the bytes on disk, which spares most files the checked read. It can only be wrong by saying yes."""
+        root = self._resolver.core.target_root
+        try:
+            text = (root / path).read_bytes().replace(b"\0", b"").decode("latin-1")
+        except OSError as exc:
+            raise_machine_fault(exc)
+            return True  # Code that a build made isn't in the tree of the target.
+        return may_use_sockets(text) and socket_use(code_lines(text.splitlines())) != SocketUse()
+
+    def sockets(self) -> Sockets:
+        """The socket use of all first-party code, whether a component or a reviewed build has it or not."""
+        found: dict[str, list[Place]] = {"listens": [], "reads": [], "connects": []}
+        for path in sorted(self._sources):
+            if not (_CPP.search(path) and self._resolver._is_first_party(path) and self._can_listen(path)):
+                continue
+            sha256, use = self._look(path)
+            if use.local or self.is_test(path):
+                continue
+            listens = use.listens or (() if use.connects else use.binds)
+            for name, lines in (("listens", listens), ("reads", use.reads), ("connects", use.connects)):
+                found[name] += [Place(path, sha256, line) for line in lines]
+        return Sockets(**found)
+
+    def counts(self, path: str, line: int) -> bool:
+        """Whether this line is reviewed code: first-party, no test, and not left out by the builds of its component.
+
+        A tool that no reviewed build contains at all counts: its component is still reviewed from its source.
+        """
+        if not self._resolver._is_first_party(path):
+            return False
+        self._look(path)
+        if self.is_test(path):
+            return False
+        if self._builds is None:
+            return True
+        if self._builds.leaves_out(path) and any(map(self._builds.scopes_reading, self._owned.get(path, ()))):
+            return False
+        if path not in self._off and (found := self._text(path)) is not None:
+            self._switched_off(path, found[1])
+        return not any(first <= line <= last for first, last in self._off.get(path, ()))
+
+    def whole(self) -> WholeSource:
+        """All accepted source, to find classes by their name."""
+        if self._whole is None:
+            paths = {item.identity: item.path for item in self._sources.values()}
+
+            def opened(identity: str) -> SourceText:
+                sha256, text = self._text(paths[identity]) or ("", "")
+                return SourceText(paths[identity], sha256, text.splitlines(), (), C_CPP)
+
+            self._whole = WholeSource(self._resolver.scope.source_files, open_source=opened,
+                                      root=self._resolver.core.target_root)
+        return self._whole
+
+    def graphs(self) -> list[sqlite3.Connection]:
+        return self._open()
+
+    def begin(self) -> None:
+        self._work = 0
 
     def listeners(self, paths: Iterable[str]) -> list[Place]:
         listens, binds = [], []
@@ -138,7 +225,8 @@ class AcceptedCode:
         return int(self._work > _MAX_WORK)
 
     def way(self, places: Sequence[Place], goal: Collection[str], inside: Callable[[str], bool]) -> Way:
-        graphs, self._work = self._open(), 0
+        graphs = self._open()
+        self.begin()
         if not graphs:
             return Way(missing="the run has no accepted code graph")
         bounded = len(places) > _MAX_PLACES
@@ -192,6 +280,14 @@ def _unwind(database: sqlite3.Connection, reached: Mapping[str, tuple[str | None
         facts.append(text)
         current = following
     return facts
+
+
+def call_evidence(code: AcceptedCode, candidates: Collection[str], owners: Callable[[str], Iterable[str]]) -> Gained:
+    """The components among ``candidates``, programs and libraries, that listen through a class of the reviewed code."""
+    found = listening_components(code, candidates, owners)
+    return Gained({cid: [{"tag": NETWORK_SERVICE, "basis": LISTENING_CALL,
+                          "label": "listens through a class of the reviewed code", "facts": list(facts)}]
+                   for cid, facts in found.evidence.items()}, found.limitations)
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,7 +396,7 @@ def class_gap(component: Mapping[str, Any], code: AcceptedCode) -> dict[str, str
     tags = {record.get("name") or record.get("tag") for record in component.get("routing_context", ())}
     mechanisms = sorted(str(tag) for tag in tags if str(tag).startswith("mechanism:"))
     if "role:build-glue" in tags and not mechanisms:
-        return {"reason": "only build code was recognised in it"}
+        return {"reason": "only build code was recognised in it", "detail": _kinds(paths)}
     if (component.get("source_support") or {}).get("supported_files") == 0:
         return {"reason": "none of its files is in a language the code readers support"}
     for path in sorted(paths):
@@ -311,8 +407,20 @@ def class_gap(component: Mapping[str, Any], code: AcceptedCode) -> dict[str, str
     if mechanisms:
         return {"reason": "what was recognised in it does not take requests, commands or messages from outside",
                 "detail": ", ".join(mechanisms)}
+    own = [path for path in paths if code.is_first_party(path)]
+    if not own:
+        return {"reason": "it has only code of other origin"}
+    if not any(map(_CPP.search, own)):
+        return {"reason": "no evidence shows how it is started or what it receives; listening sockets are recognised only "
+                          "in C and C++, and it has no such code", "detail": _kinds(own)}
     return {"reason": "no evidence shows how it is started or what it receives"}
 
 
-__all__ = ["LINKED_LISTENER", "MESSAGE_HANDLER", "NETWORK_SERVICE", "AcceptedCode", "Gained", "Place", "Way", "class_gap",
-           "handler_evidence", "linked_evidence", "may_become_service"]
+def _kinds(paths: Iterable[str]) -> str:
+    """The most frequent file endings, so that a reader sees code that no recogniser looked at."""
+    kinds = Counter(PurePosixPath(path).suffix or PurePosixPath(path).name for path in paths)
+    return "its files are " + ", ".join(kind for kind, _ in sorted(kinds.items(), key=lambda item: (-item[1], item[0]))[:5])
+
+
+__all__ = ["LINKED_LISTENER", "LISTENING_CALL", "MESSAGE_HANDLER", "NETWORK_SERVICE", "AcceptedCode", "Gained", "Place", "Way",
+           "call_evidence", "class_gap", "handler_evidence", "linked_evidence", "may_become_service"]

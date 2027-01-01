@@ -328,7 +328,7 @@ that wait for others and calls that only open a connection:
 - Not recognised: a listener behind a wrapper of a library that is not in the reviewed source, and interfaces not in the
   table. An I/O completion port alone is no proof, WinHTTP is a client interface, and a named pipe is no network.
 
-A program that listens through a linked library gets its class in the OWASP workbench
+A component that listens through a class or a linked library of the reviewed code gets its class in the OWASP workbench
 ([Evidence custody, routing and worker trust](owasp-control-workbench.md#evidence-custody-routing-and-worker-trust)).
 
 ### 3.6 Determinism

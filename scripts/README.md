@@ -145,9 +145,10 @@ assessment attempt with the questions of each batch per control, to choose
 [`only_batches`](../docs/operations/job_owasp_control_assessment.md#validation) for a trial. It reads the attempt
 only and calls no model.
 
-`scripts/compare-target-classes.py --run runs/<run-id> [--json]` derives the OWASP target class of each component of a
+`scripts/compare-target-classes.py --run runs/<run-id> [--target <folder>] [--json]` derives the OWASP target class of each component of a
 finished run again with today's rules and prints the class before and after, the evidence or the reason for no class, and
-the change in the number of applicable controls. It writes nothing to the run and calls no model.
+the change in the number of applicable controls. Outside the container that made the run, `--target` names the folder with
+the reviewed source. It writes nothing to the run and calls no model.
 
 `scripts/attack-chain-load.py --findings 2462 --work-dir test/tmp/<new-name> [--slots 8] [--batch-pairs 25]
 [--chain-every N] [--chains-per-batch X] [--hub-share X] [--stub-cells]` works an attack chain queue of that many findings through the

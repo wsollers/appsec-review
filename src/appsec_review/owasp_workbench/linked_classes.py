@@ -812,6 +812,8 @@ def apply_linked_classes(resolver: Any, components: Sequence[dict[str, Any]],
     try:
         gained = {cid: items for cid, items in service_classes.handler_evidence(handlers, owners, code.is_test).items()
                   if cid in candidates}
+        calls = service_classes.call_evidence(code, candidates - set(gained), owners)
+        gained |= calls.evidence
         graph = build_graph(read_facts(resolver, components))
         linked = service_classes.linked_evidence(components, graph, own, candidates - set(gained), code, owners)
         gained |= linked.evidence
@@ -824,7 +826,7 @@ def apply_linked_classes(resolver: Any, components: Sequence[dict[str, Any]],
                 component["class_gap"] = service_classes.class_gap(component, code)
     finally:
         code.close()
-    return [*([] if settled else limitations), *linked.limitations]
+    return [*([] if settled else limitations), *calls.limitations, *linked.limitations]
 
 
 def _needs_reason(component: Mapping[str, Any], classes: Mapping[str, Any]) -> bool:

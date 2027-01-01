@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 import sqlite3
 from time import monotonic
 from types import SimpleNamespace
@@ -39,7 +40,7 @@ class Calls:
         for function in functions:
             self.graph.symbol(*function)
         for call in calls:
-            how = call[4] if len(call) > 4 else "receiver_type"
+            how = call[4] if len(call) > 4 else "free_function"
             self.graph.call(*call[:4], how=how)
         self.graph.database.commit()
         return self
@@ -57,21 +58,23 @@ def _resolver(files, classes, calls, monkeypatch, *, first_party=lambda path: Tr
         {path: text for path, text in files.items() if path not in sources}, frozenset(sources),
         lambda path: owners(path).owners, {},
         compiled={cid: sum(path.startswith(cid + "/") for path in sources) for cid in classes}))
-    core = SimpleNamespace(clock=monotonic, limits=SimpleNamespace(timeout_ms=60_000),
+    core = SimpleNamespace(clock=monotonic, limits=SimpleNamespace(timeout_ms=60_000), target_root=Path("no-such-folder"),
                            _database=lambda shard, deadline: sqlite3.connect(calls.path))
     return SimpleNamespace(
-        core=core, scope=SimpleNamespace(source_files=[SimpleNamespace(path=path, identity=path) for path in sources]),
+        core=core, scope=SimpleNamespace(source_files=[SimpleNamespace(
+            path=path, identity=path, language="C++") for path in sources]),
         _entity=lambda identity: {"path": identity, "location": {
             "file_sha256": hashlib.sha256(files[identity].encode()).hexdigest()}},
         _source=lambda entity: files[entity["path"]].encode(), _is_first_party=first_party, path_owners=owners)
 
 
-def _apply(files, classes, calls, monkeypatch, handlers=(), **facts):
+def _apply(files, classes, calls, monkeypatch, handlers=(), builds=None, first_party=lambda path: True, **facts):
     components = [_component(cid, [path for path in files if path.startswith(cid + "/") and not path.endswith(".txt")],
                              *own) for cid, own in classes.items()]
     for cid, extra in facts.items():
         next(item for item in components if item["component_id"] == cid).update(extra)
-    limitations = apply_linked_classes(_resolver(files, classes, calls, monkeypatch), components, handlers, BuildFiles())
+    limitations = apply_linked_classes(_resolver(files, classes, calls, monkeypatch, first_party=first_party), components, handlers,
+                                       builds or BuildFiles())
     found = classify_components(components, assessment_mode="assessment")
     return {item["component_id"]: item for item in found}, limitations, classification_gaps(found)
 
@@ -168,22 +171,26 @@ def test_test_components_never_become_services(tmp_path, monkeypatch) -> None:
 
 def test_every_component_without_a_class_names_its_reason(tmp_path, monkeypatch) -> None:
     files = {"client/report.cpp": OUTGOING, "editor/draw.cpp": "", "rules/build.cs": "", "data/run.cs": "",
-             "saves/save.cpp": ""}
+             "saves/save.cpp": "", "panel/run.cs": "", "vendored/api.cpp": ""}
 
     def tags(*names):
         return {"routing_context": [{"name": name, "basis": "declared", "identity": name} for name in names]}
 
-    found, _, gaps = _apply(files, {"client": (), "editor": (), "rules": (), "data": (), "saves": (), "empty": ()},
-                            None, monkeypatch, rules=tags("role:build-glue"), saves=tags("mechanism:file"),
+    found, _, gaps = _apply(files, {"client": (), "editor": (), "rules": (), "data": (), "saves": (), "panel": (),
+                                   "vendored": (), "empty": ()},
+                            None, monkeypatch, first_party=lambda path: not path.startswith("vendored/"),
+                            rules=tags("role:build-glue"), saves=tags("mechanism:file"),
                             data={"source_support": {"supported_files": 0}})
     reasons = {cid: item["class_gap"] for cid, item in found.items()}
     assert reasons["empty"]["reason"] == "it is empty: no first-party source file belongs to it, which is no fault"
     assert reasons["client"] == {"reason": "its network code only opens connections to others, so it is a network client",
                                  "detail": "client/report.cpp:3"}
-    assert reasons["rules"]["reason"] == "only build code was recognised in it"
+    assert reasons["rules"] == {"reason": "only build code was recognised in it", "detail": "its files are .cs"}
     assert "language" in reasons["data"]["reason"] and reasons["saves"]["detail"] == "mechanism:file"
+    assert "only in C and C++" in reasons["panel"]["reason"] and reasons["panel"]["detail"] == "its files are .cs"
+    assert reasons["vendored"]["reason"] == "it has only code of other origin"
     assert reasons["editor"]["reason"] == "no evidence shows how it is started or what it receives"
-    assert sum(item.startswith("no target class because") for item in gaps) == 6
+    assert sum(item.startswith("no target class because") for item in gaps) == 8
 
 
 def test_requests_of_a_run_with_right_classes_do_not_change(tmp_path) -> None:

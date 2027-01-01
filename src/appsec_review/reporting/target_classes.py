@@ -2,7 +2,7 @@
 
 Reads the sealed tagging records, source and graph of the run, writes nothing and calls no model. "Before" are the
 recorded classes with the classes that linked programs hand down. "After" derives the classes again from the same
-recorded facts and adds what linked libraries and message handlers show.
+recorded facts and adds what linked libraries, calls of listening code and message handlers show.
 """
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 from typing import Any
 
 from appsec_review.config.collation import parse_collation_settings
@@ -25,6 +27,7 @@ from appsec_review.jobs.job_security_tagging.producers import (
     TAG_INDEX, AcceptedIndexes, read_project_sources, resolve_scope,
 )
 from appsec_review.jobs.job_security_tagging.taxonomy import load_capability_rules, load_vocabulary
+from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 from appsec_review.observability.events import PipelineLog
 from appsec_review.owasp_workbench.engine import build_applicability, classify_components, select_profiles
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
@@ -36,6 +39,7 @@ from appsec_review.owasp_workbench.standards import load_catalogs
 from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.review.scope import accept_manifest
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import run_folder
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -129,19 +133,26 @@ def _with_classes(component: Mapping[str, Any], classes: Sequence[str]) -> dict[
     return {**component, "routing_context": records}
 
 
-def compare(run: Path) -> list[Row]:
-    """One row for each component, in the order of the run."""
+def compare(run: Path, target: Path | None = None) -> tuple[list[Row], list[str]]:
+    """One row for each component, in the order of the run, and what the class step could not settle.
+
+    ``target`` is where the reviewed source is, if it is not where the run recorded it. Every file that is read is
+    checked against the digest in the run.
+    """
     settings = _settings(run)
     indexes = AcceptedIndexes(run)
     core = RetrievalCore(run.parent, run.name, manifest_path=indexes.manifest_path,
                          manifest_sha256=indexes.manifest_sha256, limits=RetrievalLimits(), log=_NoLog(run))
+    if target is not None:
+        indexes.manifest["target_root"] = str(target)
+        core.target_root = target
     try:
         return _compare(core, indexes, settings)
     finally:
         core.close()
 
 
-def _compare(core: RetrievalCore, indexes: AcceptedIndexes, settings: _Settings) -> list[Row]:
+def _compare(core: RetrievalCore, indexes: AcceptedIndexes, settings: _Settings) -> tuple[list[Row], list[str]]:
     typed = settings.assessment
     inputs = accepted_inputs(core, replace(typed, handler_questions=False), manifest_path=indexes.manifest_path)
     components = [{key: value for key, value in item.items() if key not in _LINK_KEYS} for item in inputs["components"]]
@@ -164,7 +175,9 @@ def _compare(core: RetrievalCore, indexes: AcceptedIndexes, settings: _Settings)
             item.pop("inherited_target_classes", None)
     now, sockets = _own_classes_now(indexes, settings)
     after = [_with_classes(item, now.get(item["component_id"], ())) for item in components]
-    apply_linked_classes(resolver, after, handlers)
+    builds, missing = accepted_build_files(SimpleNamespace(
+        run_root=core.run_root, inputs=lambda artifact: resolve_artifact_inputs(core.run_root, artifact)))
+    limitations = [*missing, *apply_linked_classes(resolver, after, handlers, builds)]
 
     catalogs = load_catalogs(ROOT, settings.standards)
     selection = select_profiles(catalogs, **settings.levels)
@@ -178,7 +191,7 @@ def _compare(core: RetrievalCore, indexes: AcceptedIndexes, settings: _Settings)
     old, old_controls = judged(before)
     new, new_controls = judged(after)
     return [Row(cid, tuple(old[cid]["target_classes"]), tuple(new[cid]["target_classes"]), old_controls[cid],
-                new_controls[cid], sockets.get(cid, ()) + _why(new[cid])) for cid in (item["component_id"] for item in components)]
+                new_controls[cid], sockets.get(cid, ()) + _why(new[cid])) for cid in (item["component_id"] for item in components)], limitations
 
 
 def _why(component: Mapping[str, Any]) -> tuple[str, ...]:
@@ -204,8 +217,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="compare-target-classes", description=__doc__)
     parser.add_argument("--run", type=run_folder, required=True, help="run directory, e.g. runs/2026-11-15-0005")
     parser.add_argument("--json", action="store_true", help="print one JSON list instead of text")
+    parser.add_argument("--target", type=Path, help="folder with the reviewed source, if it is not where the run recorded "
+                        "it, e.g. outside the container that made the run")
     options = parser.parse_args(argv)
-    rows = compare(options.run.resolve())
+    if options.target is not None and not options.target.is_dir():
+        parser.error(f"--target is not a folder: {options.target}")
+    rows, limitations = compare(options.run.resolve(), options.target and options.target.resolve())
     print(json.dumps([{name: getattr(row, name) for name in Row.__slots__} for row in rows], indent=2)
           if options.json else "\n".join(lines(rows)))
+    for item in limitations:  # apart from the list that --json prints
+        print(f"not settled: {item}", file=sys.stderr if options.json else sys.stdout)
     return 0
