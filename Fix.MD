@@ -1,85 +1,423 @@
 # Fix: the Titan index export is stopped for low memory before it is published
 
-Written 2026-12-31 on the Windows host HAL5000 (64 GB of memory).
+Second version, 2027-01-01. It replaces the version of 2026-12-31, which was written without the run's data and named the
+wrong guard. The data is now in `exe_viewer`, commit `3711d1c`:
+`docs/reports/2026-12-31-sqlite-publication-stop.mmd` and
+`docs/reports/2026-12-31-sqlite-validation-investigation-prompt.md`. Measurements marked "HAL5000" were made for this
+document on a Windows 11 PC with 64 GB of memory.
 
 ## The problem
 
-`peelf-index` builds the 17 GB SQLite index for Titan. While it validates the finished database, a low-memory safeguard
-ends it, so the index is never published and Titan can't use it. The run's own report found no damaged database and no
-leak in the tool, and it blamed up to 14.6 GiB of "active file cache" in Windows.
+`peelf-index` built and committed the 17.11 GB database for Titan (75 images, 6 threads, 8 shards). In the `validate`
+stage that follows, a watchdog outside the tool ended it on one sample with less than 1.5 GiB of memory available. That
+was 582 seconds into the stage, at about 2,232 seconds. No manifest was written, so there is no index that a reader accepts.
 
 ## The cause
 
-**The safeguard measures the memory of the whole machine, and the machine has none to spare. The export is stopped for
-memory that it doesn't hold.**
+**SQLite's integrity check reads the database through the Windows file cache, and Windows counts the pages it reads as
+memory in use for as long as it keeps them in the cache's working set. The tool holds none of that memory, but the
+watchdog measures the whole machine.**
 
-1. The only safeguard that the `exe_viewer` repository names is a "12 GiB system physical/commit headroom guard"
-   (`docs/reports/2026-12-28-index-diagnostics.md`). That report says of an earlier stop: "The stop measured shared-host
-   headroom, not the exporter's private memory."
-2. This host is at that line with no export running. Measured on 2026-12-31: 142.6 of 150.9 GiB were promised to programs,
-   Windows could promise between 6.7 and 21 GiB more from one minute to the next, and 12.0 GiB of memory were available.
-   Chrome held 45.6 GiB, Python 22.8 GiB (one `librarian mcp` process with 10.7 GiB and another Python process with
-   10.2 GiB), Lean 16.6 GiB and WSL 13.6 GiB.
-3. The tool can't hold much in its last stage. Its SQLite cache is 16 MB (`PRAGMA cache_size=-16384`), temporary data goes
-   to files, and it doesn't map the database into memory. An earlier export peaked at 1.1 GB of working set.
-4. The last stage does read and write a lot. After the merge it reads the whole database about five times: SQLite's
-   integrity check, the foreign-key check, the counts, the logical digest, and one SHA-256 pass over the file. Each shard is
-   hashed three times before that. All of it goes through the Windows file cache. So the numbers of the whole machine move by gigabytes
-   while the tool's own memory stays small, and a guard 12 GiB above zero on a machine with 12 GiB available sees every
-   one of those moves.
+What the server recorded during `validate` (from the report, in GiB):
 
-File cache is memory that Windows gives back when a program asks for it. It is no reason to stop a build.
-`job_linked_binary_index` in this repository already follows that rule: it checks the host only before an export starts,
-and it counts what Windows can still promise to programs, not the "available" number
-([docs](docs/operations/job_linked_binary_index.md#settings)).
+| | At the start | At the last logged sample |
+|---|---:|---:|
+| Available | 13.3 | 1.6 |
+| System cache in use (`Cache Bytes`) | 1.19 | 13.41 |
+| Standby | 12.92 | 1.58 |
+| Private memory of the exporter | about 0.05 | about 0.05 |
+| Memory promised to programs | 49.2 | 49.3 |
 
-### How sure this is
+1. **It is not a leak in the tool or in SQLite.** The exporter held about 0.05 GiB in this stage, and 0.91 GiB at its peak
+   in the whole run. No process reached gigabytes, and none came near 30 GB. The figure 31.8 in the report is the working
+   set of the replay process in MiB.
+2. **Every page that the check reads ends up in use.** It goes into the working set of the system cache, whether it
+   came from the standby list, which counts as available, or from the disk. The cache rose by 12.2 GiB while standby fell
+   by 11.3 GiB. The log can't say which file each page belongs to, and the database is larger than the memory that was
+   available, so a check that reads all of it this way can take nearly all of that memory.
+3. **The integrity check is the statement that does it.** On the PC in the report, `PRAGMA integrity_check` alone on a
+   17.08 GB index took the cache to 14.58 and 14.79 GiB with a process of 32 to 40 MiB, and `PRAGMA foreign_key_check`
+   after it stayed near 1 GiB. The server's log doesn't say which statement ran when it was stopped, so for that run this
+   is the likely statement, not a recorded one.
+4. **It scales with the database.** HAL5000, same SQLite version 3.50.4, a database of 1.94 GiB, read the exporter's way:
+   the cache in use rose by 1.4 to 1.6 GiB in each of three runs, with a process of 0.03 GiB.
+5. **Windows gives the pages back, but late.** On the PC it took them out of the working set while the check still ran.
+   On the server it had not done so when 1.6 GiB were left. The watchdog acted on its first low sample.
 
-I did not have the Titan run: not its log, not its staged database and not the guard script. None of them are in the
-repositories or the scratch folders of this host. So the cause is what the code and the measurements below support, and
-the 14.6 GiB figure and the claim that a process grew past 30 GB are not confirmed. The script in Fix 1 records both, so
-the next run settles it.
+### What the first version had wrong
 
-I tried to make Windows hold the tool's file data as memory in use, and could not. Each test used a file of 2 or 3 GiB on
-`F:` and the same kind of reads and writes as the tool:
-
-| What was done | Memory in use by the system cache | Available memory |
-|---|---|---|
-| All 4 KB pages read in random order, file kept open | no change | no change |
-| The file read from start to end in 64 KB pieces | no change | no change |
-| Written and read back through one read/write handle | no change | 0.6 GiB less until the data was on disk |
-| Written to a file opened like an SQLite temporary file | no change | no change |
-| The file mapped into the process and every page touched | no change | 1.4 GiB less, and the process grew by 2 GiB |
-| The file read without the cache (Fix 2) | no change | no change |
-
-The data that was read went to the standby list, which Windows counts as available. Only a mapped file showed up as
-memory of the process, and the tool doesn't map files. These tests ran while the host had 12 GiB available. A host with
-much more free memory may keep more file data in use before it trims it, so the tests don't rule the report out.
+- It named a 12 GiB headroom guard from an older report. The watchdog of this run stops at 1.5 GiB available, on one sample.
+- It described HAL5000's own shortage of memory as part of the cause. That host is not the server.
+- It said the cache growth could not be reproduced. Plain file reads of 2 to 3 GiB didn't show it. SQLite's integrity
+  check on a real database does.
+- It put the hashing change (now Fix 3) near the top. The file hash had not started when the run was stopped.
 
 ## The fix
 
-1. **Change what stops the export** (Fix 1). Stop it for its own private memory, or when Windows can promise almost
-   nothing more. Never stop it for file cache or for the "available" number. This is the fix for the stop.
-2. **Hash files past the cache** (Fix 2). The SHA-256 passes then leave no file data in memory at all. This takes 17 GB of
-   cache traffic out of the last stage, and three times the size of each shard before it. It makes any guard's numbers steadier.
-   It doesn't replace Fix 1.
-3. **Give the host room before a long export** (below). With 142 of 151 GiB promised, any large job on this host can fail
-   for reasons that have nothing to do with it.
+1. **Fix 1, in the tool: read the committed database through a mapping, under a limit on the tool's own working set.**
+   Then the pages belong to the tool's process, Windows keeps only as many of them in use as the limit allows, and the rest
+   stay on the standby list, available. This is the only change here that acts on the stage that failed and that leaves
+   the watchdog as it is.
+2. **Fix 2, around the tool: a guard that needs several low samples and records whose memory it is.** One sample below
+   a line is not a reason to throw away 37 minutes of work.
+3. **Fix 3, in the tool: hash files without the file cache.** This is for the stages after `validate`, which the run never
+   reached.
 
-## Fix 1: run the export under a guard that measures the export
+`--validation deferred` (the interim choice in the report) puts off the two checks, and `peelf-index validate` runs the same
+reads later on the same host, under the same watchdog. It still needs Fix 1. The logical digest and the counts also read
+through SQLite in a deferred export, so Fix 1 should cover them too.
 
-Save this as `Watch-Export.ps1`. It needs PowerShell 7. It starts the tool, writes one line every five seconds with the
-memory of the tool next to the memory of the machine, and stops the tool in two cases only:
+### What Fix 1 does, measured on HAL5000
 
-- the tool's own private memory is above `-ProcessLimitGiB` (default 16), or
-- Windows can promise less than `-CommitFloorGiB` (default 2) for `-FloorSamples` samples in a row (default 6).
+Integrity check and foreign-key check on the 1.94 GiB database, one read/write connection with the exporter's settings
+(`cache_size=-16384`, `temp_store=FILE`, `trusted_schema=OFF`). All runs returned `ok` and no foreign-key rows.
+
+| How the database is read | Cache in use, start to peak | Peak working set of the process | Both checks |
+|---|---:|---:|---:|
+| As now, SQLite 3.50.4 from Python | 1.12 to 2.63 GiB | 0.03 GiB | 162 s |
+| As now, again | 1.14 to 2.51 GiB | 0.03 GiB | 161 s |
+| As now, native build, SQLite 3.51.1 | 1.49 to 2.96 GiB | 0.02 GiB | 228 s |
+| As now, thread at the lowest memory priority | 1.14 to 2.75 GiB | 0.03 GiB | 175 s |
+| Mapped, no limit | 1.15 to 1.15 GiB | 1.95 GiB | 26 s |
+| Mapped, limit 256 MiB, from Python | 1.13 to 1.16 GiB | 0.25 GiB | 62 s |
+| **Mapped, limit 256 MiB, native (the code below)** | 1.53 to 1.57 GiB | 0.25 GiB | 83 s |
+| **Mapped, limit 1 GiB, native (the code below)** | 1.53 to 1.57 GiB | 1.00 GiB | 36 s |
+
+With the mapping the system cache doesn't grow at all, the process stays at its limit, and the checks are faster than
+now. A lower memory priority for the thread changes nothing. The report found the same for `FILE_FLAG_SEQUENTIAL_SCAN`.
+The host ran other work during these runs, so the times are rough and the available-memory numbers, which moved by up to
+2 GiB on their own, are left out.
+
+### What is not shown yet
+
+- **The size.** 1.94 GiB was tested, not 17 GB, and not inside the exporter. The database was in memory already. On the
+  server a part of it has to come from the disk.
+- **A slow disk.** Pages that Windows has dropped come back one fault at a time. On the server's disk (4 KiB reads at
+  about 11 MB/s in the report) that can be slower than the reads through the cache. Only a run there shows it.
+- **The watchdog's number.** The system cache stays flat, so available memory should no longer fall with the size of the
+  database. That follows from the measurements above, and it was not measured against the 1.5 GiB line.
+
+## Fix 1: the code
+
+Three changes in `exe_viewer`. They are **not applied** there.
+
+**1. Let SQLite map more than 2 GiB.** SQLite maps at most `SQLITE_MAX_MMAP_SIZE`, which is 2,147,418,112 bytes unless the
+build says otherwise. Without this, only the first 2 GiB of the index are mapped and the other 15 GB still go through
+the cache. In `third_party/sqlite.cmake`:
+
+```diff
+-target_compile_definitions(peelf_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0)
++# 1 TiB. The exporter maps a committed database to read all of it, see Database::finish.
++target_compile_definitions(peelf_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0
++                                                SQLITE_MAX_MMAP_SIZE=1099511627776)
+```
+
+**2. The two helpers**, for `apps/index/src/database.cpp` (with `<windows.h>`, `<algorithm>`, `<format>`, `<cstdint>`).
+This is the code that the native run in the table used:
+
+```cpp
+#ifdef _WIN32
+// While one of these lives, Windows keeps at most `maximum` bytes of this process in memory and moves the rest of
+// its pages to the standby list, where they count as available. Pages of a mapped file go there unchanged.
+class WorkingSetLimit {
+  public:
+    explicit WorkingSetLimit(std::size_t maximum) {
+        const HANDLE self = ::GetCurrentProcess();
+        if (!::GetProcessWorkingSetSizeEx(self, &minimum_, &maximum_, &flags_))
+            return;
+        set_ = ::SetProcessWorkingSetSizeEx(
+                   self, std::min<SIZE_T>(minimum_, maximum / 2), maximum,
+                   QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE) != FALSE;
+    }
+    ~WorkingSetLimit() {
+        if (set_)
+            ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), minimum_, maximum_, flags_);
+    }
+    WorkingSetLimit(const WorkingSetLimit&) = delete;
+    WorkingSetLimit& operator=(const WorkingSetLimit&) = delete;
+    bool active() const { return set_; }
+
+  private:
+    SIZE_T minimum_{};
+    SIZE_T maximum_{};
+    DWORD flags_{};
+    bool set_{};
+};
+
+// Asks SQLite to read the whole database through a mapping. Returns the bytes that it agreed to map.
+// SQLite maps at most SQLITE_MAX_MMAP_SIZE, which the build must raise above the size of the database.
+std::int64_t map_database(sqlite3* db, std::uintmax_t file_size) {
+    const auto wanted = static_cast<std::int64_t>(file_size) + (std::int64_t{64} << 20);
+    sqlite3_stmt* stmt{};
+    const auto sql = std::format("PRAGMA mmap_size={}", wanted);
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        throw std::runtime_error(sqlite3_errmsg(db));
+    const std::int64_t mapped = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+    sqlite3_finalize(stmt);
+    return mapped;
+}
+#endif
+```
+
+**3. Use them after `COMMIT`.** `Database` gets the path it was opened with and a member
+`std::optional<WorkingSetLimit> read_limit_;`. The limit has to live until the database is closed, because the counts and
+the logical digest read the whole database after `finish()` returns. Linux stays as it is.
+
+```diff
+ void Database::finish() {
+     prepared_.clear();
+     exec("COMMIT");
++#ifdef _WIN32
++    // The checks, the counts and the digest read the whole database. Through a mapping its pages belong to this
++    // process, and the limit keeps all but 1 GiB of them available to others.
++    if (map_database(get(), fs::file_size(path_)) < static_cast<std::int64_t>(fs::file_size(path_)))
++        throw std::runtime_error("SQLite can't map the whole database: raise SQLITE_MAX_MMAP_SIZE");
++    read_limit_.emplace(std::size_t{1} << 30);
++#endif
+     if (scalar("PRAGMA integrity_check") != "ok")
+         throw std::runtime_error("SQLite integrity check failed");
+ }
+```
+
+Notes for whoever applies it:
+
+- `finish()` runs for every shard and for the merged database, so the shards are covered too. A `validate` command and
+  the deferred path must make the same two calls before they read.
+- The limit counts the whole process. 1 GiB is well above the 0.05 GiB that the exporter holds in this stage. Read the
+  result of `active()` and write it to stderr with the stage timings, so a host that refuses the limit is visible
+  ([SetProcessWorkingSetSizeEx](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-setprocessworkingsetsizeex)).
+- `observations.cpp` opens an in-memory database with the same class. Skip both calls when the database has no file.
+- The mapping is only read. SQLite on Windows writes through `WriteFile` also when a mapping is set.
+- With a mapping, a read error of the disk ends the process instead of returning `SQLITE_IOERR`
+  ([SQLite: Memory-Mapped I/O](https://www.sqlite.org/mmap.html)). The manifest is written last, so a process that dies
+  here publishes nothing, which is the safe side.
+- Tests: a database larger than 2 GiB is needed to show that the whole file is mapped. The unit suite can check that
+  `map_database` returns at least the file size and that the limit is restored when the object is destroyed.
+
+### Confirm it on the existing 17 GB index first
+
+This is the cheapest decisive test. It needs no export: only the probe below, SQLite's amalgamation, and the unchanged
+17.08 GB index on the PC of the report.
+
+```powershell
+cl /nologo /c /O2 /DSQLITE_OMIT_LOAD_EXTENSION /DSQLITE_DQS=0 /DSQLITE_MAX_MMAP_SIZE=1099511627776 /Fo:sqlite3.obj sqlite3.c
+```
+
+```powershell
+cl /nologo /std:c++latest /EHsc /W4 /O2 /I. native_probe.cpp sqlite3.obj psapi.lib ntdll.lib /Fe:native_probe.exe
+```
+
+```powershell
+.\native_probe.exe D:\titan\index\index.sqlite buffered
+```
+
+```powershell
+.\native_probe.exe D:\titan\index\index.sqlite capped 1024
+```
+
+Run both from a Visual Studio developer prompt, on a copy of the index if it must stay untouched: the probe opens it
+read/write, as the exporter does, and writes nothing. Fix 1 is confirmed if the `capped` run reports `mapped` at least
+as large as the file, `limit set`, a peak of the system cache that stays near its start, and `integrity ok`. It is
+refuted if the cache still rises by gigabytes, or if the run takes much longer than the buffered one on that disk.
+
+<details>
+<summary><code>native_probe.cpp</code></summary>
+
+```cpp
+// Runs the exporter's two final SQLite checks on an existing database, the way it reads now ("buffered") or with the
+// proposed change ("capped"), and reports where Windows kept the pages.
+//   native_probe <database> buffered|capped [cap in MiB]
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <psapi.h>
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace fs = std::filesystem;
+
+// ---- proposed code begins ----
+// While one of these lives, Windows keeps at most `maximum` bytes of this process in memory and moves the rest of
+// its pages to the standby list, where they count as available. Pages of a mapped file go there unchanged.
+class WorkingSetLimit {
+  public:
+    explicit WorkingSetLimit(std::size_t maximum) {
+        const HANDLE self = ::GetCurrentProcess();
+        if (!::GetProcessWorkingSetSizeEx(self, &minimum_, &maximum_, &flags_))
+            return;
+        set_ = ::SetProcessWorkingSetSizeEx(
+                   self, std::min<SIZE_T>(minimum_, maximum / 2), maximum,
+                   QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE) != FALSE;
+    }
+    ~WorkingSetLimit() {
+        if (set_)
+            ::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), minimum_, maximum_, flags_);
+    }
+    WorkingSetLimit(const WorkingSetLimit&) = delete;
+    WorkingSetLimit& operator=(const WorkingSetLimit&) = delete;
+    bool active() const { return set_; }
+
+  private:
+    SIZE_T minimum_{};
+    SIZE_T maximum_{};
+    DWORD flags_{};
+    bool set_{};
+};
+
+// Asks SQLite to read the whole database through a mapping. Returns the bytes that it agreed to map.
+// SQLite maps at most SQLITE_MAX_MMAP_SIZE, which the build must raise above the size of the database.
+std::int64_t map_database(sqlite3* db, std::uintmax_t file_size) {
+    const auto wanted = static_cast<std::int64_t>(file_size) + (std::int64_t{64} << 20);
+    sqlite3_stmt* stmt{};
+    const auto sql = std::format("PRAGMA mmap_size={}", wanted);
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        throw std::runtime_error(sqlite3_errmsg(db));
+    const std::int64_t mapped = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+    sqlite3_finalize(stmt);
+    return mapped;
+}
+// ---- proposed code ends ----
+
+extern "C" long __stdcall NtQuerySystemInformation(int, void*, unsigned long, unsigned long*);
+struct FileCacheInformation {
+    SIZE_T current, peak;
+    ULONG faults;
+    SIZE_T minimum, maximum, with_transition, peak_with_transition;
+    ULONG repurposed, flags;
+};
+
+struct Sample {
+    double cache{}, available{}, working_set{}, private_bytes{};
+};
+Sample sample() {
+    constexpr double gib = 1024.0 * 1024 * 1024;
+    FileCacheInformation cache{};
+    NtQuerySystemInformation(21, &cache, sizeof cache, nullptr);
+    MEMORYSTATUSEX status{.dwLength = sizeof status};
+    ::GlobalMemoryStatusEx(&status);
+    PROCESS_MEMORY_COUNTERS_EX own{};
+    ::GetProcessMemoryInfo(::GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&own), sizeof own);
+    return {cache.current / gib, status.ullAvailPhys / gib, own.WorkingSetSize / gib, own.PrivateUsage / gib};
+}
+
+std::string scalar(sqlite3* db, const char* sql, std::int64_t* rows = nullptr) {
+    sqlite3_stmt* stmt{};
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        throw std::runtime_error(sqlite3_errmsg(db));
+    std::string first;
+    std::int64_t count{};
+    for (int rc; (rc = sqlite3_step(stmt)) == SQLITE_ROW; ++count)
+        if (!count && sqlite3_column_text(stmt, 0))
+            first = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+    sqlite3_finalize(stmt);
+    if (rows)
+        *rows = count;
+    return first;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 3)
+        return 2;
+    const fs::path path = argv[1];
+    const bool capped = std::wstring(argv[2]) == L"capped";
+    const std::size_t cap = (argc > 3 ? std::stoull(argv[3]) : 256) << 20;
+    try {
+        sqlite3* db{};
+        const auto name = path.u8string();
+        if (sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), &db,
+                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nullptr) != SQLITE_OK)
+            throw std::runtime_error("cannot open the database");
+        sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA temp_store=FILE; PRAGMA cache_size=-16384;", nullptr,
+                     nullptr, nullptr);
+        const Sample before = sample();
+        Sample worst = before;
+        std::atomic<bool> done{};
+        std::thread watcher([&] {
+            while (!done) {
+                const Sample now = sample();
+                worst.cache = std::max(worst.cache, now.cache);
+                worst.available = std::min(worst.available, now.available);
+                worst.working_set = std::max(worst.working_set, now.working_set);
+                worst.private_bytes = std::max(worst.private_bytes, now.private_bytes);
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+        });
+        std::int64_t mapped{}, foreign{};
+        std::string integrity;
+        double integrity_seconds{}, foreign_seconds{};
+        bool limited{};
+        {
+            using Clock = std::chrono::steady_clock;
+            std::optional<WorkingSetLimit> limit;
+            if (capped) {
+                mapped = map_database(db, fs::file_size(path));
+                limit.emplace(cap);
+                limited = limit->active();
+            }
+            auto start = Clock::now();
+            integrity = scalar(db, "PRAGMA integrity_check");
+            integrity_seconds = std::chrono::duration<double>(Clock::now() - start).count();
+            start = Clock::now();
+            scalar(db, "PRAGMA foreign_key_check", &foreign);
+            foreign_seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        }
+        done = true;
+        watcher.join();
+        sqlite3_close(db);
+        const Sample after = sample();
+        std::cout << std::format(
+            "{} (SQLite {}): integrity {} in {:.1f} s, foreign keys {} rows in {:.1f} s, mapped {:.2f} GiB, limit {}\n"
+            "  system cache in use: start {:.2f}  peak {:.2f}  end {:.2f} GiB\n"
+            "  available:           start {:.2f}  low  {:.2f}  end {:.2f} GiB\n"
+            "  process:             peak working set {:.2f}  peak private {:.2f} GiB\n",
+            capped ? "capped" : "buffered", sqlite3_libversion(), integrity, integrity_seconds, foreign,
+            foreign_seconds, mapped / (1024.0 * 1024 * 1024), limited ? "set" : "not set", before.cache, worst.cache,
+            after.cache, before.available, worst.available, after.available, worst.working_set, worst.private_bytes);
+    } catch (const std::exception& problem) {
+        std::cerr << problem.what() << '\n';
+        return 1;
+    }
+    return 0;
+}
+```
+
+</details>
+
+## Fix 2: a guard that waits for several samples and records whose memory it is
+
+The watchdog of the run is not in any repository that I could read, so this is a replacement, not a patch. It needs
+PowerShell 7. It starts the tool, writes one line every five seconds, and stops the tool in three cases:
+
+- the tool's own private memory is above `-ProcessLimitGiB` (default 16),
+- Windows can promise less than `-CommitFloorGiB` (default 2) for `-FloorSamples` samples in a row (default 6), or
+- less than `-AvailableFloorGiB` (default 1) is available for `-AvailableSamples` samples in a row (default 6).
+
+The defaults are examples. Set them from a log of a good run on the host in question. The first version of this script
+ignored available memory altogether. That was wrong for a shared host: memory that Windows can take back is not there
+at once.
 
 ```powershell
 #requires -Version 7
 <#
 Runs one command (the peelf-index export) and records, every few seconds, the memory of that process next to the
-memory of the whole machine. It stops the command only for memory that the command itself holds, or when Windows can
-promise no more memory to anyone. File cache never stops it: Windows gives that memory back on demand.
+memory of the whole machine. It stops the command for memory that the command itself holds, when Windows can promise
+no more memory to anyone, or when available memory stays low for several samples. One low sample never stops it.
 
 Example:
   pwsh -NoProfile -File Watch-Export.ps1 -Log D:\titan\memory.csv -Tool C:\peelf\bin\peelf-index.exe -ToolArguments `
@@ -93,6 +431,9 @@ param(
     # The command is stopped when Windows can promise less than this, that many samples in a row.
     [double]$CommitFloorGiB = 2,
     [int]$FloorSamples = 6,
+    # The command is stopped when less than this is available, that many samples in a row.
+    [double]$AvailableFloorGiB = 1,
+    [int]$AvailableSamples = 6,
     [int]$SampleSeconds = 5,
     # Everything after the tool's name, as one string. Put double quotes around a path with spaces.
     [string]$ToolArguments = ''
@@ -111,7 +452,7 @@ $null = $process.Handle     # without this, the exit code is lost when the proce
     Set-Content -LiteralPath $Log -Encoding utf8
 $peak = @{ private = 0.0; cache = 0.0; modified = 0.0 }
 $least = @{ available = [double]::MaxValue; commit = [double]::MaxValue }
-$below, $stopped = 0, ''
+$below, $short, $stopped = 0, 0, ''
 while (-not $process.WaitForExit($SampleSeconds * 1000)) {
     $process.Refresh()
     $memory = Get-CimInstance Win32_PerfRawData_PerfOS_Memory
@@ -133,10 +474,13 @@ while (-not $process.WaitForExit($SampleSeconds * 1000)) {
     $least.available = [Math]::Min($least.available, $memory.AvailableBytes / $GiB)
     $least.commit = [Math]::Min($least.commit, $commitFree)
     $below = if ($commitFree -lt $CommitFloorGiB) { $below + 1 } else { 0 }
+    $short = if ($memory.AvailableBytes / $GiB -lt $AvailableFloorGiB) { $short + 1 } else { 0 }
     if ($private -gt $ProcessLimitGiB) {
         $stopped = 'the command itself held {0:F1} GiB of private memory, more than {1} GiB' -f $private, $ProcessLimitGiB
     } elseif ($below -ge $FloorSamples) {
         $stopped = 'Windows could promise less than {0} GiB for {1} samples in a row' -f $CommitFloorGiB, $FloorSamples
+    } elseif ($short -ge $AvailableSamples) {
+        $stopped = 'less than {0} GiB of memory were available for {1} samples in a row' -f $AvailableFloorGiB, $AvailableSamples
     }
     if ($stopped) {
         Stop-Process -Id $process.Id -Force
@@ -151,58 +495,36 @@ $code = if ($stopped) { 90 } else { $process.ExitCode }
 exit $code
 ```
 
-### Run it
-
-Use a new output folder: the tool refuses one that has an index, a manifest or a staging folder. Remove what the stopped
-attempts left first (`index.sqlite.stage` and the `.stage` folders of the shards).
-
 ```powershell
-pwsh -NoProfile -File Watch-Export.ps1 -Log D:\titan\memory.csv -Tool C:\peelf\bin\peelf-index.exe -ToolArguments 'export --mode audit --image D:\titan\game.exe --debug D:\titan\game.pdb --output D:\titan\index --threads 8 --timings phases'
+pwsh -NoProfile -File Watch-Export.ps1 -Log D:\titan\memory.csv -Tool C:\peelf\bin\peelf-index.exe -ToolArguments 'export <the arguments of the run> --timings phases'
 ```
 
-The paths are examples. `--timings phases` makes the tool name each finished stage on stderr, and the script copies the
-last name into the `phase` column. The script ends with the tool's exit code: 0 for a complete index, 3 for a finished
-index with gaps, 90 if the script stopped it. The tool's stderr is in the `.stderr.log` file beside the log.
+The paths are examples, and the tool's arguments are those of the run with `--timings phases` added. The script ends with the tool's exit code, or with
+90 if it stopped the tool. The tool's stderr is in the `.stderr.log` file beside the log, and the `phase` column has the
+last stage that the tool reported as finished.
 
-### Read the log
+| What the log shows | What it means |
+|---|---|
+| `process_private_gib` small, `system_cache_resident_gib` up, `standby_gib` down by as much | The cause above. Fix 1 is missing or not active. |
+| `process_private_gib` up by gigabytes | The tool or SQLite holds memory. That would be a new problem: the `phase` column says where. |
+| `commit_free_gib` low from the first line | Other programs hold the memory. |
 
-| What the log shows | What it means | What to do |
-|---|---|---|
-| `process_private_gib` stays small, `system_cache_resident_gib` or `modified_gib` rises | Windows holds file data, as the report said. It gives this back on demand. | Nothing. The export finishes. Apply Fix 2 to make it smaller. |
-| `process_private_gib` rises by gigabytes | The tool or SQLite holds the memory. The report was wrong about the leak. | The `phase` column names the stage. Look there in `exe_viewer/apps/index/src`. |
-| `commit_free_gib` is low from the first line | Other programs hold the memory. | Give the host room, below. |
+Tested on HAL5000 with a stand-in program only: the exit code 3 was passed through, one line was written per interval
+with the right private memory, and each kind of stop ended the program with exit code 90 (the rule for promised memory
+shares its code path with the other two and was not triggered). It has not run with `peelf-index`.
 
-### What was tested
+## Fix 3: hash files without the file cache
 
-The script ran three times on HAL5000 against a stand-in program: it passed the exit code 3 through, recorded one line every
-two seconds with the right private memory (0.30 GiB for a program that held 300 MiB), and stopped a program that held
-600 MiB under a limit of 0.25 GiB with exit code 90. It has not run against `peelf-index`, because no build of it is on
-this host.
-
-## Fix 2: hash files without the file cache
-
-In `exe_viewer`, `apps/index/src/database.cpp`. The tool hashes the finished index once, and each shard three times, with
-`file_digest`, which reads through the file cache. On Windows this version reads past it. The hunks have no line numbers:
-place each by the lines around it.
+`file_digest` in `apps/index/src/database.cpp` hashes each shard three times and the finished index once, and a reader
+hashes the index again before it reads. It uses buffered reads of 64 KiB. This version reads past the cache on Windows.
+Whether those reads raise the cache in use like the integrity check does is not measured: plain reads from start to end
+didn't on HAL5000. The change is cheap and removes the question. The hunks have no line numbers: place each by the lines
+around it.
 
 ```diff
 --- a/apps/index/src/database.cpp
 +++ b/apps/index/src/database.cpp
 @@
- #include <fstream>
- #include <limits>
-+
-+#ifdef _WIN32
-+#ifndef NOMINMAX
-+#define NOMINMAX
-+#endif
-+#ifndef WIN32_LEAN_AND_MEAN
-+#define WIN32_LEAN_AND_MEAN
-+#endif
-+#include <windows.h>
-+#endif
-@@
- namespace peelf::index {
  namespace {
  void check(int result, sqlite3* db) {
      if (result != SQLITE_OK)
@@ -272,64 +594,20 @@ place each by the lines around it.
 +#endif
 ```
 
-### Apply and test it
+Tested on HAL5000: the reading loop was compiled alone with MSVC (Visual Studio 18, `/std:c++latest /W4`, no warnings),
+with a SHA-256 from Windows in place of `Sha256Hasher`. Its hashes equalled those of `Get-FileHash` for files of 0, 1,
+4096, 4194304, 4194305 and 10485883 bytes and for a file that another handle held open for reading and writing. It is
+not applied to `exe_viewer`.
 
-The patch is **not applied** to `exe_viewer`. That repository wants tests with every change and its whole CTest suite
-passed before a merge, and it has not been pushed for this.
+## Order of work
 
-1. Make the change on a branch of `exe_viewer`, and add `#include <new>` if `std::bad_alloc` isn't found.
-2. Add a unit test that hashes files of 0, 1, 4096, 4194304, 4194305 and 10485883 bytes and compares with known
-   SHA-256 values, and one that hashes a file that another handle holds open for reading and writing.
-3. Build and run the suite:
+1. Run the probe on the existing 17 GB index (`buffered`, then `capped 1024`). This decides Fix 1 in minutes.
+2. If it holds, apply Fix 1 in `exe_viewer` with tests, and pass its CTest suite (`cmake --preset msvc-debug`,
+   `cmake --build --preset msvc-debug`, `ctest --test-dir out/build/msvc-debug -C Debug --output-on-failure`).
+3. Export Titan once more with the new tool, under the existing watchdog or the script of Fix 2, with the log kept.
+4. Apply Fix 3 with the same care. A new `peelf-index.exe` needs a new image and the three settings that `build-image.ps1`
+   prints before `job_linked_binary_index` uses it ([the image](containers/tools/peelf-index/README.md)).
 
-   ```powershell
-   cmake --preset msvc-debug -DPEELF_BUILD_GUI=OFF
-   ```
-
-   ```powershell
-   cmake --build --preset msvc-debug
-   ```
-
-   ```powershell
-   ctest --test-dir out/build/msvc-debug -C Debug --output-on-failure
-   ```
-
-4. A new `peelf-index.exe` needs a new image and the three settings that `build-image.ps1` prints, before
-   `job_linked_binary_index` uses it ([the image](containers/tools/peelf-index/README.md)).
-
-### What was tested
-
-The reading loop was compiled alone with MSVC (Visual Studio 18, `/std:c++latest /W4`, no warnings), with a SHA-256 from
-Windows in place of `Sha256Hasher`. Its hashes equalled those of `Get-FileHash` for the six sizes above and for a file
-held open for reading and writing by another handle, and a missing file gave the error. Reading 2 GiB this way took under
-a second and left the cache and the available memory unchanged. It has not been built inside `exe_viewer`, and the Linux
-branch is the code as it is now.
-
-### What this doesn't change
-
-SQLite's own checks still read the database through the cache: `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the
-counts and the logical digest. In the tests above such reads didn't lower the available memory. If the log of Fix 1 shows
-that they do on a full-size run, the next step is to give the validating connection a larger cache of its own and open
-it without the system cache. Don't do that before the log asks for it: it makes the integrity check much slower, about
-12,600 reads of 4 KB a second on `F:` without the cache.
-
-## Give the host room before a long export
-
-```powershell
-$os = Get-CimInstance Win32_OperatingSystem; 'commit free {0:N1} GiB, available {1:N1} GiB' -f ($os.FreeVirtualMemory / 1MB), ($os.FreePhysicalMemory / 1MB)
-```
-
-```powershell
-Get-Process | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Count = $_.Count; PrivateGiB = [math]::Round(($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1GB, 1) } } | Sort-Object PrivateGiB -Descending | Select-Object -First 10
-```
-
-On 2026-12-31 four `librarian mcp` processes ran, one of them with 10.7 GiB, beside ten Lean processes and 180 Chrome
-processes. Close what isn't needed until the first command shows at least 20 GiB of commit free. Nothing was
-stopped while this was written.
-
-## What is still open
-
-- Where the Titan run and its guard script are. The guard that stopped it should be replaced by the script of Fix 1, or
-  changed to the same two rules.
-- One full Titan export under that script. Its log confirms or corrects the cause above.
-- Fix 2 in `exe_viewer`: apply, test, merge, and build a new tool image.
+One result would change this: if the `capped` run on the 17 GB index still lets the system cache rise, or is several
+times slower on the server's disk, then Fix 1 is not enough alone, and deferred validation with a sustained-sample guard
+is the way to finish, with the check run later on a host that has the memory.
