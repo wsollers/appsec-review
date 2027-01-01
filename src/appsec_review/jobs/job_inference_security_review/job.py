@@ -106,7 +106,7 @@ from appsec_review.review.issue_gate import IssueGate, open_issue_gate, require_
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
-from appsec_review.review.lead_families import collect_leads
+from appsec_review.review.lead_families import Lead, collect_leads
 from appsec_review.review.lead_first_check import (
     VettingStoppedError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
 )
@@ -830,10 +830,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                 "leads stay unknown")
                 gaps.extend(excerpts.gaps("lead_triage"))
             if settings.first_check.enabled:
-                checked = first_check(unit, collection, document, core, turn)
+                if document["enabled"]:     # an assessed severity can move a lead into or out of a repeated pattern
+                    collection = collect_leads(scope, assessments_from_document(document),
+                                               filters=settings.lead_filters, exceptions=job_policy(unit))
+                leads = reviewable_leads(collection)
+                checked = first_check(unit, collection, leads, core, turn)
                 document["first_check"] = checked.document
                 if gate is not None:
-                    gate_leads(gate, collection.leads, checked.document, facts=_function_sources(core, collection).facts)
+                    gate_leads(gate, leads, checked.document, facts=_function_sources(core, collection).facts)
                 gaps.extend(first_check_gaps(checked.document))
                 unit.job.events.write(
                     "INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"],
@@ -846,14 +850,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 **({"first_check": document["first_check"]["counts"]} if "first_check" in document else {}),
                 "gaps": gaps, "terminal_status": _status(gaps)}
 
-    def first_check(unit: UnitContext, collection, document: Mapping[str, Any], core: RetrievalCore,
-                    turn: Mapping[str, Any]):
-        """The first check over all leads, with what the package step's own admission makes of them. The leads that
-        ``check_admitted`` wants checked before their review are named apart: their answers decide for them."""
+    def first_check(unit: UnitContext, collection, leads: Sequence[Lead], core: RetrievalCore, turn: Mapping[str, Any]):
+        """The first check over ``leads``, the reviewable ones of ``collection``, with what the package step's own
+        admission makes of them. The leads that ``check_admitted`` wants checked before their review are named apart:
+        their answers decide for them."""
         settings = _settings(unit)
-        if document["enabled"]:         # an assessed severity can move a lead into or out of a repeated pattern
-            collection = collect_leads(_scope(unit), assessments_from_document(document),
-                                       filters=settings.lead_filters, exceptions=job_policy(unit))
         policy = PackageSettings.from_review_settings(settings)
         admitted: dict[str, list[str]] = {}
         would_admit: dict[str, list[str]] = {}
@@ -871,7 +872,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         sources = AcceptedLookSources(
             core, settings=settings.first_check, job_id=JOB_ID,
             secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
-        return run_first_check(reviewable_leads(collection), admitted, would_admit=would_admit,
+        return run_first_check(leads, admitted, would_admit=would_admit,
                                settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
                                guidance=guidance, vetting=unit.job.config.vetting,
