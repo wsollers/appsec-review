@@ -142,6 +142,57 @@ def test_an_answer_that_only_declines_is_refused_and_asked_again_but_never_undec
         assert row["gap"]["code"] == "first_check_failed:refused"
 
 
+@pytest.mark.parametrize("answer", ["looks_real", "true_but_harmless", "does_not_look_real"])
+def test_a_low_rating_is_looked_at_again_when_the_second_opinion_lacks_a_fact(answer) -> None:
+    model = _Third(lambda _lead_id, _left, finding: _rated(finding, "high"))
+    model.early = _Model(lambda *_: answer, lambda *_: "low", again=lambda *_: "needs_more_context")
+
+    outcome = _run([_lead("lead-1", "high")], model)
+
+    assert model.stages == [("third_look_1_of_4", "lead-1")]
+    row = _rows(outcome)["lead-1"]
+    assert (row["looks"], row["state"], row["score"]["severity_ceiling"]) == (3, "looks_real", "high")
+    assert "not_real" not in row and "undecided_review" not in row
+
+
+@pytest.mark.parametrize("choice, goes_on", [("review", True), ("hold", False)])
+def test_a_low_rating_of_the_third_look_is_open_when_its_second_opinion_lacks_a_fact(choice, goes_on) -> None:
+    model = _Third(lambda _lead_id, left, finding: _rated(finding, "low") if left else {"missing": "the caller"})
+
+    outcome = _run([_lead("lead-1", "high")], model, third_look_undecided=choice)
+
+    assert [stage for stage, _lead_id in model.stages] == ["third_look_1_of_4", "third_look_4_of_4"]
+    row = _rows(outcome)["lead-1"]
+    assert row["missing"] == "the caller" and row["undecided_review"] is goes_on
+    assert row["score"]["status"] == "unscored" and bool(lead_rating(row).goes_on) is goes_on
+    counts = outcome.document["counts"]
+    assert (counts["undecided_to_review"], counts["undecided_held"]) == ((1, 0) if goes_on else (0, 1))
+
+
+def test_a_failed_second_opinion_is_a_gap_and_not_an_open_question() -> None:
+    def reply(_lead_id, left, finding):
+        if not left:
+            raise ModelTimeout("no answer")
+        return _rated(finding, "low")
+
+    row = _rows(_run([_lead("lead-1", "high")], _Third(reply)))["lead-1"]
+
+    assert row["score"]["status"] == "unscored" and "undecided_review" not in row
+    assert not lead_rating(row).goes_on
+
+
+def test_a_failed_third_look_does_not_take_away_what_two_answers_said() -> None:
+    def reply(*_args):
+        raise ModelTimeout("no answer")
+
+    model = _Third(reply)
+    model.early = _Model(lambda *_: "does_not_look_real", lambda *_: "critical", again=lambda *_: "needs_more_context")
+
+    row = _rows(_run([_lead("lead-1", "high")], model))["lead-1"]
+
+    assert model.stages and row["score"]["severity_ceiling"] == "critical" and lead_rating(row).goes_on
+
+
 def test_an_open_answer_without_the_missing_fact_is_asked_again() -> None:
     asked = []
 

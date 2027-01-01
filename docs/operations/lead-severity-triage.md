@@ -273,13 +273,15 @@ fit or wasn't found is in `not_shown`. The estimate printed before the check cou
 #### The third look
 
 A lead that is still `needs_more_context` gets a third look ([`review/lead_third_look.py`](../../src/appsec_review/review/lead_third_look.py)).
+So does a lead that one answer would set aside while its second opinion says `needs_more_context`.
 Here the model says which fact is missing and asks for source itself: up to `third_look_reads` lookups per round, by place
 or by name, as `read_source` offers them to the review teams. A name gives its definitions and the lines that use it, so it also finds
 callers. The next request shows the results, up to `third_look_bytes` per round. After `third_look_rounds` requests it has to answer.
 One request holds `third_look_batch_size` leads, and the model is `models.third_look`. Refusals, retries, the outage model
 and second opinions work as in the first look. In the telemetry the calls have their own row, `lead_third_look`.
 
-A lead that is undecided even then isn't dropped. Its row has the missing fact in `missing`, and
+A lead that is undecided even then, by this look or by the second opinion on its low rating, isn't dropped. Its row has the
+missing fact in `missing`, and
 `third_look_undecided` decides what happens to it:
 
 - `"review"` (the default): it goes to the full review if its scanner's own severity is vetted or unknown. `undecided_review` is

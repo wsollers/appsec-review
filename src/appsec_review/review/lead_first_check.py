@@ -1050,7 +1050,27 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             slots=slots, turn=check.turn, vetting=vetting, unused_ratings=check.unused_ratings, announce=announce,
             accounting=check.accounting, impact=check.impact, catalog=check.catalog)
 
+    def doubted(entries: Mapping[str, _Entry]) -> list[_Entry]:
+        """Note the rating of each entry and return those whose one answer is not enough."""
+        found = []
+        for lead_id, entry in entries.items():
+            scores[lead_id] = _claim(entry)
+            by_rating.discard(lead_id)
+            if entry.answer is None or not entry.whole:     # not whole: the lead goes on whatever a second opinion says
+                continue
+            answer = entry.answer["answer"]
+            is_low = answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))
+            if is_low and needs_second_opinion(None, rated=scores[lead_id].ceiling):
+                by_rating.add(lead_id)
+            elif not ((is_low or answer == ANSWER_NOT_REAL and lead_id in rejecting)
+                      and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
+                continue
+            found.append(entry)
+        return found
+
     scores: dict[str, PreVettingScore] = {}                 # by the lead that was asked about
+    by_rating: set[str] = set()         # the leads whose own rating asked for a second opinion
+    opinions: dict[str, _Entry] = {}
     failed = True
     if rates:
         share = settings.max_unusable_share
@@ -1083,37 +1103,25 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                         if entry.answer is None and first[lead_id].answer["answer"] != ANSWER_CONTEXT}
         for lead_id in failed_looks:        # the first look has an answer, only none that can leave the lead out
             del second[lead_id]
+        one_is_not_enough = doubted({**first, **second})
+        if total is not None:
+            total.settle(map(question, first.values()))
+        opinions.update((entry.lead.observation_id, entry) for entry in check.ask_again(
+            [(SECOND_LOOK if entry.lead.observation_id in second else FIRST_LOOK, entry) for entry in one_is_not_enough]))
         if rates and settings.third_look:
             third_check = third_look()
-            held = [entry for entry in {**first, **second}.values()
+            held = [entry for entry in {**first, **second, **opinions}.values()     # also where only one said enough
                     if is_undecided(entry) and len(entry.unused_ratings) < len(ANSWERS)]
             third.update(third_check.look(held) if held else {})
             check_reachable(Counter(entry.cause for entry in third.values() if entry.cause), checked=len(third),
                             stopped=third_check.stopped, profiles=third_check.profiles)
-        doubted, doubted_late = [], []
-        by_rating = set()                   # the leads whose own rating asked for a second opinion
-        for lead_id, entry in {**first, **second, **third}.items():
-            scores[lead_id] = _claim(entry)
-            if entry.answer is None:
-                continue
-            answer = entry.answer["answer"]
-            if not entry.whole:             # the lead goes on whatever a second opinion says
-                continue
-            is_low = answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))
-            if is_low and needs_second_opinion(None, rated=scores[lead_id].ceiling):
-                by_rating.add(lead_id)
-            elif not ((is_low or answer == ANSWER_NOT_REAL and lead_id in rejecting)
-                      and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
-                continue
-            if lead_id in third:
-                doubted_late.append((third_check.stage(), entry))
-            else:
-                doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
-        if total is not None:
-            total.settle(map(question, first.values()))
-        opinions = {entry.lead.observation_id: entry for entry in (
-            *(check.ask_again(doubted) if doubted else ()),
-            *(third_check.ask_again(doubted_late) if doubted_late else ()))}
+            for lead_id, entry in list(third.items()):
+                if entry.answer is None and lead_id in opinions:    # the earlier two answers are all there is
+                    del third[lead_id]
+                else:
+                    opinions.pop(lead_id, None)
+            opinions.update((entry.lead.observation_id, entry) for entry in third_check.ask_again(
+                [(third_check.stage(), entry) for entry in doubted(third)]))
         failed = False
     finally:
         if check.accounting is not None:
@@ -1145,10 +1153,17 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     unshown = {lead_id for lead_id, entry in {**first, **second, **third}.items()
                if entry.answer is not None and not entry.whole and sets_aside(lead_id, entry)}
 
+    def left_open(lead: Lead, asked_id: str) -> _Entry | None:
+        """The answer that leaves the lead without a rating after the third look: the look's own, or the second opinion."""
+        if asked_id not in third:
+            return None
+        cause = (library.get(lead.observation_id) or lead_score(lead, scores[asked_id])).cause
+        last = {UNDECIDED: third, NO_SECOND_OPINION: opinions}.get(cause, {}).get(asked_id)
+        return last if last is not None and is_undecided(last) else None
+
     def goes_on_undecided(lead: Lead, asked_id: str) -> bool:
         """Whether the lead, still undecided after the third look, is reviewed at its scanner's own severity."""
-        if (settings.third_look_undecided != UNDECIDED_REVIEW or asked_id not in third or not is_undecided(third[asked_id])
-                or (library.get(lead.observation_id) or lead_score(lead, scores[asked_id])).cause != UNDECIDED):
+        if settings.third_look_undecided != UNDECIDED_REVIEW or left_open(lead, asked_id) is None:
             return False
         level = severity_level(lead.reported_severity) or severity_level(lead.effective_severity)
         return level is None or vetting.admits(level)
@@ -1165,6 +1180,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             row = _row(lead, first[asked_id], second.get(asked_id), settings, admitted=bool(reasons),
                        opinion=not_real.get(asked_id), unshown=asked_id in unshown, failed_look=failed_looks.get(asked_id),
                        third=third.get(asked_id), goes_on=goes_on_undecided(lead, asked_id))
+            if (last := left_open(lead, asked_id)) is not None:
+                row["missing"], row["undecided_review"] = last.answer["missing"], goes_on_undecided(lead, asked_id)
             score = replace(scores[asked_id], issue_id=lead_id)
             score = library.get(lead_id) or (lead_score(lead, score) if rates else score)
         if lead_id in would_admit:
