@@ -1910,14 +1910,14 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             }),
             "limitations": [item for item in limitations if item.startswith(component.component_id + ":")],
         })
-    limitations.extend(apply_linked_classes(resolver, components))
     sets = QuestionSets()
     if settings.handler_questions:
         sets = question_sets(resolver, [source for source in scope.source_files
                                         if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY], builds, evidence)
-        evidence.extend(sets.evidence)
-        gaps.extend(sets.gaps)
-        limitations.extend(sets.limitations)
+    limitations.extend(apply_linked_classes(resolver, components, sets.handlers, builds))
+    evidence.extend(sets.evidence)
+    gaps.extend(sets.gaps)
+    limitations.extend(sets.limitations)
     left_out = _left_out(branches, macros, evidence)
     absent = sorted({source.path for source in scope.source_files if builds is not None
                      and builds.leaves_out(source.path)})

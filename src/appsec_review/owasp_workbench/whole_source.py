@@ -136,6 +136,10 @@ class Code:
     def line(self, offset: int) -> int:
         return bisect_right(self._starts, offset)
 
+    def offset(self, line: int) -> int:
+        """Where this line begins."""
+        return self._starts[min(max(line, 1), len(self._starts)) - 1]
+
     def end(self, brace: int) -> int | None:
         return self._ends.get(brace)
 
@@ -159,6 +163,9 @@ class Code:
                 return None
             names.append(self.scopes[brace][1])
         return "::".join(name for name in reversed(names) if name)
+
+    def defines_function(self, name: str) -> bool:
+        return any(kind == FUNCTION for kind, *_ in _definitions(self.text, name))
 
     def first_line(self, offset: int) -> int:
         """Where the declaration that holds this place begins."""
@@ -267,6 +274,7 @@ class WholeSource:
         self._files = [(source.path, source.identity, getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY,
                         subject_language(source.path, source.language)) for source in files]
         self._open, self._root = open_source, root
+        self._identities: dict[str, str] | None = None
         self._found: dict[tuple[str, str], Found] = {}
         self._codes: dict[str, Code] = {}
         self._index: tuple[dict[bytes, array[int]], set[int], list[int]] | None = None
@@ -452,6 +460,13 @@ class WholeSource:
         """If the source has one class of this name, and its body can be read."""
         return self._type(name) is not None
 
+    def class_body(self, name: str) -> tuple[Code, int, int] | None:
+        """The file with the one class of this name, and where its body begins and ends."""
+        if (found := self._type(name)) is None:
+            return None
+        code, brace = found
+        return code, brace, code.end(brace) or len(code.text)
+
     def declared(self, holder: str, name: str) -> list[Place]:
         """Where this class, or the nearest of its bases, declares a member of this name."""
         for level in self.family(holder):
@@ -498,7 +513,15 @@ class WholeSource:
         return any(text is not None and written.search(blank(text)) for *_, text in self.holding("namespace", simple_name(name)))
 
     def _identity(self, path: str) -> str:
-        return next(identity for known, identity, *_ in self._files if known == path)
+        found = self.identity(path)
+        assert found is not None
+        return found
+
+    def identity(self, path: str) -> str | None:
+        """The accepted record of this file."""
+        if self._identities is None:
+            self._identities = {known: identity for known, identity, *_ in reversed(self._files)}
+        return self._identities.get(path)
 
     def members(self, holder: str, name: str) -> list[Place]:
         """The definitions of this name in this class or namespace."""

@@ -572,6 +572,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5327 | [Complete memory introspection after its first runs](#t-5327-complete-memory-introspection-after-its-first-runs) | scanners | open |
 | T-5328 | [Close the open points of the search for checks far from the claimed code](#t-5328-close-the-open-points-of-the-search-for-checks-far-from-the-claimed-code) | review | open |
 | T-5329 | [Finish the job that confirms C and C++ findings with Lean](#t-5329-finish-the-job-that-confirms-c-and-c-findings-with-lean) | native | open |
+| T-5330 | [Find network services whose listener the code readers cannot see](#t-5330-find-network-services-whose-listener-the-code-readers-cannot-see) | review | open |
+| T-5331 | [Give programs without a project file a component](#t-5331-give-programs-without-a-project-file-a-component) | pipeline | open |
 
 ## Active entries
 
@@ -7490,6 +7492,24 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a run over findings with known answers confirms none that is not real, each `true` concerns the reported failure, and a restart test shows that the switched-off
   job changes neither the job graph nor the input identity of an existing run.
 - **Refs:** `src/appsec_review/lean/confirmation/`, `src/appsec_review/lean/extract/`, `src/appsec_review/jobs/job_source_only_judgment/`, `review/issue_stream.py`
+
+### T-5330 — Find network services whose listener the code readers cannot see
+
+- **State:** open
+- **Area:** review
+- **Why:** A component becomes a network service when its code, or code it calls in a linked library, opens a socket that waits for others. Some programs stay without the class: the socket is opened inside a library that is not in the reviewed source, the call goes through a pointer that the call graph does not have, the listening code is more than two files away and the build files do not say what is linked, or the program is written in another language than C or C++. A library that a build tool of the target links, which no reader knows, also gets no class from its programs. The imports of a linked binary show `listen` or `accept`, but are used only as build links. A limitation or a class gap names these components, and nobody asks the questions.
+- **Scope:** Use the socket imports of a linked binary as evidence when the calling function in that binary is known. Recognise more server interfaces from real targets. Decide whether a program that only serves sockets of this machine, or an HTTP server library, needs a class of its own. No names of products.
+- **Done when:** a fixture program whose listener is only visible in its binary gets the class with the import and caller cited, and a tool that links the same library without calling it does not.
+- **Refs:** T-5313, `src/appsec_review/owasp_workbench/service_classes.py`, `src/appsec_review/jobs/job_security_tagging/socket_use.py`, `docs/architecture/collation-pass.md`
+
+### T-5331 — Give programs without a project file a component
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** The repository topology makes components from build and project files. A program whose project file is generated, and so is not in the source, gets none. Its files belong to nobody, and no OWASP question is asked about them. The control assessment names such files only when they listen on the network.
+- **Scope:** Make a component of a folder that has a program start (`main` or similar) and no build file of its own or above it, marked as found without one. Name the files that still belong to no component, with their number per folder.
+- **Done when:** a fixture tool with a program start and no project file is a component with its own questions, and a folder of headers without a build file is named as belonging to none.
+- **Refs:** T-5313, T-5330, `src/appsec_review/owasp_workbench/listening_calls.py`
 
 ## Legacy backlog
 

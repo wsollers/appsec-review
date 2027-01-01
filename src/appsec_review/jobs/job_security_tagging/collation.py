@@ -29,8 +29,9 @@ from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
 from appsec_review.tag_subjects import subject_components
 
-from .code_text import code_lines
+from .code_text import CODE_TEXT_LANGUAGES, code_lines
 from .producers import AcceptedIndexes, Row, Scope, _evidence
+from .socket_use import SocketUse, includes_test_framework, socket_use
 from .taxonomy import (
     COLLATION_NAMESPACES, FACET_NAMESPACES, TARGET_NAMESPACE, CapabilityRules, Vocabulary, assignment,
     merge_assignments, split_tag,
@@ -54,6 +55,12 @@ STRUCTURAL_TARGET_RULES = {
     "target-library": "target:library", "target-build-tooling": "target:build-tooling",
     "target-test-only": "target:test-only",
 }
+LISTENER = "mechanism:networked-listener"
+NETWORK_SERVICE = "target:network-service"
+# A bound or listening socket that only socket_use recognises. Recorded for the component, and only when nothing else
+# shows a listener, so that the records of components that are already classified stay the same.
+SOCKET_USE_RULE = "socket-use"
+SOCKET_RULES = frozenset({"lex-c-socket-receive", "lex-c-socket-accept"})
 # What the operator states by listing a function: outside data reaches it.
 DECLARED_ENTRY_RULE = "declared-entry-point"
 DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "surface:entry:remote-input",
@@ -118,6 +125,8 @@ class _Collector:
         self.build_evidence: dict[str, dict[tuple[str, str], Mapping[str, Any]]] = defaultdict(dict)
         self.uncertain_build_components: set[str] = set()
         self.sources: dict[str, str] = {}
+        self.socket_use: dict[str, SocketUse] = {}
+        self.test_includes: set[str] = set()
 
     # Records ------------------------------------------------------------------------------------
     def _declared(self, tag: str, subject: Mapping[str, Any], rule_id: str, evidence: list[dict[str, Any]],
@@ -238,6 +247,10 @@ class _Collector:
             # A byte order mark must not hide a match at the start of line 1; the locations keep it.
             texts = [line[3].removeprefix("\ufeff") if line[0] == 1 else line[3] for line in lines]
             code = code_lines(texts) if any("code_only" in rule for rule in applicable) else texts
+            if lang in CODE_TEXT_LANGUAGES:
+                self.socket_use[path] = socket_use(code)
+                if includes_test_framework(code):
+                    self.test_includes.add(path)
             for rule in applicable:
                 searched = code if "code_only" in rule else texts
                 requires = self.collation.requires.get(rule["id"], ())
@@ -404,6 +417,83 @@ class _Collector:
             self._apply_facet_rules(file.records, file.subjects)
             file.records = merge_assignments(file.records)
 
+    def _is_test(self, file: _File) -> bool:
+        return file.path in self.test_includes or any(
+            record["tag"] == "role:test" and (record.get("producer") or {}).get("rule_id") != "lex-c-test"
+            for record in file.records)
+
+    def _emits(self, records: Iterable[Mapping[str, Any]], tag: str) -> bool:
+        patterns = [pattern for rule in self.collation.tag_rules if tag in rule["emit"] for pattern in rule["inputs"]]
+        return any(record["tag"] == tag or any(_matches(pattern, record["tag"]) for pattern in patterns)
+                   for record in records)
+
+    def _socket_listener(self, cid: str, subject: Mapping[str, Any], files: list[_File]) -> None:
+        """Record a listening or bound socket that no pinned rule recognises, when nothing else shows a listener."""
+        known = [*self.component_records[cid], *self.component_inputs.get(cid, ()),
+                 *(record for file in files for record in file.records)]
+        if any(self._emits(known, tag) for tag in (LISTENER, "mechanism:http", "mechanism:rpc")):
+            return
+        evidence = []
+        for file in sorted(files, key=lambda item: item.path):
+            use = self.socket_use.get(file.path, SocketUse())
+            if not use.incoming or use.local or self._is_test(file):
+                continue
+            number = use.incoming[0]
+            line = next(line for line in source_lines(self.indexes.source_bytes(file.row.location))
+                        if line[0] == number)
+            evidence.append({**_evidence(file.row, file.source_identity), "rule": SOCKET_USE_RULE,
+                             "match_count": len(use.incoming), "span": {"start_line": number, "end_line": number},
+                             "location": _line_location(file.row.location, line, "collation-lexical")})
+        if evidence and self._not_a_service(cid, files) is None:
+            self.component_records[cid].append(self._declared(
+                LISTENER, subject, SOCKET_USE_RULE, evidence[:_MAX_COMPONENT_EVIDENCE], "medium"))
+
+    def _not_a_service(self, cid: str, files: list[_File]) -> str | None:
+        """Why the network use of a component does not make it a service; None when it does or there is none.
+
+        A plain ``recv`` also reads the answer to an own request. It shows a service as long as the component opens no
+        connection itself; after that, only listening, accepting or receiving datagrams does.
+        """
+        if self._emits(self.component_inputs.get(cid, ()), LISTENER):
+            return None
+        files = sorted(files, key=lambda item: item.path)
+        tests = {file.path for file in files if self._is_test(file)}
+        uses = {file.path: self.socket_use.get(file.path, SocketUse()) for file in files if file.path not in tests}
+        remote = {path: use for path, use in uses.items() if not use.local}
+        connects = next((f"{path}:{use.connects[0]}" for path, use in remote.items() if use.connects), None)
+        if any(use.listens or (use.binds and connects is None) for use in remote.values()):
+            return None
+        for file in files:
+            for record in file.records:
+                if record["tag"] != LISTENER:
+                    continue
+                rule = (record.get("producer") or {}).get("rule_id")
+                if rule == DECLARED_ENTRY_RULE:
+                    return None
+                if (file.path not in tests and not uses[file.path].local
+                        and not (connects is not None and self._reads_only(file, rule, record))):
+                    return None
+        reasons = []
+        if connects is not None:
+            reasons.append(f"it opens connections itself, first at {connects}, and no code listens, accepts or "
+                           "receives datagrams: a network client")
+        if local := next((path for path, use in uses.items() if use.local), None):
+            reasons.append(f"only sockets of this machine are used, as in {local}")
+        if test := next((file.path for file in files if file.path in tests
+                         and LISTENER in {record["tag"] for record in file.records}), None):
+            reasons.append(f"only test code listens, as in {test}")
+        return "; ".join(reasons) or None
+
+    def _reads_only(self, file: _File, rule: str | None, record: Mapping[str, Any]) -> bool:
+        """Whether a listener record of a file that listens nowhere rests on plain stream reads only."""
+        use = self.socket_use.get(file.path, SocketUse())
+        if rule in SOCKET_RULES:
+            return True
+        sources = set(record.get("derived_from", ()))
+        lines = {(item.get("location") or {}).get("start_line") for source in [*file.inputs, *file.records]
+                 if source["assignment_id"] in sources for item in source.get("evidence", ())}
+        return bool(lines) and lines <= {*use.reads, *use.binds, *use.connects}
+
     # Component roll-up and target class -----------------------------------------------------------
     def _build_points(self) -> dict[str, set[str]]:
         kinds: dict[str, set[str]] = defaultdict(set)
@@ -523,10 +613,11 @@ class _Collector:
             records = self.component_records[cid]
             if not files:
                 self.gaps.append(f"collation:no_first_party_files:{cid}: the component has no first-party source "
-                                 "file; it receives no facet or target class")
+                                 "file; it receives no facet or target class. An empty component is no fault")
                 summaries.append({"component_id": cid, "file_count": 0, "facets": [], "target_classes": [],
                                   "build_point_kinds": sorted(kinds.get(cid, ()))})
                 continue
+            self._socket_listener(cid, subject, files)
             by_tag: dict[str, set[str]] = defaultdict(set)
             for file in files:
                 for record in file.records:
@@ -555,6 +646,7 @@ class _Collector:
                     if record["subject"].get("component_id") in {None, cid})]
         present = {record["tag"] for record in inputs}
         classes: list[tuple[str, str, list[str], list[Mapping[str, Any]], str]] = []
+        withheld = self._not_a_service(cid, files)
         for rule in self.collation.target_rules:
             hit = _any(rule["any_of"], present)
             if hit and not _any(rule.get("none_of", ()), present):
@@ -563,6 +655,9 @@ class _Collector:
                               "none_of": list(rule["none_of"])}, "rests_on_absence": True}]
                             if rule.get("none_of") else [])
                 for tag in rule["emit"]:
+                    if tag == NETWORK_SERVICE and withheld is not None:
+                        self.gaps.append(f"collation:not_a_network_service:{cid}: {withheld}")
+                        continue
                     classes.append((tag, rule["id"], ids, evidence, "medium" if rule.get("none_of") else "high"))
         mechanisms = sorted(tag for tag in present if tag.startswith(MECHANISM_PREFIX))
         glue = [file for file in files if "role:build-glue" in file.tags()]
@@ -581,7 +676,8 @@ class _Collector:
             if not build_kinds:
                 # OWASP marks most controls "not applicable" for a library, so it is never a default.
                 self.gaps.append(f"collation:target_class_unresolved:{cid}: no entry mechanism was found and no "
-                                 "known build output shows whether the component is a program or a library")
+                                 "known build output shows whether the component is a program or a library"
+                                 + (f": {withheld}" if withheld else ""))
                 return
             if build_kinds <= LIBRARY_KINDS:
                 evidence = [{"ref": RULE_PREFIX + "target-library",
@@ -596,7 +692,7 @@ class _Collector:
                     return
         if not classes:
             self.gaps.append(f"collation:target_class_unresolved:{cid}: no target rule fired "
-                             f"(mechanisms={mechanisms})")
+                             f"(mechanisms={mechanisms})" + (f": {withheld}" if withheld else ""))
             return
         for tag, rule_id, ids, evidence, confidence in classes:
             records.append(self._derived(tag, subject, rule_id, ids, evidence, confidence))

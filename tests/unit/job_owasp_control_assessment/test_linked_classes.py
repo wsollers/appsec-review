@@ -202,7 +202,7 @@ def test_sources_compiled_into_a_program_count_when_they_are_most_of_the_library
 def test_classified_unread_and_vendored_components_stay_byte_identical() -> None:
     files = {**CMAKE, "third/CMakeLists.txt": "add_library(third third.cpp)\n", "third/third.cpp": ""}
     files["server/CMakeLists.txt"] += "target_link_libraries(server PRIVATE third)\n"
-    classes = {"server": (NETWORK,), "store": (CLI,), "base": (), "third": ()}
+    classes = {"server": (NETWORK,), "store": (TEST_ONLY,), "base": (), "third": ()}
     before = {cid: json.dumps(_component(cid, [path for path in files if path.startswith(cid + "/")], *own))
               for cid, own in classes.items()}
     found, _ = _assess(files, classes, vendored=("third/",))
