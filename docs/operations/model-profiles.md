@@ -232,8 +232,9 @@ refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"
 | Question | Answer |
 | --- | --- |
 | Which calls | Every model call of a review job that uses `copilot-sdk`. Other providers keep their behavior, and nothing is sent to a provider that the run doesn't use. |
-| What starts it | Only a refusal: a content-filter error, a reply that says the model won't answer, or such a sentence inside the JSON answer. Timeouts, invalid answers and other errors take their usual path, including the Gemini steps after a timeout. |
-| Part of a reply | In the OWASP assessment a reply can refuse some questions and answer others. Only the refused ones go to the next model ([verification](job_owasp_control_assessment.md#verification)). |
+| What starts it | Only a refusal: a content-filter error, a reply that says the model won't answer, or a JSON answer whose text says nothing except that the work was declined or not done. Citations don't change that, because a refusal can cite what it was given. An answer that names code, a reason or missing evidence is never a refusal, even if its result is `unresolved`. Timeouts, invalid answers and other errors take their usual path, including the Gemini steps after a timeout. |
+| Part of a reply | A reply with separate answers counts as refused only if all of them are. Otherwise the good ones are kept. In the OWASP assessment the refused ones go to the next model ([verification](job_owasp_control_assessment.md#verification)). Lead triage, the first check and the pre-vetting score ask for them again. The club records a claim that no round really challenged as a [gap](independent-review-club.md#refused-challenges). |
+| Checks of a claim | For a refuter or a verifier, the models that wrote the claim move to the end of the list, so another configured model is asked first. |
 | What is sent | The same request. Only the model changes. A reasoning level that the next model doesn't have becomes its next lower one, and its token limits can only make the request's limits smaller. |
 | How often | One call per model, without the model that refused. These calls don't use up the job's own attempts (`max_attempts`). They do count in its token budget, its cost and its deadline, so either can end the list early. |
 | After an answer | The answering model keeps the rest of that conversation, for example the next turns of a review cell. A new cell starts with the configured model again. |
@@ -243,8 +244,9 @@ refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"
 **In a run:** each record of an answer has `refusal_fallback` with the requested model, the answering
 model and the models that refused. The event `MODEL_REFUSAL_FALLBACK` and the metrics count this per job
 ([telemetry](../architecture/telemetry.md)). Stored answers and recordings stay separate per model.
-Rules that need two different models compare the models that answered. The order is fixed, so a verifier
-can end up on the author's model. Its result then doesn't count as confirmed by a different model.
+Rules that need two different models compare the models that answered. If every other model refuses too, a check can
+still end up on the author's model. A verifier's result then doesn't count as confirmed by a different model. A refuter's
+answer is kept, with the gap `blue_challenge_not_independent`.
 
 **Before a run:** `job_review_intake` checks that the account can use the listed models. A missing one is
 a gap, not a reason to block the review; at a refusal it is skipped.

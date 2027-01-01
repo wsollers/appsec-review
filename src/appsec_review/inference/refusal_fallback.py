@@ -6,7 +6,7 @@ refusal_fallback_models`; only a recognised refusal starts it, never a timeout o
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 import subprocess
@@ -100,6 +100,26 @@ def resolve_refusal_fallback_models(
         run_root = owner.run_root if owner is not None else None
     models = run_inference_setting(run_root, "refusal_fallback_models")
     return tuple(models) if valid_model_list(models) else DEFAULT_REFUSAL_FALLBACK_MODELS
+
+
+def _spelling(model: str) -> str:
+    """One spelling per model: providers write the same version with a dot or a dash."""
+    return _name(model).replace(".", "-")
+
+
+def independent_first(models: Sequence[str], authors: Iterable[str]) -> tuple[str, ...]:
+    """The fallback models for a call that checks a claim: a model that wrote the claim comes last.
+
+    It stays in the list, because its answer is better than none; the caller records that it wasn't independent.
+    """
+    wrote = {_spelling(author) for author in authors}
+    return tuple(sorted(models, key=lambda model: _spelling(model) in wrote))
+
+
+def answered_by_author(value: Any, authors: Iterable[str]) -> str | None:
+    """The model that took over a refused check although it wrote the checked claim, else None."""
+    answered = (refusal_fallback_of(value) or {}).get("answered_model")
+    return answered if answered and _spelling(answered) in map(_spelling, authors) else None
 
 
 def refusal_fallback_of(value: Any) -> dict[str, Any] | None:
@@ -336,7 +356,8 @@ class RefusalFallback:
 
 
 __all__ = [
-    "FALLBACK_PROVIDER", "REFUSAL_FALLBACK_EVENT", "RefusalFallback", "fallback_profile", "fallback_request",
-    "refusal_fallback_of", "raise_if_refused", "refusal_summary", "resolve_refusal_fallback_models", "unanswered_refusal",
+    "FALLBACK_PROVIDER", "REFUSAL_FALLBACK_EVENT", "RefusalFallback", "answered_by_author", "fallback_profile",
+    "fallback_request", "independent_first", "refusal_fallback_of", "raise_if_refused", "refusal_summary",
+    "resolve_refusal_fallback_models", "unanswered_refusal",
     "with_refusals",
 ]
