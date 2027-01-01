@@ -66,6 +66,19 @@ class GraphCallee(NamedTuple):
     reason: str | None
 
 
+class GraphCallSite(NamedTuple):
+    """One recorded call with the line it is on and the place of its target. ``name`` is the target's."""
+
+    at: int
+    name: str
+    path: str
+    sha256: str
+    start: int
+    end: int
+    rank: int
+    reason: str | None
+
+
 def functions_at(database: sqlite3.Connection, path: str, file_sha256: str, first: int, last: int
                  ) -> list[GraphFunction]:
     """The functions of the graph that start on these lines of this version of a file."""
@@ -132,6 +145,34 @@ def outgoing_calls(database: sqlite3.Connection, identities: Collection[str], li
             len(relations) <= limit)
 
 
+def calls_by_line(database: sqlite3.Connection, identities: Collection[str], names: Collection[str], limit: int
+                  ) -> tuple[list[GraphCallSite], bool]:
+    """The recorded calls of these functions with their lines, in order, and whether these are all of them.
+
+    Of the calls that were only read from the source text, those to other names than ``names`` are left out. A call
+    whose target has no place in the source is left out too.
+    """
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import iter_cpg_edges
+    from appsec_review.reachability.store import short_name
+
+    relations = {row[0]: row[1:] for row in database.execute(
+        f"SELECT relation_id, target_id, exact FROM relations WHERE kind='CALLS' AND source_id {_LISTED}",
+        (json.dumps(sorted(identities)),))}
+    places = {identity: row for identity, *row in read_packed(
+        database, "e.identity, e.name, l.path, l.file_sha256, l.start_line, l.end_line",
+        f"entities e JOIN locations l ON l.entity_id=e.identity WHERE e.identity {_LISTED}",
+        (json.dumps(sorted({row[0] for row in relations.values()})),)) if row[1] and row[3]}
+    wanted = [relation for relation, (target, exact) in sorted(relations.items(), key=lambda item: (-item[1][1], item[0]))
+              if target in places and (exact or short_name(places[target][0]) in names)]
+    found = set()
+    for relation, _, edge in iter_cpg_edges(database, only=sorted(wanted[:limit])):
+        target, exact = relations[relation]
+        if edge.get("line"):
+            found.add(GraphCallSite(int(edge["line"]), *places[target], *_strength(edge, bool(exact))))
+    return (sorted(found, key=lambda item: (item.at, item.rank, item.path, item.start, item.name, item.reason or "")),
+            len(wanted) <= limit)
+
+
 def indirect_call(targets: int) -> tuple[int, str]:
     """``(rank, reason)`` of a call through a base class or a pointer: other functions than the known ones can run."""
     return 1 if targets <= _FEW_TARGETS else 3, (
@@ -142,6 +183,16 @@ def indirect_call(targets: int) -> tuple[int, str]:
 def says_indirect(reason: str | None) -> bool:
     """If this is a reason that ``indirect_call`` gave."""
     return (reason or "").startswith(_INDIRECT_CALL)
+
+
+def matched_by_object(reason: str | None) -> bool | None:
+    """Whether the type of an object decided where a call from the source text leads; ``None``: not known.
+
+    ``False`` is a call without an object: a method of the caller's own class or a free function.
+    """
+    if reason == _TEXT + _MATCHED_BY["receiver_type"][1]:
+        return True
+    return False if reason in {_TEXT + _MATCHED_BY[how][1] for how in ("own_class", "same_file", "free_function")} else None
 
 
 def _strength(edge: dict, exact: bool) -> tuple[int, str | None]:

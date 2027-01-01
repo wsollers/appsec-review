@@ -32,7 +32,7 @@ def blocks(role: str) -> tuple[list[dict], list[dict]]:
 def capability(role: str) -> CellCapability:
     registry = load_registry(ROOT)["roles"][role]
     tools = sorted((set(registry["tools"]) & {"find", "query_observations", "query_codeql", "read_excerpt"}) | {"expand"}
-                   | ({"read_source"} if role == "independent_verifier" else set()))
+                   | ({"read_source"} if role != "adjudication_judge" else set()))
     return CellCapability.issue(
         run_id="2026-10-12-0001", manifest_sha256="1" * 64, package_id="p", package_sha256="2" * 64, role=role, round=0,
         tools=tools, indexes=("source", "observations", "precomputed"), entities=(SINK, GUARD), max_queries=8,

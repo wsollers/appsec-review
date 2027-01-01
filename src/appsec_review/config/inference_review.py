@@ -208,6 +208,9 @@ class PackageAssemblySettings:
     max_view_bytes: int
     max_view_source_lines: int
     max_view_type_declarations: int
+    # Of it, the functions called before a lead's line that are shown with it: bytes together (0: none), lines of one.
+    max_view_setup_bytes: int = 0
+    max_view_setup_lines: int = 80
     max_operation_records: CountLimit = 2000
     max_behavior_artifact_bytes: CountLimit = 32 * 1024 * 1024
     # Lane A leads of one defect site share a package (review.packages.cluster_leads); 0 keeps one lead per package.
@@ -721,6 +724,9 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("max_leads_per_package", None)
     if settings.packages.max_operations_per_hunt_package == 10:
         document["packages"].pop("max_operations_per_hunt_package", None)
+    if not settings.packages.max_view_setup_bytes:          # as before it was added, for reviews that have none
+        for name in ("max_view_setup_bytes", "max_view_setup_lines"):
+            del document["packages"][name]
     if settings.ranking.model_check == RankWeights().model_check:
         document["ranking"].pop("model_check", None)       # added later: older reviews keep their identity
     if not settings.scoring.assume_real:
@@ -729,6 +735,11 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         for name in ("max_unusable_share", "max_questions"):    # they stop the job, and change no result
             del document["first_check"][name]
         for name in ("admit_not_real", "outage_fallback_model"):
+            if not getattr(settings.first_check, name):
+                del document["first_check"][name]
+        if not settings.first_check.max_setup_bytes:
+            del document["first_check"]["max_setup_lines"]
+        for name in ("max_setup_bytes", "max_context_setup_bytes"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]
         if settings.first_check.check_admitted == "none":
@@ -1039,6 +1050,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         "max_view_bytes", "max_view_source_lines", "max_view_type_declarations",
         "slice_strategies", "max_slice_lines", "max_slice_lines_per_function"},
         {"max_operation_records", "max_behavior_artifact_bytes", "lead_cluster_lines",
+         "max_view_setup_bytes", "max_view_setup_lines",
          "max_leads_per_package", "max_operations_per_hunt_package"})
     slice_strategies = packages_value["slice_strategies"]
     if not isinstance(slice_strategies, list):
@@ -1063,6 +1075,10 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         max_view_source_lines=_int(packages_value["max_view_source_lines"], f"{field}.max_view_source_lines", 10, 2000),
         max_view_type_declarations=_int(packages_value["max_view_type_declarations"],
                                         f"{field}.max_view_type_declarations", 0, 32),
+        max_view_setup_bytes=_int(packages_value.get("max_view_setup_bytes", 0), f"{field}.max_view_setup_bytes", 0,
+                                  256 * 1024),
+        max_view_setup_lines=_int(packages_value.get("max_view_setup_lines", 80), f"{field}.max_view_setup_lines", 1,
+                                  1_000),
         max_operation_records=parse_count_limit(packages_value.get("max_operation_records", 2000),
                                    f"{field}.max_operation_records", 1, 100_000),
         max_behavior_artifact_bytes=parse_count_limit(packages_value.get("max_behavior_artifact_bytes", 32 * 1024 * 1024),

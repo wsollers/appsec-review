@@ -6,9 +6,11 @@ could it matter, and how bad is it if it is true.
 The rating decides which leads get a package. Severity admission (``review.packages.admission_reasons``) goes by the
 scanner's label and the weakness type. A lead it takes loses its package when the rating does not reach ``job.vetting``
 (``rated_below_vetting``), and a lead it leaves out gets one only when the rating reaches it. A lead without a usable
-rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package until a
-restart brings a rating, unless it is known to be exploited or about an open password or key. A rated lead that is
-admitted for something else than its severity keeps its package. The conditions for a rating below the setting are in
+rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package,
+unless it is known to be exploited or about an open password or key. A restart asks again about a lead without a usable
+answer. ``needs_more_context`` on both looks is a usable answer: it is kept, and the lead is only asked about again when
+its evidence, the instructions or the model have changed. A rated lead that is admitted for something else than its
+severity keeps its package. The conditions for a rating below the setting are in
 ``review.issue_scores``: it names source lines, and a second conversation agrees when a tool, the weakness type or the
 rating itself says critical or high. ``lead_score`` takes the rating of a known library vulnerability from its published
 CVSS score instead. A set-aside lead keeps its row with rating and reason. It is not called false, and the hunt still
@@ -252,6 +254,8 @@ def _finding(lead: Lead, look: Look, *, reference: CweReference | None, impact: 
         finding["artifact_context"] = {"id": "A1", **look.artifact}
     if look.record is not None:
         finding["evidence_record"] = {"id": "R1", **look.record}
+    if called := look.called_before:
+        finding["called_before"] = called
     if look.not_shown:
         finding["not_shown"] = list(look.not_shown)
     return finding, blocks
@@ -1151,6 +1155,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         "settings": {"batch_size": settings.batch_size, "max_function_lines": settings.max_function_lines,
                      "max_excerpt_lines": settings.max_excerpt_lines,
                      "max_context_lines": settings.max_context_lines,
+                     "max_setup_bytes": settings.max_setup_bytes, "max_setup_lines": settings.max_setup_lines,
+                     "max_context_setup_bytes": settings.max_context_setup_bytes,
                      "check_admitted": settings.check_admitted,
                      "admit_undecided": settings.admit_undecided,
                      "admit_true_but_harmless": settings.admit_true_but_harmless,

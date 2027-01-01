@@ -76,10 +76,11 @@ not claims; post-adjudication chain composition uses admitted supported/confirme
 {"action":"final","result":{"claims":[{"id":"c1","leads":["L1"],"cwe":"CWE-125","security_predicate":"out_of_bounds_read","statement":"parse_header echoes 8 bytes of adjacent session state past out.name.","support":{"affected_construct":["K1","S1"],"attacker_input_control":["E1"]}}],"chain_seeds":[{"objective":"Combine adjacent state disclosure with unvalidated session update.","steps":[{"id":"s1","claim":"c1","description":"Read adjacent session token bytes through the over-read.","prerequisite":"Caller reaches E1 with an oversized header length.","resulting_state":"Caller obtains adjacent session metadata.","anchors":["K1"]},{"id":"s2","claim":null,"description":"Write past out.name buffer capacity in memcpy at K1.","prerequisite":"The state of s1.","resulting_state":"Adjacent struct corruption in K1.","anchors":["K1","G2"]}],"links":[{"from":"s1","to":"s2","continuity_dimensions":["identity","temporal"],"cites":["E1"],"questions":["Does the same connection stay open between the two requests?"]}]}],"no_claim":[],"blocked":[]}}
 ```
 
-Unresolved leads need reasons; tools use catalog shapes:
+Unresolved leads need reasons; tools use catalog shapes. Where your answer depends on a function whose code is not shown, for example one that allocates, sets or checks a
+value used in the reviewed code, read it with `read_source`: it takes a file and line, or a name.
 
 ```json
-{"action":"retrieve","requests":[{"tool":"expand","parameters":{"label":"K1"}}]}
+{"action":"retrieve","requests":[{"tool":"expand","parameters":{"label":"K1"}},{"tool":"read_source","parameters":{"name":"relay"}}]}
 {"action":"final","result":{"claims":[],"no_claim":[],"blocked":[{"lead":"L1","why":"the unit has no source text"}]}}
 ```
 

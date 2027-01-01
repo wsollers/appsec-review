@@ -356,13 +356,13 @@ the failed look is recorded; an earlier "cannot tell" is then a missing answer. 
 look 2 gave none") is shown with the verifier in the finding package, the reports and the trackers. The reason of a
 verifier that cannot tell also names what it said was missing, up to three things.
 
-Every verifier, also a single one, can read the code it asks for. Its tool `read_source` takes a path with a line or line
+Red, blue and every verifier, also a single one, can read the code they ask for. The tool `read_source` takes a path with a line or line
 range, a path alone, or a function's name, and returns the numbered lines of the accepted snapshot with the item to cite.
 It needs no syntax data and says when a file is not in the snapshot or how to read on. What looks like a credential is
 hidden with the shared redaction, also in comments, strings and macros, and a private key wherever the lines that are read
 begin (`review/shown_lines.py`). Of what that hides only names of the program are shown again, and only in code.
 
-Lines outside the verifier's scope are withheld and counted (`withheld_out_of_scope`). If our own index row lacks what the
+Lines outside the cell's scope are withheld and counted (`withheld_out_of_scope`). If our own index row lacks what the
 scope check needs, the answer names the place as found but not shown, so it's never read as "there is nothing".
 
 Of a line with more than 1,000 characters an answer shows the first 1,000 and lists the line in `cut_lines`. The locator
@@ -1314,7 +1314,7 @@ with a line the threat model names as an authentication or key step. `/5` weighs
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/20` and the model-facing `package-view/10`.
+Fresh packages use `assemble-review-packages/20` and the model-facing `package-view/11`.
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the
@@ -1394,8 +1394,8 @@ The model-facing layer ([`review-protocol-v2.md`](../architecture/review-protoco
 - **Briefs.** Each lane writes `poc-basis.json` beside `chain-seeds.json` and names it under
   `poc_basis`. Compact discovery can carry bounded `chain_seeds`; the pre-seal composer consumes
   eligible adjudicated claim-ID hints, never seed prose as continuity proof.
-- **View bounds.** `max_view_bytes`, `max_view_source_lines` and `max_view_type_declarations` under
-  `[jobs.job_inference_security_review.settings.packages]` bound what a cell sees. A view that omitted rows names
+- **View bounds.** `max_view_bytes`, `max_view_source_lines`, `max_view_type_declarations`, `max_view_setup_bytes` and
+  `max_view_setup_lines` under `[jobs.job_inference_security_review.settings.packages]` bound what a cell sees. A view that omitted rows names
   them in a material gap and in `omitted`; the whole stored package, including every gap, stays hash-pinned.
   A hunt view carries its unit context as a reference plus counts (see "Hunt unit context" above), never inline.
 - **Memo reuse.** `INFERENCE_REVIEW_CELL_COMPLETED` carries `reused` (bool), `reuse_source` (`receipt` on resume,

@@ -115,11 +115,13 @@ An unresolved lead is accounted for, not hidden:
   "blocked": []}}
 ```
 
-Ask for more with the tool shape of the catalog, by label or by file and line:
+Ask for more with the tool shape of the catalog, by label or by file and line. Where your answer depends on a function whose code is not shown, for example one that allocates, sets or checks a
+value used at the reported line, read it with `read_source`: it takes a file and line, or a name.
 
 ```json
 {"action": "retrieve", "requests": [{"tool": "expand", "parameters": {"label": "G2"}},
-  {"tool": "find", "parameters": {"locator": {"path": "src/packet.cpp", "line": 16}}}]}
+  {"tool": "find", "parameters": {"locator": {"path": "src/packet.cpp", "line": 16}}},
+  {"tool": "read_source", "parameters": {"name": "relay"}}]}
 ```
 
 Do not do this. Prose is not a citation, a path is not a parameter, and an invented label is dropped:

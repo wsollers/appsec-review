@@ -57,7 +57,7 @@ from tests.config_support import toml_document
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "62a28bfefc56345ffd629c38589845b5b9e3fab3190843f28a6750901a653742"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "567810355f515de3aa80325cc5db4e420c19ca14956bdbaf7535489a064f6247"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "12afea772e200ff6d43e037b999873f3affcca8fff256fbc24da4614321d8cd1"
 
 
 def _raw_inference_settings() -> dict:
@@ -244,7 +244,9 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     pre_520_raw["routing"]["persona_rule"] = "persona-routing/1"
     pre_520_raw["poc_candidates"] = {"accept_partly": False, "risk_ratings": ["medium", "high", "critical"]}
     pre_520_view = semantic_settings_view(parse_inference_review_settings(pre_520_raw))
-    # A hunt package then had a fixed number of leads.
+    # A hunt package then had a fixed number of leads, and a lead view no called functions.
+    for name in ("max_view_setup_bytes", "max_view_setup_lines"):
+        pre_520_view["settings"]["packages"].pop(name, None)
     pre_520_view["settings"]["packages"]["hunt_menu_partition_size"] = 25
     encoded = json.dumps(pre_520_view, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     assert hashlib.sha256(encoded).hexdigest() == EXPECTED_PRE_520A924_SEMANTIC_SHA256
