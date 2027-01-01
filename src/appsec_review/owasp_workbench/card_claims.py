@@ -17,10 +17,12 @@ from appsec_review.check_cards.library import Library, load_library
 from appsec_review.config.owasp import OwaspSettings
 from .card_checks import Plan, Run
 from .containment import containable_failure, error_text
+from .engine import build_finding_packages
 from .evidence import EvidenceResolver
 from .obligations import CARD_RECOGNISER, CARDS, Procedure, instantiate, source_language
 from .standards import digest
 
+NO_QUESTION = "unsupported_missing_evidence"  # the outcome of a control that applies and has no question
 NO_CONTROL = "the item belongs to no control that this review assesses for the component"
 BOUNDED = "the place is longer than one source excerpt, so a claim about it cannot be reviewed as a whole"
 NOT_RAISED_AGAIN = "the source did not resolve to one complete subject for the review"
@@ -88,6 +90,26 @@ def packages_by_control(packages: Mapping[str, Sequence[Mapping[str, Any]]]) -> 
             for members in packages.values() for item in members if not item.get("question_set")}
 
 
+def packages_of_unasked(rows: Sequence[Mapping[str, Any]], controls: Sequence[Mapping[str, Any]],
+                        classifications: Sequence[Mapping[str, Any]], library: Library, *,
+                        retrieval_manifest: Mapping[str, Any]) -> dict[tuple[str, str], Mapping[str, Any]]:
+    """An empty package for each control that no question asks about, so that a claim under it can be reviewed.
+
+    Such a control applies to the component; only a recogniser or a reviewed question for it is missing. A control
+    that does not apply gets none.
+    """
+    named = {control for item in library.items.values() for control in (*item.controls, *item.partial)}
+    chosen = [row for row in rows if row["outcome"] == NO_QUESTION and row["control_id"] in named
+              and not row.get("question_set")]
+    if not chosen:
+        return {}
+    batch = {"batch_id": "cards", "row_ids": [row["row_id"] for row in chosen],
+             "required_tools": sorted({tool for row in chosen for tool in row["required_tools"]})}
+    return packages_by_control({"cards": build_finding_packages(
+        batch, rows, controls, classifications, (), retrieval_manifest=retrieval_manifest,
+        assessment_mode="assessment")})
+
+
 def claims_of(todo: Plan, answers: Iterable[Answer],
               by_control: Mapping[tuple[str, str], Mapping[str, Any]]) -> tuple[list[Claim], dict[tuple[str, str], str]]:
     """The claims with the control each is checked under, and why the others cannot be checked."""
@@ -147,13 +169,13 @@ def _said(question: Mapping[str, Any], claim: Claim, reference: Mapping[str, Any
 
 
 def verify_claims(todo: Plan, claims: Sequence[Claim], *, repository_root: Path, run_root: Path,
-                  resolver: EvidenceResolver, settings: OwaspSettings, model: str,
+                  resolver: Callable[[], EvidenceResolver], settings: OwaspSettings, model: str,
                   by_control: Mapping[tuple[str, str], Mapping[str, Any]], assignment: Mapping[str, Any],
                   review: Callable[..., Mapping[str, Any]],
                   run: Run = lambda work, items: [work(item) for item in items]) -> ClaimResults:
     """Send the claims of each place to ``review`` (``assessment.run_batch`` with the job's profiles).
 
-    ``model`` wrote the claims, so the reviewer has to be another one.
+    ``resolver`` gives each place its own; ``model`` wrote the claims, so the reviewer has to be another one.
     """
     from .assessment import TURN_SCHEMA, prepare_guidance
 
@@ -162,11 +184,11 @@ def verify_claims(todo: Plan, claims: Sequence[Claim], *, repository_root: Path,
         groups[claim.place].append(claim)
 
     def check(place: str) -> Mapping[str, Any]:
-        members, entry = groups[place], todo.found.places[place]
+        members, entry, own = groups[place], todo.found.places[place], resolver()
         batch_id = f"cards-{digest([place, [item.item for item in members]])[:16]}"
         batch = {"batch_id": batch_id, "fingerprint": digest([batch_id, todo.library.sha256]),
                  "assignment": dict(assignment)}
-        record = resolver.materialize(entry.identity, component_id=members[0].component, locator=entry.locator)
+        record = own.materialize(entry.identity, component_id=members[0].component, locator=entry.locator)
         by_row: dict[str, list[Claim]] = defaultdict(list)
         for item in members:
             by_row[item.control].append(item)
@@ -185,7 +207,7 @@ def verify_claims(todo: Plan, claims: Sequence[Claim], *, repository_root: Path,
             return {"results": []}
         pins = prepare_guidance(repository_root, run_root, batch, settings.review_flow)
         packages = [{**item, "guidance": pins["control_assessor"], "guidance_by_role": pins} for item in packages]
-        return review(batch=batch, packages=packages, worker_result={
+        return review(batch=batch, packages=packages, resolver=own, worker_result={
             "status": "succeeded", "attempts": [], "review_flow": settings.review_flow.value,
             "row_status": {item["row_id"]: "succeeded" for item in packages}, "answered_by": written,
             "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": [
@@ -248,4 +270,20 @@ def merge_rows(results: Sequence[Mapping[str, Any]], claimed: Iterable[Mapping[s
                           "lead_eligible": True}
         merged.append(value)
     return merged
+
+
+def rows_of_unasked(rows: Sequence[Mapping[str, Any]], claimed: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The results of controls that had no question of their own and that an agreed failure of a claim decides.
+
+    A claim that was not agreed on decides nothing: its control stays not assessed, and the coverage record has it.
+    """
+    unasked = {row["row_id"] for row in rows if row["outcome"] == NO_QUESTION}
+    found: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in claimed:
+        if row["row_id"] in unasked:
+            found[row["row_id"]].append(row)
+    started = [{**claims[0], **{key: [] for key in _LISTS}, "status": "not_assessed",
+                "coverage_completeness": "unresolved"} for _, claims in sorted(found.items())]
+    return [row for row in merge_rows(started, (item for claims in found.values() for item in claims))
+            if row["status"] == "not_satisfied"]
 

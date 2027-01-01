@@ -13,10 +13,12 @@ import pytest
 from appsec_review.check_cards.library import load_library
 from appsec_review.check_cards.mapping import load_mapping
 from appsec_review.config.owasp import CheckCards
-from appsec_review.inference import ModelResult
+from appsec_review.inference import ModelResult, recording
 from appsec_review.inference.errors import ModelOutputError
-from appsec_review.owasp_workbench import assessment, card_checks, card_claims, card_places
+from appsec_review.jobs.artifacts import OWASP_CHECK_COVERAGE
+from appsec_review.owasp_workbench import assessment, card_checks, card_claims, card_places, card_report
 from appsec_review.threat_model.reference import load_reference
+from tests.unit.job_owasp_control_assessment.support import NATIVE_IO_SOURCE, ScriptedAssessment, accepted_fixture, execute
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import unknown_turn
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -291,9 +293,9 @@ def review_claims(cards, settings, infer_cards, infer_review, packages):
     def review(**given):
         return assessment.run_batch(
             repository_root=ROOT, run_root=cards.root, settings=settings, worker_profile=PROFILE,
-            reviewer_profile={**PROFILE, "model": "other"}, resolver=cards.resolver, infer=infer_review, **given)
+            reviewer_profile={**PROFILE, "model": "other"}, infer=infer_review, **given)
     return claims, unplaced, card_claims.verify_claims(
-        todo, claims, repository_root=ROOT, run_root=cards.root, resolver=cards.resolver, settings=settings,
+        todo, claims, repository_root=ROOT, run_root=cards.root, resolver=lambda: cards.resolver, settings=settings,
         model=PROFILE["model"], by_control=by_control, assignment=ASSIGNMENT, review=review)
 
 
@@ -329,3 +331,67 @@ def test_a_problem_fails_its_control_only_when_the_reviewer_agrees(cards, settin
     row, = card_claims.merge_rows([before], checked.rows)
     assert row["status"] == status and len(row["obligations"]) == 1
     assert (row["verification_status"] == "independently_assessed") == (verdict == "confirmed")
+
+
+def test_whatever_stays_open_is_a_named_gap_and_the_record_names_what_was_verified(cards):
+    todo = cards.plan(max_places=1)
+    place, = {row.subject for row in todo.selection.due if row.owner == "inference" and not row.left_out}
+    assert place == "api:a.cpp:2-4"  # the login check comes first
+    asked = cards.ask(todo, Reader(cards.root, problems={"tokens.fixed-method": (3, 3)}))
+    key = place, "tokens.fixed-method"
+    for checked, verdict in ((card_claims.ClaimResults({key: "confirmed"}), "confirmed"),
+                             (card_claims.ClaimResults({}, unreviewed={key: "the reviewer failed"}), "raised_not_confirmed")):
+        record = card_report.coverage(todo, asked, checked)
+        assert record["schema"] == "appsec-review/check-coverage/3"
+        assert record["controls"]["V9.1.2"]["problem_found"][verdict] == 1
+        gaps = card_report.gaps(todo, asked, checked, {})
+        assert any("received-sizes" in text and "limit (max_locations=1)" in text
+                   and ("api", "V1.4.1") in scope for text, scope in gaps.items())
+        assert any("raised and not verified: the reviewer failed" in text for text in gaps) == (verdict != "confirmed")
+        assert card_report.summary(todo, asked, checked, record)["claims"]["confirmed"] == (verdict == "confirmed")
+
+
+NATIVE = {"svc/native/io.c": ("C", NATIVE_IO_SOURCE)}
+
+
+def test_the_job_asks_the_cards_verifies_their_claims_and_publishes_the_coverage(tmp_path):
+    """Turned on for a restart, the cards change no question that was already paid for.
+
+    V1.4.2 had a question at the place; V13.2.2 has none in the whole catalog and fails through a card alone.
+    """
+    fixture, only = accepted_fixture(tmp_path, extra_files=NATIVE), {"only_controls": ["V1.4.2"]}
+    first = ScriptedAssessment("satisfied")
+    off = execute(fixture, first, asvs_level=2, changes=only)
+    assert "check_cards" not in off["verification.independent_review"]
+    assert not any("check card" in gap["reason"] for gap in off["publication.publish_handoff"]["gaps"])
+    assert not list(fixture.run_root.glob("jobs/job_owasp_control_assessment/**/owasp-check-coverage.*"))
+
+    reader = Reader(fixture.run_root, problems={
+        "integer-arithmetic.check-order": (8, 8), "query-injection.account-rights": (2, 2),
+        "query-injection.result-size": (2, 2)})
+    again, claims = ScriptedAssessment("satisfied"), ScriptedAssessment("not_satisfied")
+
+    def both(request, **given):
+        if request.task_input.get("mode") in {"free_reading", "checklist"}:
+            return reader(request, **given)
+        of_cards = "check_card:" in json.dumps(request.task_input["packages"])
+        return (claims if of_cards else again)(request, **given)
+
+    on = execute(fixture, both, asvs_level=2, attempt=2,
+                 changes={**only, "check_cards": {"enabled": True, "max_places": 0}})
+    assert first.calls and not again.calls, "every question and review was answered from the first attempt"
+    assert {call.role for call in claims.calls} == {"independent_reviewer"}
+
+    def failed(outputs):
+        return {row["control_identity"].rpartition(":")[2]: row["lead_eligible"]
+                for row in outputs["join.deterministic_join"]["joined"]["results"]
+                if row["control_status"] == "not_satisfied"}
+
+    assert not failed(off) and failed(on) == {"V1.4.2": True, "V13.2.2": True}
+    published, = fixture.run_root.glob("jobs/job_owasp_control_assessment/**/out/owasp_check_coverage/*.json")
+    record = json.loads(published.read_text())
+    assert record["schema"] == OWASP_CHECK_COVERAGE.schema
+    assert record["total"]["problem_found"] == {"confirmed": 2, "raised_not_confirmed": 1, "refuted": 0}
+    assert published.with_suffix(".md").read_text().startswith("# What was checked")
+    reasons = [gap["reason"] for gap in on["publication.publish_handoff"]["gaps"]]
+    assert f"check card query-injection: 1 problem(s) raised and not verified: {card_claims.NO_CONTROL}" in reasons
