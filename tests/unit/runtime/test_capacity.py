@@ -120,9 +120,10 @@ class Calls:
         assert self.finish.acquire(timeout=WAIT)
         return _answer()
 
-    def start(self, number: int) -> None:
+    def start(self, number: int, request=None) -> None:
         for _ in range(number):
-            thread = threading.Thread(target=self.dispatcher.send, args=(self._send, _request(), 60), daemon=True)
+            thread = threading.Thread(target=self.dispatcher.send, args=(self._send, request or _request(), 60),
+                                      daemon=True)
             thread.start()
             self.threads.append(thread)
 
@@ -166,6 +167,18 @@ def test_low_memory_holds_new_calls_but_never_the_only_one():
     machine.room = Room(1024 * MIB, 16.0)
     assert calls.started(1)
     assert [item["reason"] for item in events] == ["memory_low_new_calls_wait", "memory_ok"]
+    calls.end()
+
+
+@pytest.mark.parametrize("usable, at_once", [(0, 1), (3, 4)])
+def test_only_daemons_that_can_take_a_call_need_no_new_memory(monkeypatch, usable, at_once):
+    stats = {"idle": 6, "live": 6, "usable": usable}
+    monkeypatch.setattr(worker, "copilot_worker_pool_stats", lambda: stats)
+    # Enough for one more daemon, not for two.
+    dispatcher, _, _ = _dispatcher(Clock(), start=6, machine=Machine(Room(300 * MIB, 16.0)))
+    calls = Calls(dispatcher)
+    calls.start(6, _request(provider="copilot-sdk"))
+    assert calls.started(at_once) and calls.none_started()
     calls.end()
 
 

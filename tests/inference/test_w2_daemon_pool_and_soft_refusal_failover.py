@@ -498,6 +498,98 @@ def test_idle_daemons_end_while_memory_is_low_and_a_long_call_still_runs(
     assert live == 1
 
 
+class _Roomy:
+    def __init__(self) -> None:
+        self.room = capacity.Room(64 * 1024 * capacity.MIB, 16.0)
+
+    def read(self) -> capacity.Room:
+        return self.room
+
+    def copilot_worker_bytes(self) -> int:
+        return 200 * capacity.MIB
+
+
+def _calls_at_once(number: int, pool: ThreadPoolExecutor) -> None:
+    calls = [pool.submit(infer, _plan_req(), timeout_seconds=10) for _ in range(number)]
+    assert all(call.result(timeout=10) for call in calls)
+
+
+def _count_overlap(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The most calls that were sent at the same time."""
+    seen, lock = {"now": 0, "most": 0}, threading.Lock()
+    original = _copilot_worker._Worker.run
+
+    def run(self, *args: Any, **kwargs: Any) -> Any:
+        with lock:
+            seen["now"] += 1
+            seen["most"] = max(seen["most"], seen["now"])
+        try:
+            time.sleep(0.05)
+            return original(self, *args, **kwargs)
+        finally:
+            with lock:
+                seen["now"] -= 1
+
+    monkeypatch.setattr(_copilot_worker._Worker, "run", run)
+    return seen
+
+
+def test_a_burst_after_a_pause_starts_no_daemons_beside_the_expired_ones(
+    fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(capacity, "_POLL_SECONDS", 0.01)
+    idle_now = [1000.0]
+    monkeypatch.setattr(_copilot_worker, "_idle_clock", lambda: idle_now[0])
+    original_close = _copilot_worker._Worker.close
+
+    def slow_close(self, *args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.05)
+        return original_close(self, *args, **kwargs)
+
+    monkeypatch.setattr(_copilot_worker._Worker, "close", slow_close)
+    together = threading.Barrier(6)
+
+    def reply(call: int, _model: str, _reasoning: str, _prompt: str) -> str:
+        if call <= 6:
+            together.wait(timeout=5)
+        return json.dumps(PLAN_VALUE)
+
+    fake_copilot_runtime.reply_fn = reply
+    with capacity.active(CapacitySettings(start_model_calls=6), machine=_Roomy(), shared=None), \
+            ThreadPoolExecutor(max_workers=6) as pool:
+        _calls_at_once(6, pool)
+        assert copilot_worker_pool_stats()["idle"] == 6
+        idle_now[0] += 200.0
+        assert copilot_worker_pool_stats()["usable"] == 0
+        overlap = _count_overlap(monkeypatch)
+        original_checkout = _copilot_worker._CopilotWorkerPool.checkout
+
+        def checkout_after_all_arrived(self, *args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.05)
+            return original_checkout(self, *args, **kwargs)
+
+        monkeypatch.setattr(_copilot_worker._CopilotWorkerPool, "checkout", checkout_after_all_arrived)
+        _calls_at_once(6, pool)
+    assert fake_copilot_runtime.peak_live == 6
+    assert copilot_worker_pool_stats()["closing"] == 0
+    assert overlap["most"] > 1
+
+
+def test_expired_idle_daemons_end_without_another_call(fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_copilot_worker, "_IDLE_CHECK_SECONDS", 0.01)
+    idle_now = [1000.0]
+    monkeypatch.setattr(_copilot_worker, "_idle_clock", lambda: idle_now[0])
+    for _ in range(2):
+        infer(_plan_req(), timeout_seconds=10)
+        time.sleep(0.05)
+        assert fake_copilot_runtime.live == 1
+        idle_now[0] += 200.0
+        deadline = time.monotonic() + 5
+        while fake_copilot_runtime.live and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert fake_copilot_runtime.live == 0
+
+
 def test_pool_idle_ttl_reaping_broken_client_eviction_compatibility_signature_and_ast_contract(
     fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
