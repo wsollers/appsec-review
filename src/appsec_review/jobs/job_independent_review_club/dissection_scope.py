@@ -42,6 +42,7 @@ from appsec_review.jobs.job_independent_review_club.area_slices import (
     is_data_table,
     slice_area,
 )
+from appsec_review.jobs.job_independent_review_club.message_handlers import MessageHandlers
 from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies, recorded_defines
 from appsec_review.jobs.project_sources import ProjectListing, ProjectUnreadable, project_listing
 from appsec_review.machine_faults import raise_machine_fault
@@ -1381,8 +1382,8 @@ def _paths_with_direct_facts(
 def _exposure(item: ComponentBoardItem, direct_facts: int) -> tuple[int, ...]:
     """Sort key of an area by what is exposed in it: one with more kinds of exposure comes first, then the one with more of each.
 
-    It is the work order of the board without an index of input routes, and else decides among areas of one kind that are about
-    as close to outside input (``area_input``).
+    It is the work order of the board without an index of input routes, and else decides among areas of one kind whose ways from
+    outside input are equally good (``area_input``).
 
     A deadline or budget can end the club before the board is empty, so the areas left over must be the least
     exposed ones. SAST results may not decide it: the club works without them. Boundaries count last because their
@@ -2836,6 +2837,10 @@ def _assemble_dissection_board_impl(
     # Areas named in a boundary while the evidence was read -> the items that hold their files now.
     item_cids: dict[str, list[str]] = defaultdict(list)
 
+    def source_of(path: str) -> list[str] | None:
+        return _read_source_lines(resolved_run_root, target_root, target_snapshot, path, file_location_by_path.get(path))
+
+    messages = MessageHandlers(source_of)
     for group_cid, members in groups.items():
         member_by_path: dict[str, _AreaAccumulator] = {}
         lines_by_path: dict[str, list[str]] = {}
@@ -2855,9 +2860,7 @@ def _assemble_dissection_board_impl(
             file_id = file_id_by_path.get(path)
             if file_id in members[index].entity_ids and _safe_logical_id(file_id) is not None:
                 file_ids[path] = file_id
-            lines = _read_source_lines(
-                resolved_run_root, target_root, target_snapshot, path, file_location_by_path.get(path)
-            )
+            lines = source_of(path)
             if lines is None:
                 unreadable.append(path)
                 kept_paths.append(path)
@@ -2879,6 +2882,7 @@ def _assemble_dissection_board_impl(
                 continue
             lines_by_path[path] = lines
             kept_paths.append(path)
+            messages.see(path, lines)
         if clean_paths and not kept_paths:
             continue
 
@@ -2992,7 +2996,7 @@ def _assemble_dissection_board_impl(
     copies = FirstCopies(in_exposure_order, recorded_defines(compile_flags))
     assembled_items, known_input, missing_routes = by_outside_input(
         resolved_run_root, in_exposure_order,
-        [_exposure(item, direct_facts) for item, direct_facts in sized_items], builds=input_routes, copies=copies,
+        [_exposure(item, direct_facts) for item, direct_facts in sized_items], builds=input_routes, copies=copies, messages=messages,
     )
     assembled_items, same_source_as = copies.noted(assembled_items), copies.same_as
     for text in order_gaps(missing_routes):

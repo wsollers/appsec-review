@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 import sys
 
-from appsec_review.jobs.job_independent_review_club.area_input import GROUPS
+from appsec_review.jobs.job_independent_review_club.area_input import FROM_PASSED_ON, GROUPS
 from appsec_review.jobs.job_independent_review_club.dissection_scope import DissectionBoardScope, assemble_dissection_board
 from appsec_review.reachability.input_routes import Routes
 from appsec_review.retrieval.core import resolve_accepted_manifest
@@ -40,16 +40,17 @@ def preview(scope: DissectionBoardScope, *firsts: int) -> str:
         lines += ["", f"First {len(areas[:first])} areas: {_distinct(scope, areas[:first])} distinct places", *(_counts(scope, first) if known else ())]
     lines += ["", "place  kind whose turn it was, calls from outside input, area" if known else "place  area"]
     for place, area in enumerate(areas[:max(firsts)], 1):
-        text = f"{place:5}  "
+        text, start = f"{place:5}  ", ""
         if known:
             found = known[area.area_id]
             way = next((way for way in found.ways if way.group == found.turn), None)
             steps = "-" if way is None else f"{way.distance}{'' if way.exact else '?'}"
             text += f"{found.turn:42}{steps:>4}  "
+            start = (f", from {way.start}" if way is not None and way.distance else "") + (", handles messages" if found.handles_messages else "")
         text += f"{area.area_id}  {area.name}  {', '.join(area.source_paths[:3])}"
         if len(area.source_paths) > 3:
             text += f" and {len(area.source_paths) - 3} more"
-        lines.append(text + (f", repeats {same}" if (same := scope.same_source_as.get(area.area_id)) else ""))
+        lines.append(text + start + (f", repeats {same}" if (same := scope.same_source_as.get(area.area_id)) else ""))
     if known:
         lines.append("? = a step on the way isn't established.")
     return "\n".join(lines)
@@ -69,12 +70,17 @@ def _counts(scope: DissectionBoardScope, first: int) -> list[str]:
 
     every, taken = Counter(map(cell, areas)), Counter(map(cell, chosen))
     turn = Counter(known[area.area_id].turn for area in chosen)
+    found = [known[area.area_id] for area in chosen]
     lines = ["Chosen/all areas by the first kind that applies and the calls from outside input:",
               f"{'':42}{'turns':>6}{'all':>9}" + "".join(f"{head:>8}" for head in (*range(_FAR), f"{_FAR}+"))]
     for group in GROUPS:
         cells = [f"{taken[group, at]}/{every[group, at]}" if every[group, at] else "." for at in range(_FAR + 1)]
         total = "/".join(str(sum(count for (name, _at), count in counts.items() if name == group)) for counts in (taken, every))
         lines.append(f"{group:42}{turn[group]:6}{total:>9}" + "".join(f"{cell:>8}" for cell in cells))
+    ways = [[way for way in area.ways if way.group != FROM_PASSED_ON] for area in found]
+    lines.append(f"{sum(any(way.exact for way in area) for area in ways)} with an established way from outside input, "
+                 f"{sum(any(not way.distance for way in area) for area in ways)} with input in the area itself, "
+                 f"{sum(area.handles_messages for area in found)} with a declared handler of remote messages")
     return lines
 
 

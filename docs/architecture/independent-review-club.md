@@ -65,18 +65,25 @@ area. There are five kinds of areas, and they take turns, so each kind has a sha
 
 | Kind | Turns | Areas |
 | --- | --- | --- |
-| Network | 3 of 6 | A known route starts at a network, at another process, or at a source that isn't known |
-| Local | 1 of 6 | A known route starts at a file, the command line or the environment |
-| Passed on | 1 of 6 | Outside data is known to get there, but not where it came in |
-| No known route | 1 of 6 | Nothing is known, which doesn't mean that no input gets there |
+| Network | 6 of 10 | A known route starts at a network, at another process, or at a source that isn't known |
+| Local | 2 of 10 | A known route starts at a file, the command line or the environment |
+| Passed on | 1 of 10 | Outside data is known to get there, but not where it came in |
+| No known route | 1 of 10 | Nothing is known, which doesn't mean that no input gets there |
 | Not covered | Its part of all areas | No build of the index compiles it, for example another language, a file left out of the builds, or a build whose index failed. The others share the rest |
 
 - An area with network and local routes waits in both kinds. When a kind has no area left, the others share its turns.
 - Areas without a known route never have more places than a kind with evidence that still has areas waiting. That doesn't hold
   for areas that the index doesn't cover: nothing was measured there, so they keep the share that they have in the whole list.
-- Within a kind, 0 to 2 calls from the input count as equally close, then 3 to 5, then more. Among equally close areas the more
-  exposed one comes first (direct graph facts such as sinks and entry points, behaviour tags, PII metadata, shared boundaries),
-  then the one whose route is established in every step, then the shorter route.
+- Within a kind, an area with a way that is established in every step comes before one that is only possibly reached. In a large
+  C++ program many short ways are only possible, because a call through a pointer or a virtual function gets every target that
+  fits. The fewest calls come next, so areas where the input comes in are first. A function with many callers is a helper, such as
+  a container, and says little about the input: 10 callers count as one more call, 100 as two.
+- Among ways that are equal in that, areas whose input comes from the same place wait for those of the other places, so one place
+  that leads everywhere doesn't fill the list. Then the more exposed area comes first (direct graph facts such as sinks and entry
+  points, behaviour tags, PII metadata, shared boundaries).
+- Every second turn of the network kind goes to an area with a function that the program declares as the handler of a remote
+  message, as long as there are any (`message_handlers.py`). The [message lists](owasp-control-workbench.md#handlers-of-remote-messages)
+  and registrations in the source say so, also if no route leads to the function. The order takes nothing from the OWASP job.
 - When several projects compile the same files, each has an area for them. Such an area comes after all areas with source of
   their own if **one** earlier area has all its source lines; a partial overlap doesn't count. The repeats take turns by kind too.
   Both areas say so in `same_source`, and whether the recorded compiler commands of their files have different defines. No
@@ -102,7 +109,8 @@ writes nothing:
 python -m appsec_review.jobs.job_independent_review_club.area_preview runs/<run-id> --first 40 100
 ```
 
-It also prints how many of these places, and of all areas, don't repeat the source of an earlier area. Run it where the target's source has the path that the run recorded, as in the application container. For a large program it takes
+It also prints how many of these places, and of all areas, don't repeat the source of an earlier area, and how many have an
+established way, input in the area itself or a declared message handler. Each place names the function where its input came in. Run it where the target's source has the path that the run recorded, as in the application container. For a large program it takes
 as long as the board of the job, about half an hour for 39 GB of code property graph.
 
 ### Files without a single owner

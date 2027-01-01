@@ -7,8 +7,9 @@ import os
 import pytest
 
 from appsec_review.jobs.job_input_route_index import job as producer
-from appsec_review.reachability import Edge, Function, Root, Unresolved
+from appsec_review.reachability import Edge, Function, Gap, Root, Unresolved
 from appsec_review.reachability import input_routes
+from appsec_review.reachability.declared import PROBLEMS
 from appsec_review.reachability.input_routes import build as build_index
 from appsec_review.retrieval import RetrievalCore, input_routes as module
 from appsec_review.retrieval._query_work import CursorError, RequestError
@@ -245,6 +246,20 @@ def test_callers_that_were_not_looked_at_are_a_named_gap(make, monkeypatch):
 
 def test_a_build_that_was_read_incompletely_is_named(make):
     assert "build server was not read completely" in told(ask(make(complete=False), mode="entries"))
+
+
+def test_a_declared_entry_point_without_a_function_does_not_make_the_build_incompletely_read(make):
+    def gap(name, reason="no_such_function"):
+        return Gap("input_facts_missing", name=name, detail=f"declared by the operator: {PROBLEMS[reason]}")
+    text = told(ask(make(gaps=[gap("Old::take"), gap("Old::give"), gap("parse", "overload_not_known")]), mode="entries"))
+    assert "2 entry point(s) that the operator declared match no function of it" in text and "Old::give, Old::take" in text
+    assert "1 entry point(s) that the operator declared can't be told apart" in text and "was not read completely" not in text
+
+
+def test_a_query_that_is_missing_still_counts_as_read_incompletely(make):
+    gaps = [Gap("input_facts_missing", name="Old::take", detail=f"declared by the operator: {PROBLEMS['no_such_function']}"),
+            Gap("input_facts_missing", detail="input_parameters: missing")]
+    assert "build server was not read completely" in told(ask(make(gaps=gaps), mode="entries"))
 
 
 def test_a_lookup_worker_gives_the_same_answer_or_a_named_gap(make):
