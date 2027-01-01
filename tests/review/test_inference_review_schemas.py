@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2] / "docs" / "schemas" / "inference-sec
 NAMES = ("common", "ledger-event", "claim", "evidence-relation", "cell-record", "gap", "worker-turn",
          "red-discovery-result", "blue-result", "verifier-result", "adjudication", "score-package", "finding-package", "handoff",
          "red-compact", "blue-compact", "verifier-compact", "judge-result-compact", "judge-result",
-         "lead-triage-result", "lead-first-check-result", "pre-vetting-score-result", "reach-judgment-result", "hunting-campaign-plan", "compact-investigation", "chain-records", "chain-composer-result",
+         "lead-triage-result", "lead-first-check-result", "pre-vetting-score-result", "reach-judgment-result", "club-quick-look-result", "hunting-campaign-plan", "compact-investigation", "chain-records", "chain-composer-result",
          "chain-challenge-result", "chain-continuity-fact", "attack-chain", "attack-chain-manifest", "finding-path",
          "bounded-comparison-answer")
 SCHEMAS = {name: json.loads((ROOT / f"{name}.schema.json").read_text()) for name in NAMES}

@@ -102,6 +102,10 @@ was finished is in its own state, and what other compiler settings change in the
 (`areas_before_limit`) and each one with its files (`omitted_areas`). The gap `club_areas_not_checked` points there, and the final
 report has the number under [`packages_not_checked`](../operations/final-report.md).
 
+With `quick_look_promoted_areas` a small model takes one short look at each of these areas, and the most promising ones go on the
+board after the others. The rest stays in the same gap and list, as looked at quickly or as not checked. See
+[Quick look at the areas over the limit](../operations/job_independent_review_club.md#quick-look-at-the-areas-over-the-limit).
+
 To see the order before the paid part begins, run this on a run whose index and review data are finished. It asks no model and
 writes nothing:
 

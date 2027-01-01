@@ -46,10 +46,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L544) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L577) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L685) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L669) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L573) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L613) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L724) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L708) |
 
 ### Accepted input declarations
 
@@ -698,7 +698,9 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    signals without scanner findings. `coordination.max_areas_per_run` is `"all"` by default: every
    eligible area goes on the board, ordered by how outside input gets to it and by exposure
    ([order of the areas](../architecture/independent-review-club.md#order-of-the-areas), [T-5275](../TODO.md)).
-   A number caps the board. The areas and files that it leaves out are listed as not checked.
+   A number caps the board. The areas and files that it leaves out are listed as not checked. With
+   `coordination.quick_look_promoted_areas` a small model looks at them first and adds the most promising ones to the board
+   ([quick look](#quick-look-at-the-areas-over-the-limit)).
    - **Slices.** An area holds what one turn can show in full, so a large file is divided at function
      boundaries over several areas (`area:<component>:m01`, `:m02`, ..., `area_slices.py`). The board
      item records the lines of each part in `source_ranges`; a file without an entry there belongs to
@@ -824,6 +826,11 @@ and carry this job's id in the run log and in the usage figures. That budget is 
 the review counts can together use up to twice the configured amount. The questions about reachability count toward none of
 these budgets, in either job.
 
+The [quick look](#quick-look-at-the-areas-over-the-limit), which is off by default, makes its calls with the club's
+`models.quick_look` profile, as `lead_triager` with the
+[`club_area_scout`](../generated/guidance.md#roles-club_area_scout) guidance. They have a budget of their own of the same
+size as the ratings (`budgets` of `job_inference_security_review`) and use the `retry` settings of that job.
+
 Python `ClubManager` owns scheduling, phase gates, answer-schema validation (`ClubSchemaSet`), concurrency
 (`max_concurrent_inflight_calls = 4`), whole-job budgets (`budgets.max_model_turns = 20000`,
 `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries = 80000`), limits per call
@@ -832,6 +839,67 @@ Python `ClubManager` owns scheduling, phase gates, answer-schema validation (`Cl
 deadline by default), and SQLite coordination state; model prose never mutates phase
 state directly or overrides downstream `independent_verifier` confirmation.
 
+## Quick look at the areas over the limit
+
+On a large target `max_areas_per_run` leaves most areas unread. The quick look asks a small model about each of them, one short
+call per area, and the best ones are read by the teams in addition to the limit. It is **off by default**. A profile turns it
+on with a number of areas and a model:
+
+```toml
+[jobs.job_independent_review_club.settings.coordination]
+max_areas_per_run = 100
+quick_look_promoted_areas = 200
+
+[jobs.job_independent_review_club.settings.models.quick_look]
+provider = "copilot-sdk"
+model = "claude-haiku-5.5"
+reasoning = "low"
+max_input_tokens = 32000
+max_output_tokens = 8000
+max_queries = 0
+max_turns = 1
+timeout_seconds = 300
+```
+
+Both are fixed when the run is created. They need the `job_inference_security_review` settings in the same run. Without a limit
+on the areas there is nothing to look at. Every promoted area costs as much as any other area of the club, which is far more than
+the quick look itself.
+
+- **What the model sees.** The source of the area. If that is more than `max_input_tokens` allows, the functions that outside
+  input gets closest to come first, and the request says how many lines are missing. With it go the established
+  [routes of outside input](job_input_route_index.md) and the programs that the area is built into. It gets no scanner result
+  and no tools.
+- **What it answers.** A score from 0 to 100 and up to three concerns: function, lines, what might go wrong, what would rule it
+  out (`appsec-review/club-quick-look-result/1`). A concern whose lines or function aren't in the source that was shown is
+  dropped and counted.
+- **What follows.** The areas with the highest scores and at least one concern that holds are put on the board after the others.
+  The teams aren't told why, and don't see the concerns. The answers are no findings.
+- **What is reported.** All other areas stay in the gap `club_areas_not_checked`, which also says how many of them got a quick
+  look only and for how many it failed. `omitted_areas` of the board document has the score and the concerns of each. An area
+  without a concern is not clean. `quick-look.json` of the step has every answer, the counts and the tokens.
+- **Failures.** The calls run in parallel in the work order of the areas. One that fails leaves only its own area without an
+  answer. An identical request uses the [stored answer](recovery-repair.md#reusing-paid-answers-after-a-restart).
+
+**Measured.** On a C and C++ test program with 31 planted faults, cut into 274 areas of at least 60 lines, of which 59 are its own
+code and the rest is library code. How many of the faults are in the first tenth and the first quarter of the areas:
+
+| Order | All areas: 10 % | 25 % | Own code only: 10 % | 25 % | $ per area |
+| --- | --- | --- | --- | --- | --- |
+| Random | 3 | 8 | 3 | 8 | |
+| Work order of the areas | 10 | 26 | 1 | 6 | |
+| `claude-haiku-5.5`, low (two runs) | 26, 27 | 31, 31 | 9, 11 | 22, 22 | 0.0012 |
+| `claude-haiku-5.5`, medium | 27 | 31 | 9 | 22 | 0.0014 |
+| `gpt-6-luna`, low | 24 | 27 | 9 | 21 | 0.0006 |
+| `gpt-6-luna`, medium | 25 | 29 | 8 | 20 | 0.0008 |
+| `gemini-4-hydrogen`, low | 25 | 28 | 10 | 22 | 0.0141 |
+
+- The 23 areas that the job makes of this program are larger and cost $0.0025 each. They are too few to tell the models apart.
+  On them the work order has 8 faults in the first quarter, the small model 14 and 17.
+- In two runs of the same model, 52 of the 68 areas in the first quarter of all areas were the same.
+- A call took 10 to 40 seconds, depending on the load of the provider. No model refused.
+- The planted faults are short and plain. Of five published faults in the library code, the first quarter had one in the one run
+  and two in the other. So a low score says little about a subtle fault.
+
 ## Gaps
 
 Canonical `appsec-review/producer-gap/1` records stream to `gaps.jsonl` via `ctx.record_gap(...)`
@@ -839,7 +907,7 @@ in `O(1)` memory:
 
 - Coverage bounds and optional inputs: unavailable optional non-SAST structural/context shards
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
-  areas left out by an explicit `max_areas_per_run` number (`club_areas_not_checked`, and the scope `repeated_areas` for those whose source lines are in an area on the board), skipped data tables and static text, and exhausted
+  areas left out by an explicit `max_areas_per_run` number (`club_areas_not_checked`, and the scope `repeated_areas` for those whose source lines are in an area on the board; with a [quick look](#quick-look-at-the-areas-over-the-limit), how many got only that), skipped data tables and static text, and exhausted
   follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
 - Routes of outside input: if [`job_input_route_index`](job_input_route_index.md) has no index, or one that lacks a build or was
   made from incomplete stores, a gap with the scope `board_order` says so. Only for targets with C or C++ files.

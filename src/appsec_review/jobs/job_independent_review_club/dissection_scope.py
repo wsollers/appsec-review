@@ -10,7 +10,7 @@ and resolving source IDs -- never raw personal values or literal target text.
 from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 import hashlib
@@ -43,6 +43,7 @@ from appsec_review.jobs.job_independent_review_club.area_slices import (
     slice_area,
 )
 from appsec_review.jobs.job_independent_review_club.message_handlers import MessageHandlers
+from appsec_review.jobs.job_independent_review_club.quick_look import LeftOut
 from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies, recorded_defines
 from appsec_review.jobs.project_sources import ProjectListing, ProjectUnreadable, project_listing
 from appsec_review.machine_faults import raise_machine_fault
@@ -300,6 +301,13 @@ class DissectionBoardScope:
     known_input: Mapping[str, AreaInput] = field(default_factory=dict, repr=False, compare=False)
     # The areas whose source lines are all in an earlier area, each with that one. ``omitted_areas`` and ``same_source`` have it too.
     same_source_as: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    # What the quick look at the areas over the limit said in short (``quick_look``); None when there was none.
+    quick_look: Mapping[str, Any] | None = None
+
+    @property
+    def promoted_areas(self) -> int:
+        """How many areas at the end of the board are there because of the quick look."""
+        return 0 if self.quick_look is None else len(self.quick_look["promoted"])
 
     @property
     def areas_repeated_over_limit(self) -> int:
@@ -333,6 +341,7 @@ class DissectionBoardScope:
             "skipped_sources": [dict(row) for row in self.skipped_sources],
             "areas_before_limit": len(self.board_items) + len(self.omitted_areas),
             "omitted_areas": [dict(row) for row in self.omitted_areas],
+            **({} if self.quick_look is None else {"quick_look": dict(self.quick_look)}),
         }
 
 
@@ -491,6 +500,7 @@ _SKIP_NO_CODE = "documentation or static text without code"
 _SKIP_DATA_TABLE = "pure data table without a function"
 _SKIP_BY_POLICY = "left out by source policy: "
 _SAME_SOURCE = "same source lines as an area on the board"
+_QUICK_LOOK_ONLY = "quick look only"
 _SKIP_OVER_LIMIT = "not checked: all areas with it are over max_areas_per_run, omitted_areas lists them"
 _NAMED_PATHS_CHARS = 1_000  # of the files that the gap about the omitted areas names
 _REVIEW_GUIDANCE = "review_guidance"
@@ -1394,14 +1404,19 @@ def _exposure(item: ComponentBoardItem, direct_facts: int) -> tuple[int, ...]:
     return -sum(map(bool, signals)), *(-count for count in signals)
 
 
-def _omitted_area(item: ComponentBoardItem, known: AreaInput | None, first: str | None, on_board: bool) -> dict[str, Any]:
+def _omitted_area(item: ComponentBoardItem, known: AreaInput | None, first: str | None, on_board: bool,
+                  look: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    looked_at = look is not None and "score" in look and not on_board
     row: dict[str, Any] = {
         "area_id": item.area_id, "component_id": item.component_id, "name": item.name,
-        "status": _SAME_SOURCE if on_board else "not checked", **({"same_source_as": first} if first else {}),
+        "status": _SAME_SOURCE if on_board else _QUICK_LOOK_ONLY if looked_at else "not checked",
+        **({"same_source_as": first} if first else {}),
         "source_paths": list(item.source_paths), "source_ranges": [part.to_dict() | {"path": part.path} for part in item.source_ranges],
     }
     if known is not None:
         row |= {"outside_input": known.group, "steps_from_outside_input": known.distance}
+    if look is not None and not on_board:
+        row["quick_look"] = {name: look[name] for name in ("score", "reason", "concerns", "cause") if name in look}
     return row
 
 
@@ -1410,9 +1425,13 @@ def _omitted_reason(omitted: Sequence[Mapping[str, Any]], total: int, limit: Cou
     """The final report repeats this text (``areas_not_checked`` of the publication gate): the counts come before the names."""
     with_route = sum(row.get("steps_from_outside_input") is not None for row in omitted)
     repeats = sum("same_source_as" in row for row in omitted)
+    looked_at = sum(row["status"] == _QUICK_LOOK_ONLY for row in omitted)
+    failed = sum("cause" in row.get("quick_look", {}) for row in omitted)
     named = [path for path, end in zip(unchecked, accumulate(len(path) + 2 for path in unchecked)) if end <= _NAMED_PATHS_CHARS]
     more = f" and {len(unchecked) - len(named)} more" if len(named) < len(unchecked) else ""
     return (f"{AREAS_NOT_CHECKED}{len(omitted)} of {total} areas were left out by max_areas_per_run = {limit} and not checked"
+            + (f", {looked_at} of them got only a quick look by a small model, which can't say that an area is clean" if looked_at else "")
+            + (f", the quick look at {failed} of them failed" if failed else "")
             + (f", {with_route} of them with a known route of outside input" if routes_known else "")
             + (f", {repeats} of them with the same source lines as another one of them" if repeats else "")
             + "; omitted_areas in the board artifact (board.json) lists them. "
@@ -1427,10 +1446,13 @@ def assemble_dissection_board(
     max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
     input_routes: Sequence[Routes] | None = None,
+    quick_look: Callable[[LeftOut], Mapping[str, Any]] | None = None,
 ) -> DissectionBoardScope:
     """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board.
 
     ``input_routes`` replaces the index of outside-input routes of the run, for a preview of a run that has none yet.
+    ``quick_look`` gets the areas that ``max_areas`` leaves out and returns the document of ``quick_look.quick_look``. The areas that
+    it promotes come after the others on the board.
     """
     parse_count_limit(max_areas, "max_areas")
     from appsec_review.storage.validation import current_validation, validation_scope
@@ -1445,6 +1467,7 @@ def assemble_dissection_board(
                 max_areas=max_areas,
                 source_dispositions=source_dispositions,
                 input_routes=input_routes,
+                quick_look=quick_look,
             )
     return _assemble_dissection_board_impl(
         resolved_run_root,
@@ -1453,6 +1476,7 @@ def assemble_dissection_board(
         max_areas=max_areas,
         source_dispositions=source_dispositions,
         input_routes=input_routes,
+        quick_look=quick_look,
     )
 
 
@@ -1464,6 +1488,7 @@ def _assemble_dissection_board_impl(
     max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
     input_routes: Sequence[Routes] | None = None,
+    quick_look: Callable[[LeftOut], Mapping[str, Any]] | None = None,
 ) -> DissectionBoardScope:
     resolved_manifest_path = Path(manifest_path).resolve()
     dispositions = _resolve_source_dispositions(resolved_run_root, source_dispositions)
@@ -3046,12 +3071,24 @@ def _assemble_dissection_board_impl(
             ))
 
     omitted_areas: tuple[dict[str, Any], ...] = ()
+    looks: dict[str, Mapping[str, Any]] = {}
+    quick_look_summary: dict[str, Any] | None = None
     if len(assembled_items) > (admitted := limit_count(max_areas, len(assembled_items))):
         total, left_out = len(assembled_items), assembled_items[admitted:]
         assembled_items = assembled_items[:admitted]
+        if quick_look is not None:
+            looked = quick_look(LeftOut(
+                resolved_run_root, tuple(item for item in left_out if item.area_id not in same_source_as), source_of,
+                function_spans, input_routes, resolved_manifest_path, verified_sha, index_selection))
+            looks = {str(row["area_id"]): row for row in looked["areas"]}
+            by_id = {item.area_id: item for item in left_out}
+            assembled_items.extend(by_id.pop(area_id) for area_id in looked["promoted"])
+            left_out = list(by_id.values())
+            quick_look_summary = {name: looked[name] for name in ("provider", "model", "reasoning", "counts", "promoted", "meaning")}
         on_board = {item.area_id for item in assembled_items}
         omitted_areas = tuple(
-            _omitted_area(item, known_input.get(item.area_id), first := same_source_as.get(item.area_id), first in on_board)
+            _omitted_area(item, known_input.get(item.area_id), first := same_source_as.get(item.area_id), first in on_board,
+                          looks.get(first or item.area_id))
             for item in left_out)
         not_checked = [row for row in omitted_areas if row["status"] != _SAME_SOURCE]
         checked = {path for item in assembled_items for path in item.source_paths}
@@ -3120,6 +3157,7 @@ def _assemble_dissection_board_impl(
         omitted_areas=omitted_areas,
         known_input=known_input,
         same_source_as=same_source_as,
+        quick_look=quick_look_summary,
     )
 
 

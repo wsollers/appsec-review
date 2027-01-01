@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/inference-security-review/club-quick-look-result.schema.json",
+  "title": "Club quick look result",
+  "description": "The closed reply of one club_area_scout turn (appsec-review/club-quick-look-result/1). One item per area of the request, named by lead_id. An item that is missing, repeated or invalid is no answer: the area is asked about again. A concern whose lines or function are not in the shown source is thrown away. No concern is never proof that an area is free of faults.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/club-quick-look-result/1"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lead_id",
+          "concerns",
+          "score",
+          "reason"
+        ],
+        "properties": {
+          "lead_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "concerns": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function",
+                "source",
+                "first_line",
+                "last_line",
+                "what",
+                "ruled_out_by"
+              ],
+              "properties": {
+                "function": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 300,
+                  "description": "The function as the source writes it; null outside of functions."
+                },
+                "source": {
+                  "type": "string",
+                  "pattern": "^S[1-9][0-9]{0,3}$"
+                },
+                "first_line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "last_line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "what": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000,
+                  "description": "What could go wrong, in one or two sentences."
+                },
+                "ruled_out_by": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000,
+                  "description": "What would show that it can not go wrong."
+                }
+              }
+            }
+          },
+          "score": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "How much a full review of the area is worth, compared with other areas."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      }
+    }
+  }
+}

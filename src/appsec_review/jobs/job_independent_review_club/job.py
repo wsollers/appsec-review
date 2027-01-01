@@ -8,15 +8,18 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.independent_club import (
+    QUICK_LOOK_PROFILE,
     IndependentClubSettings,
     parse_independent_club_settings,
 )
 from appsec_review.config.inference_review import (
     InferenceSecurityReviewSettings,
+    ModelProfileSettings,
     parse_frozen_inference_review_settings,
 )
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.graph.settings import run_configuration
+from appsec_review.guidance.compose import pin_bundle
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -142,6 +145,7 @@ from appsec_review.runtime import Artifact, Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.shared import SharedArtifacts
 
 from .dissection_scope import (
     EVALUATOR_ROOTS,
@@ -151,6 +155,7 @@ from .dissection_scope import (
     is_dissection_admissible_shard,
 )
 from .manager import ClubManager, proposition_places
+from .quick_look import LeftOut, load_quick_look_guidance, quick_look
 from .publication import (
     artifact_ref,
     build_and_validate_handoff,
@@ -461,7 +466,8 @@ def _check_evaluator_isolation(manifest_path: Path) -> None:
         raise IntegrityError("accepted inputs name an evaluator root; Independent Review Club refuses access")
 
 
-def _assemble_verified_scope(unit: UnitContext, settings: IndependentClubSettings) -> DissectionBoardScope:
+def _assemble_verified_scope(unit: UnitContext, settings: IndependentClubSettings,
+                             look: Callable[[LeftOut], Mapping[str, Any]] | None = None) -> DissectionBoardScope:
     _consume_declared_upstreams(unit)
     manifest_path, manifest_sha = resolve_context_manifest(unit.job)
     _check_evaluator_isolation(manifest_path)
@@ -470,6 +476,7 @@ def _assemble_verified_scope(unit: UnitContext, settings: IndependentClubSetting
         manifest_path=manifest_path,
         manifest_sha256=manifest_sha,
         max_areas=settings.max_areas_per_run,
+        quick_look=look,
     )
     if scope.leaked_sast_fields:
         raise IntegrityError(
@@ -497,7 +504,7 @@ def build_job(
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root).resolve()
 
-    def open_gate(unit: UnitContext, scope: DissectionBoardScope, core: RetrievalCore | None = None) -> IssueGate | None:
+    def open_gate(unit: UnitContext, scope: DissectionBoardScope | LeftOut, core: RetrievalCore | None = None) -> IssueGate | None:
         """The gate that every proposition passes before its challenge. ``None`` when the run's ``[vetting]`` table
         filters nothing. Without the table, or when reachability can't be decided, the job stops here."""
         vetting = unit.job.config.vetting
@@ -541,14 +548,42 @@ def build_job(
 
         return decide
 
+    def gate_limits(unit: UnitContext, scope: DissectionBoardScope | LeftOut) -> list[Any]:
+        issue_gate = open_gate(unit, scope)
+        if issue_gate is None:
+            return []
+        issue_gate.close()
+        return list(issue_gate.limits)
+
+    def look_quickly(unit: UnitContext, settings: IndependentClubSettings, left: LeftOut) -> dict[str, Any]:
+        """Asks the small model about the areas over the limit, with the retries and the kind of call budget of the ratings."""
+        review = _review_settings(unit)
+        root = repo(unit)
+        guidance = load_quick_look_guidance(root)
+        pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
+        return quick_look(
+            left, promote=settings.quick_look_promoted_areas,
+            profile=ModelProfileSettings(**settings.models[QUICK_LOOK_PROFILE].to_dict()),
+            infer=infer if infer is not None else _default_infer(), guidance=guidance, schemas=SchemaSet(root / SCHEMA_DIRECTORY),
+            shared=SharedArtifacts.for_job(unit.job),
+            budget=JobBudget(unit.job.attempt_root / "budget", review.budgets, _new_timing_mode="active_v2"), slots=model_slots,
+            max_attempts=review.retry.max_attempts, backoff_seconds=review.retry.backoff_seconds,
+            retry_on_timeout=review.retry.retry_on_timeout, retry_on_provider_error=review.retry.retry_on_provider_error)
+
     def assemble_board(unit: UnitContext) -> Mapping[str, Any]:
         settings = _resolve_settings(unit)
-        scope = _assemble_verified_scope(unit, settings)
-        issue_gate = open_gate(unit, scope)         # asked here, too: nothing is paid for before it
-        limits = []
-        if issue_gate is not None:
-            limits = list(issue_gate.limits)
-            issue_gate.close()
+        limits: list[Any] | None = None             # asked here, too: nothing is paid for before it
+        looked: dict[str, Any] = {}
+
+        def look(left: LeftOut) -> Mapping[str, Any]:
+            nonlocal limits
+            limits = gate_limits(unit, left)
+            looked.update(look_quickly(unit, settings, left))
+            return looked
+
+        scope = _assemble_verified_scope(unit, settings, look if settings.quick_look_promoted_areas else None)
+        if limits is None:
+            limits = gate_limits(unit, scope)
         board_doc = scope.to_dict()
         ref = _write_unit_json(unit, "dissection-board-scope.json", board_doc)
         untagged_count = sum(1 for item in scope.board_items if item.untagged_first_party)
@@ -570,6 +605,7 @@ def build_job(
             "manifest_sha256": scope.manifest_sha256,
             "read_view_sha256": scope.read_view_sha256,
             "item_count": len(scope.board_items),
+            **({"quick_look": _write_unit_json(unit, "quick-look.json", looked)} if looked else {}),
             "gaps": gaps,
             "terminal_status": _terminal_status(gaps),
         }
@@ -580,7 +616,10 @@ def build_job(
         settings = _resolve_settings(unit)
         board_out = unit.output("board.assemble_board")
         with validation_scope(unit.job.run_root.resolve()):
-            scope = _assemble_verified_scope(unit, settings)
+            # The choice of ``board.assemble_board`` counts: nothing is asked again here.
+            looked = board_out.get("quick_look")
+            scope = _assemble_verified_scope(
+                unit, settings, None if looked is None else lambda _left: _read_unit_json(unit.job.run_root, looked))
             if (
                 scope.manifest_sha256 != board_out["manifest_sha256"]
                 or scope.read_view_sha256 != board_out["read_view_sha256"]

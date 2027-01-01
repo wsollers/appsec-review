@@ -530,6 +530,25 @@
       ],
       "tools": []
     },
+    "club_area_scout": {
+      "responsibility": "Take one quick look at the source of one area that the independent review club has not read, and say how much a full review of it would be worth and where to start.",
+      "path": "pipeline/prompt-fragments/roles/club_area_scout.md",
+      "lens": "skeptical",
+      "output_schema": "club-quick-look-result",
+      "outputs": [],
+      "prohibited": [
+        "accept_claim",
+        "execute_code",
+        "override_score",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": []
+    },
     "bounded_comparator": {
       "responsibility": "Compare one approved property and countercase against only the supplied source excerpts.",
       "path": "pipeline/prompt-fragments/roles/bounded_comparator.md",
@@ -974,6 +993,9 @@
       },
       "judge_outside_code": {
         "path": "pipeline/guidance/tasks/inference-security-review/judge_outside_code.md"
+      },
+      "quick_look_area": {
+        "path": "pipeline/guidance/tasks/inference-security-review/quick_look_area.md"
       },
       "compare_approved_question": {
         "path": "pipeline/guidance/tasks/inference-security-review/compare_approved_question.md"

@@ -21,6 +21,7 @@ from appsec_review.review.models import Role
 
 SEMANTIC_VIEW_SCHEMA = "appsec-review/independent-club-semantic-settings/1"
 REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
+QUICK_LOOK_PROFILE = "quick_look"
 _PROFILE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _NONEMPTY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _PREFIX = f"jobs.{JOB_ID}.settings"
@@ -127,10 +128,16 @@ class IndependentClubSettings:
     max_reanalysis_bounces: int = 0
     # The club ends when nothing has finished for this long; 0 leaves only the total cap.
     stage_stall_seconds: int = 0
+    # A quick look by ``models.quick_look`` chooses this many more areas from those over ``max_areas_per_run``; 0 is none.
+    quick_look_promoted_areas: int = 0
 
     def __post_init__(self) -> None:
         if type(self.max_reanalysis_bounces) is not int or not 0 <= self.max_reanalysis_bounces <= 4:
             raise ValueError(f"{_PREFIX}.coordination.max_reanalysis_bounces must be an integer between 0 and 4")
+        _int(self.quick_look_promoted_areas, f"{_PREFIX}.coordination.quick_look_promoted_areas", 0, 100_000)
+        if self.quick_look_promoted_areas and QUICK_LOOK_PROFILE not in self.models:
+            raise ValueError(f"{_PREFIX}.coordination.quick_look_promoted_areas needs a [{_PREFIX}.models.{QUICK_LOOK_PROFILE}] table: "
+                             "its model takes the quick look")
 
     def participants_for(self, teams: int) -> int:
         """Managers plus the members of ``teams`` teams; with ``auto`` only the club knows the number."""
@@ -176,6 +183,7 @@ class IndependentClubSettings:
                     if self.max_reanalysis_bounces > 0
                     else {}
                 ),
+                **({"quick_look_promoted_areas": self.quick_look_promoted_areas} if self.quick_look_promoted_areas else {}),
             },
             "models": {name: profile.to_dict() for name, profile in sorted(self.models.items())},
             "roles": {role.value: {"model_profile": profile}
@@ -273,7 +281,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         f"{_PREFIX}.coordination",
         {"max_areas_per_run", "max_peer_exchanges_per_area", "max_cross_team_questions_per_team",
          "max_autonomous_followups_per_team", "max_followup_depth"},
-        {"max_reanalysis_bounces"},
+        {"max_reanalysis_bounces", "quick_look_promoted_areas"},
     )
     max_areas = parse_count_limit(coord["max_areas_per_run"], f"{_PREFIX}.coordination.max_areas_per_run")
     max_peer = _int(coord["max_peer_exchanges_per_area"], f"{_PREFIX}.coordination.max_peer_exchanges_per_area", 0, 4)
@@ -358,6 +366,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         max_followup_depth=max_depth,
         models=MappingProxyType(models),
         role_models=MappingProxyType(role_models),
+        quick_look_promoted_areas=coord.get("quick_look_promoted_areas", 0),
         budgets=budgets,
         max_reanalysis_bounces=max_reanalysis_bounces,
         stage_stall_seconds=stage_stall,
