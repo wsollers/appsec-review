@@ -110,7 +110,7 @@ from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.lead_first_check import (
     VettingStoppedError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
 )
-from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
+from appsec_review.review.lead_first_check_sources import AcceptedLookSources, LeadExcerpts, secret_paths
 from appsec_review.review.lead_gate import gate_leads
 from appsec_review.review.lead_third_look import load_third_look_guidance
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, SharedArtifacts
@@ -809,10 +809,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                 limits=retrieval_limits(unit.job))
         document: dict[str, Any] = disabled_document(settings.triage)
         try:
+            excerpts = LeadExcerpts(core, job_id=JOB_ID)
+
             def read_excerpt(lead):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
-                    located, reason = core.read_source_lines(identity=lead.observation_id)
-                return (located["lines"] if located is not None else None), reason
+                    return excerpts(lead)
 
             if settings.triage.enabled:
                 guidance = load_triage_guidance(repo(unit))
@@ -827,6 +828,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 if counts["unresolved"]:
                     gaps.append(f"lead_triage: {counts['unresolved']} of {counts['unknown_leads']} unknown-severity "
                                 "leads stay unknown")
+                gaps.extend(excerpts.gaps("lead_triage"))
             if settings.first_check.enabled:
                 checked = first_check(unit, collection, document, core, turn)
                 document["first_check"] = checked.document

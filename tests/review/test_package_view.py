@@ -682,6 +682,36 @@ def test_member_lines_join_the_slice_and_members_outside_the_span_get_a_window()
     assert window["ref"] == far and window["lines"] == "18-40" and gaps == []
 
 
+@pytest.mark.parametrize("line, shown", [(30, ["29-31", "1-2"]), (20, ["1-3"])], ids=["cited", "not-cited"])
+def test_a_failed_control_without_a_location_row_keeps_its_place(line: int, shown: list[str]) -> None:
+    from appsec_review.review.package_view import _Builder
+    ref, source, sha = "asr:precomputed_fact:" + "a" * 64, "asr:source_file:" + "b" * 64, "f" * 64
+
+    class Core:
+        def find(self, **_kwargs):
+            return {"results": [{"identity": ref}]}
+
+        def read_source_lines(self, *, identity):
+            return ({"location": {"path": "src/a.c", "start_line": 1, "end_line": 40, "file_sha256": sha},
+                     "lines": [f"line {number}" for number in range(1, 41)]}, None) if identity == source else (
+                None, "entity has no resolving source location")
+
+    evidence = [{"resolved": True, "source_identity": source,
+                 "locator": {"kind": "source", "path": "src/a.c", "file_sha256": sha, "lines": lines}}
+                for lines in ([1, 3], [29, 31])]
+    assessment = {"evidence": evidence if line == 30 else evidence[:1], "failure": {"path": "src/a.c", "start_line": line}}
+    package = {"kind": "finding_lead", "neighborhood": {"function": None}, "lead_menu": [
+        {"observation_id": ref, "lead_family": "owasp_control", "control_assessment": assessment}]}
+    builder = _Builder(package, Core(), ViewLimits(max_source_lines=5))
+
+    [lead] = builder.leads()
+    rows, gaps = builder.source_rows([lead])
+
+    assert (lead["where"]["path"], lead["where"]["line"]) == ("src/a.c", line)
+    assert [row["lines"] for row in rows] == shown
+    assert any("the code the control fails at, src/a.c:20" in gap for gap in gaps) == (line == 20)
+
+
 @pytest.mark.parametrize("function", [None, {"symbol": "asr:symbol:" + "d" * 64, "name": "before", "path": "src/a.cpp",
                                              "start_line": 1}], ids=["no-function", "preceding-function"])
 def test_a_lead_in_a_macro_style_function_shows_the_whole_body(function) -> None:

@@ -97,7 +97,7 @@ from appsec_review.review.lead_families import (
     FIRST_CHECK_REASONS, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED, FIRST_CHECK_RESIDUALS, FIRST_CHECK_SET_ASIDE,
     FIRST_CHECK_STATES, FIRST_CHECK_UNCHECKED, FIRST_CHECK_UNDECIDED, FIRST_CHECK_UNRATED, SEVERITY_ORDER, Lead,
 )
-from appsec_review.review.lead_first_check_sources import Look, SourceBlock, without_repeats
+from appsec_review.review.lead_first_check_sources import Look, SourceBlock, unread_gaps, without_repeats
 from appsec_review.review.lead_triage import (
     BUSY, MAX_CWES, RATE_LIMIT, ROLE, RateLimitWatch, TriageGuidance, UNTRUSTED_NOTICE, _batch_record,
     _converse, _limit_delays, _short, _TriageCallAccounting, cache_read, cache_write, cwe_references, estimated_tokens,
@@ -1264,6 +1264,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         for cwe in row.get("critical_types", ()):
             critical.setdefault(cwe, Counter())[row["state"]] += 1
     doubts = Counter(row["not_real"]["outcome"] for row in rows if "not_real" in row)
+    unread = Counter((lead.family, entry.look.unread) for lead in ordered
+                     if (entry := first.get(asked_for.get(lead.observation_id, ""))) is not None and entry.look.unread)
     batches = check.batches + (third_check.batches if third_check is not None else [])
     calls = check.calls + (third_check.calls if third_check is not None else 0)
     third_counts = {} if third_check is None else {
@@ -1308,6 +1310,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings, by_cert),
         "critical_types_set_aside": {cwe: dict(sorted(critical[cwe].items())) for cwe in sorted(critical)},
         "causes": dict(sorted(causes.items())),
+        **({"source_not_read": [{"family": family, "reason": reason, "leads": count}
+                                for (family, reason), count in sorted(unread.items())]} if unread else {}),
         "batches": batches, "leads": rows}
     check_accounting(document, in_scope)
     sent = [row for row in rows if row.get("looks")]
@@ -1533,6 +1537,8 @@ def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:
                     "their rows name the missing fact")
     if counts["shortened"]:
         gaps.append(f"lead_first_check: {counts['shortened']} of {checked} leads were judged on shortened evidence")
+    gaps.extend(unread_gaps("lead_first_check", {(item["family"], item["reason"]): item["leads"]
+                                                 for item in document.get("source_not_read", ())}))
     return tuple(gaps)
 
 
