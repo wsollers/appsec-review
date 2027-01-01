@@ -525,7 +525,8 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
 - `first_check_failed:<cause>`: `timeout`, `provider_error`, `provider_unavailable`, `overloaded`, `rate_limit` and
   `budget` are worth a rerun; for `request_too_large` lower the line bounds or raise the profile's input limit; for
   `missing_item`, `duplicate_item`, `invalid_item`, `uncited_item`, `unbacked_rating` (a rating below the setting
-  that names no shown source line), `invalid_output`, `refused` and `model_token_limit` inspect the recorded attempts;
+  that names no shown source line), `invalid_output`, `refused` and `model_token_limit` inspect the recorded attempts. A lead that alone was over the
+  input limit has then been asked up to three more times with less code, by the size that the model counted;
 - `first_check_undecided:needs_more_context`: the last look was not enough; the row's `missing` names the fact;
 - `first_check_undecided:no_further_source`: the accepted evidence holds no more source for this lead;
 - `first_check_undecided:own_code_not_whole`: not all of the lead's own code could be shown, so the answer can't set the lead aside.
