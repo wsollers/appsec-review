@@ -521,7 +521,11 @@ EVIDENCE_RULES = {"rule_predicates": RULE_PREDICATES_VERSION,
 
 
 def lead_package_rank(document: Mapping[str, Any]) -> tuple[int, str]:
-    """Order lead attention by effective severity, then immutable package identity."""
+    """Order lead attention by effective severity, then by the defect site, then by package identity.
+
+    The package identity hashes the run ID and the manifest. As the first tie-break it would let every run of
+    the same target give a limited number of places to other leads; the partition key names the leads alone.
+    """
     if not isinstance(document, Mapping):
         raise IntegrityError("lead package document is not a mapping")
     package_id = document.get("package_id")
@@ -531,7 +535,11 @@ def lead_package_rank(document: Mapping[str, Any]) -> tuple[int, str]:
     if not isinstance(menu, (list, tuple)) or not menu:
         raise IntegrityError(f"lead package has empty or invalid lead_menu: {package_id}")
     severities = [validated_lead_severity(entry, package_id) for entry in menu]
-    return (min(SEVERITY_ORDER[item] for item in severities), package_id)
+    scope = document.get("scope")
+    partition_key = scope.get("partition_key") if isinstance(scope, Mapping) else None
+    if not isinstance(partition_key, str) or not partition_key:
+        raise IntegrityError(f"lead package missing scope.partition_key: {package_id}")
+    return (min(SEVERITY_ORDER[item] for item in severities), f"{partition_key}:{package_id}")
 
 
 def _granted_entities(record: Mapping[str, Any], packages_doc: Mapping[str, Any],

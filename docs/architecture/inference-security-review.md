@@ -801,7 +801,9 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   `true`). Each lead package records its `admission_reasons` (`reported_severity`, `kev_listed`).
   EPSS is context only and has no admission effect.
 - **Effective lead severity orders work only.** Ordinary lead packages sort by critical, high,
-  medium, low, info, then unknown, with package identity breaking ties. The anchor is the
+  medium, low, info, then unknown. Packages of equal severity sort by their partition key, which names
+  the leads and is the same in every run of one target; the package identity, which hashes the run ID,
+  only breaks a remaining tie. So a package limit leaves out the same leads in every run. The anchor is the
   highest effective-severity lead in the package (reported when known, otherwise assessed).
   This does not change admission policy or the alternating exploratory prefix. It is a nomination,
   never an adjudicated severity. The

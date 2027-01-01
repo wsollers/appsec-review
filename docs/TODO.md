@@ -208,6 +208,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-187 | [Bring the OWASP provider test with 130 rows under ten seconds](#t-187-bring-the-owasp-provider-test-with-130-rows-under-ten-seconds) | review | open |
 | T-188 | [Put the Lean rule files of the finding confirmation in the key of their first job](#t-188-put-the-lean-rule-files-of-the-finding-confirmation-in-the-key-of-their-first-job) | native | open |
 | T-189 | [Bring the review-lane cases of the malformed-answer test under ten seconds](#t-189-bring-the-review-lane-cases-of-the-malformed-answer-test-under-ten-seconds) | testing | open |
+| T-190 | [Rank remediation candidates of equal severity the same way in every run](#t-190-rank-remediation-candidates-of-equal-severity-the-same-way-in-every-run) | pipeline | open |
+| T-191 | [Bring the unanswered earlier-failure test under ten seconds](#t-191-bring-the-unanswered-earlier-failure-test-under-ten-seconds) | testing | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3293,6 +3295,24 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** find out which code asks for the state of the same files again and again, and whether it can ask less often without weakening a file check; that would help a real run too. Separately, see what makes `_prepared_template` slow, which other tests use as well. Don't raise the time limit and don't drop cases to get under it.
 - **Done when:** every case passes in clearly less than 10 seconds when it runs alone, and no file check is weaker than before.
 - **Refs:** T-187, `tests/unit/test_malformed_answers.py`, `tests/review/test_team_handler.py` (`_prepared_template`, `prepared`), `src/appsec_review/storage/shared.py` (`safe_path`), `src/appsec_review/storage/validation.py`.
+
+### T-190 — Rank remediation candidates of equal severity the same way in every run
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `finding_risk_sort_key` breaks a tie in severity by the finding package identity. That identity hashes data of the run, so it's different in every run of the same target. With `max_candidates` set to a number, two runs with the same findings can therefore plan remediations for different ones. The configuration in the repository uses `"all"`, where only the order differs. Lead packages had the same fault under `budget_team_packages`; there the partition key now comes before the package identity.
+- **Scope:** compare the claim identity before the finding package identity. Check first whether the order of the candidates reaches the text of a model request, because a change would then also change the request hash.
+- **Done when:** two runs of the same target with the same findings and a limit choose the same candidates, and a test with different package identities shows it.
+- **Refs:** `src/appsec_review/jobs/job_remediation_planning/prioritization.py` (`finding_risk_sort_key`), `docs/jobs/markdown/job_remediation_planning.md`, `lead_package_rank`.
+
+### T-191 — Bring the unanswered earlier-failure test under ten seconds
+
+- **State:** open
+- **Area:** testing
+- **Why:** `test_earlier_failures.py::test_the_job_checks_an_earlier_failure_when_the_assessor_does_not_answer` takes 12.2 seconds alone and 10.1 in a run with other tests, and the limit for a unit test is 10, so it fails for its time only. Its checks pass. It runs the whole assessment job twice. A profile shows no single slow place: the time goes into the event log, the checks of index shards and file checks.
+- **Scope:** see whether the first of the two runs, which makes the earlier failure, can be shared with the other tests of the file or replaced by its published result. What T-189 finds about repeated file checks helps here too. Don't raise the time limit and don't drop a check.
+- **Done when:** the test passes in clearly less than 10 seconds alone and together with other tests, and its checks are unchanged.
+- **Refs:** T-187, T-189, `tests/unit/job_owasp_control_assessment/test_earlier_failures.py` (`with_a_third_model`), `tests/unit/job_owasp_control_assessment/support.py`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
