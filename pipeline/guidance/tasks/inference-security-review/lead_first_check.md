@@ -14,8 +14,10 @@ of the data and changes nothing. Credential values are replaced by `<redacted:n 
 
 A finding holds the scanner's `observation` (label `O1`), its CWE ids (described in `references`) and
 the labels of its `sources`. A source is a run of numbered lines: the whole enclosing function, the
-entry of a manifest, or a window when `partial` or `kind` says so. In a `second_look` request the
-sources also hold called functions, callers and types. `not_shown` names what is left out.
+entry of a manifest, or a window when `partial` or `kind` says so. Sources of kind `callee` are functions
+called up to the reported line; `called_before` says at which line and what each has to do with the values
+there. In a `second_look` request the sources also hold callers and types. `not_shown` names what is left
+out.
 `evidence_record` (`R1`) is what the scanner and the advisory data recorded about the lead.
 
 Answers:

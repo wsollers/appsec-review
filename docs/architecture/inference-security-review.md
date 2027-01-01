@@ -1503,6 +1503,8 @@ max_slice_lines_per_function = 40
 max_view_bytes = 49152           # byte budget of the model-facing package view (review-protocol-v2.md section 4)
 max_view_source_lines = 160      # longest function excerpt in a view
 max_view_type_declarations = 6   # type declarations embedded in a view
+max_view_setup_bytes = 8192      # functions called at or before the lead's line, with their source; 0 for none
+max_view_setup_lines = 80        # longest excerpt of one of them
 
 [jobs.job_inference_security_review.settings.source_dispositions]   # T-165: review lanes see first_party only
 vendored = ["**/third_party/**", "**/vendor/**", "**/node_modules/**", "**/external/**"]  # (abridged)
@@ -2986,9 +2988,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
 | `settings.first_check.enabled` | `true` | coverage | true/false; must be true while `[vetting]` filters anything |
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_context_setup_bytes` | `8192` | coverage | 0..65536; absent in an older run means `0`, none |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_questions` | `"all"` | coverage | positive integer or `"all"`, for the scoring questions of the whole run |
+| `settings.first_check.max_setup_bytes` | `2048` | coverage | 0..65536; absent in an older run means `0`, none |
+| `settings.first_check.max_setup_lines` | `40` | coverage | 1..1000 |
 | `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |
@@ -3045,6 +3050,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.packages.max_slice_lines` | `120` | coverage | 1..2000; cross-field checks apply |
 | `settings.packages.max_slice_lines_per_function` | `40` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_view_bytes` | `49152` | coverage | 4096..1048576; cross-field checks apply |
+| `settings.packages.max_view_setup_bytes` | `8192` | coverage | 0..262144; absent in an older run means `0`, none |
+| `settings.packages.max_view_setup_lines` | `80` | coverage | 1..1000 |
 | `settings.packages.max_view_source_lines` | `160` | coverage | 10..2000; cross-field checks apply |
 | `settings.packages.max_view_type_declarations` | `6` | coverage | 0..32; cross-field checks apply |
 | `settings.packages.unit_max_files` | `2000` | coverage | 1..100000; cross-field checks apply |

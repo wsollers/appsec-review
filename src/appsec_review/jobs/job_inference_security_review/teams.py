@@ -264,6 +264,7 @@ from appsec_review.review.teams import (
     TeamUnavailable,
 )
 from appsec_review.review.asked_source import Lines, lines_shown, next_source, reads_of, texts_of, together
+from appsec_review.review.setup_functions import setup_functions
 from appsec_review.review.source_reads import source_reads
 from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import HANDED_SOURCE, VerifierContext, claim_context
@@ -598,6 +599,9 @@ VALIDATOR_VERSION = "inference-review-results/4"
 CHAIN_SEEDS_SCHEMA = "appsec-review/red-chain-seeds/1"
 POC_BASIS_SCHEMA = "appsec-review/red-poc-basis/1"
 WARRANTS_SCHEMA = "appsec-review/lane-predicate-warrants/1"
+# These roles may read any function of the source snapshot, not only what their package shows.
+SOURCE_READING_ROLES = frozenset({Role.RED_TEAM_ANALYST, Role.HYPOTHESIS_HUNTER, Role.BLUE_TEAM_REFUTER,
+                                  Role.INDEPENDENT_VERIFIER})
 RESULT_SCHEMAS = {Role.RED_TEAM_ANALYST: red_discovery.SCHEMA_NAME, Role.HYPOTHESIS_HUNTER: red_discovery.SCHEMA_NAME,
                   Role.BLUE_TEAM_REFUTER: "blue-result", Role.INDEPENDENT_VERIFIER: "verifier-result",
                   Role.ADJUDICATION_JUDGE: "judge-result"}
@@ -937,7 +941,7 @@ class ReviewContext:
         candidates = set(self.role_tools.get(role.value, ())) & IN_PROCESS_TOOLS
         if expand:
             candidates.add(EXPAND_TOOL)
-        if role is Role.INDEPENDENT_VERIFIER:
+        if role in SOURCE_READING_ROLES:
             candidates.add(READ_SOURCE_TOOL)
         tools = populated_review_tools(sorted(candidates), indexes, population)
         return candidates, tools, population
@@ -997,6 +1001,8 @@ class ReviewContext:
                 self.core,
                 ViewLimits.from_settings(self.settings.packages),
                 scanner_blind=blind,
+                setup=None if (reader := source_reads(self.core, job_id="job_inference_security_review")) is None
+                else setup_functions(reader),
             )
             if blind:
                 leaks = audit_scanner_blind_leakage(work.document, dict(cached.document))
@@ -3006,7 +3012,7 @@ def _package_has_crypto_signal(
                 return True
         source_rows = vdoc.get("source") or ()
         for srow in source_rows:
-            if isinstance(srow, Mapping):
+            if isinstance(srow, Mapping) and not str(srow.get("role")).startswith("called:"):
                 if _text_has_crypto_keyword(srow.get("path")):
                     return True
                 for line in srow.get("text") or ():

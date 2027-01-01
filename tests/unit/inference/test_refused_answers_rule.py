@@ -164,9 +164,13 @@ def verifier_cell(text):
     return {"schema": "appsec-review/verifier-compact/1", "disposition": "insufficient_evidence", "why": text, "per_predicate": points}
 
 
-@pytest.mark.parametrize("shape", [blue, triage, blue_cell, verifier_cell])
+def remaining_claims(text):
+    return {"schema": "appsec-review/club-lead-remaining-claims/1", "summary": text, "propositions": [], "earlier_claims": []}
+
+
+@pytest.mark.parametrize("shape", [blue, triage, blue_cell, verifier_cell, remaining_claims])
 @pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "turn"])
-def test_every_reply_shape_of_a_challenger_is_judged_by_what_its_text_says(shape, wrapped):
+def test_every_reply_shape_is_judged_by_what_its_text_says(shape, wrapped):
     def sent(text):
         return {"action": "final", "result": shape(text)} if wrapped else shape(text)
 

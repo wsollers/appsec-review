@@ -134,7 +134,7 @@ def _packet(ctx: ReviewContext, scope: AcceptedScope, work: PackageWork, questio
         entry["state"] = "not_in_disclosed_source_view"
         spans = []
         for row in view.document["source"]:
-            if row["ref"] != ref:
+            if row["ref"] != ref or str(row.get("role")).startswith("called:"):
                 continue
             if view.labels.get(row["label"]) != ref:
                 raise IntegrityError("bounded club source row disagrees with its view label")

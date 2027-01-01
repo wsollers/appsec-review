@@ -843,8 +843,9 @@ state directly or overrides downstream `independent_verifier` confirmation.
 ## Quick look at the areas over the limit
 
 On a large target `max_areas_per_run` leaves most areas unread. The quick look asks a small model about each of them, one short
-call per area, and the best ones are read by the teams in addition to the limit. It is **off by default**. A profile turns it
-on with a number of areas and a model:
+call per area, and the best ones are read by the teams in addition to the limit. It is **off by default**. A profile or the
+host's settings file (`data/local-exclusions.toml`) turns it on with a number of areas and a model. The host's file needs every
+line of the model table:
 
 ```toml
 [jobs.job_independent_review_club.settings.coordination]
@@ -860,9 +861,10 @@ max_output_tokens = 8000
 max_queries = 0
 max_turns = 1
 timeout_seconds = 300
+thinking_min_output_tokens = 4096
 ```
 
-Both are fixed when the run is created. They need the `job_inference_security_review` settings in the same run. Without a limit
+Both need the `job_inference_security_review` settings in the same run. Without a limit
 on the areas there is nothing to look at. Every promoted area costs as much as any other area of the club, which is far more than
 the quick look itself.
 
@@ -880,6 +882,22 @@ the quick look itself.
   without a concern is not clean. `quick-look.json` of the step has every answer, the counts and the tokens.
 - **Failures.** The calls run in parallel in the work order of the areas. One that fails leaves only its own area without an
   answer. An identical request uses the [stored answer](recovery-repair.md#reusing-paid-answers-after-a-restart).
+
+**Turning it on for a run that has already started.** Add the settings to the host's file while the run is stopped, and run the
+club again. A finished club keeps its result unless you name it:
+
+```sh
+scripts/review-restart.sh --run-id RUN --rerun-job job_independent_review_club --dry-run
+scripts/review-restart.sh --run-id RUN --rerun-job job_independent_review_club
+```
+
+- **The first areas aren't paid for again**, if [`--recording reuse`](recovery-repair.md#reusing-paid-answers-after-a-restart)
+  was on **before the earlier club attempt started** and the version of the code builds the same requests in the same order of
+  the areas. They don't see the promoted areas: a follow-up, a question to another team or a shared web route that leads there
+  stays as it was without the quick look.
+- **What can still be asked again:** calls that failed, and a turn that holds questions of other teams, when these arrive at
+  another moment than before. Promoted areas can send questions too.
+- **What runs again as well:** everything after the club.
 
 **Measured.** On a C and C++ test program with 31 planted faults, cut into 274 areas of at least 60 lines, of which 59 are its own
 code and the rest is library code. How many of the faults are in the first tenth and the first quarter of the areas:
@@ -901,6 +919,50 @@ code and the rest is library code. How many of the faults are in the first tenth
 - The planted faults are short and plain. Of five published faults in the library code, the first quarter had one in the one run
   and two in the other. So a low score says little about a subtle fault.
 
+## Claims that an answer leaves out
+
+A team lead can lose claims in three ways. Its prompt allows 12 in one answer. After a follow-up it answers again, and only that
+answer counts. And its answer to the challenges of Embedded Blue takes the place of the one before. With
+`remaining_claim_rounds` the club asks the lead for what is missing. It is **off by default**; a profile or the host's settings
+file turns it on:
+
+```toml
+[jobs.job_independent_review_club.settings.coordination]
+remaining_claim_rounds = 3
+```
+
+- **When the lead is asked.** When one of its first two answers has 12 claims or more, or when the second one lacks claims of the
+  first. The same claim in other words counts as there if it is about the same function or sink and kind of fault and at least
+  40 % of the words are the same.
+- **What it is asked.** A call of its own (`reconcile_remaining_claims`) with the same area and observations and a list of the
+  claims so far. For each claim that is missing in the second answer the lead says keep, merged into another claim, or withdrawn
+  with a reason. One that it doesn't answer for stays. Then it adds the claims that are still missing.
+- **When it ends.** When an answer has fewer than 12 claims or nothing new, or after the configured number of rounds.
+- **What follows.** Kept and added claims get their own challenge and their own answers to it, after those of the first claims.
+  Neither can take the place of the other.
+- **Answers to a challenge.** With this setting a claim that such an answer drops without a word stays, with Blue's word on it,
+  unless Blue contradicted it or a new claim about the same function or sink takes its place. If the answer has 12 claims or
+  more, a contradicted one stays too, because there may have been no room for it.
+- **What is recorded.** `remaining_claims` in the area's record has the counts and what was merged. A withdrawn claim is in
+  `withdrawn_propositions` with `answer_outcome = "withdrawn_by_lead"` and the reason.
+
+These gaps, with counts, are recorded with and without the setting:
+
+| Gap | Meaning |
+| --- | --- |
+| `club_claims_left_out` | The last answer still reached the limit of 12, so there may be more |
+| `club_claims_dropped` | Claims of the first answer aren't in the second one, and the lead isn't asked about them because the setting is off |
+| `club_remaining_claims_failed` | The call failed. The claims it was about stay |
+| `club_answer_cut` | An answer had more than is taken: 16 claims, 8 follow-ups or 8 questions of a lead, or the text and citations of an observation |
+| `club_questions_not_sent` | Questions to other teams over the configured number, or in a later answer than the first |
+
+The lead's other requests don't change, nor do those of the reviewers and of Blue about the first claims. So it can be turned on
+[for a stopped run](#quick-look-at-the-areas-over-the-limit) like the quick look, and only the new calls are paid.
+
+The club can't tell which functions a reviewer named and the lead passed over: an observation is free text with a list of places,
+and these include the ones that the reviewer found in order. So that doesn't start a call, but the call asks the lead to go
+through each of them.
+
 ## Gaps
 
 Canonical `appsec-review/producer-gap/1` records stream to `gaps.jsonl` via `ctx.record_gap(...)`
@@ -910,6 +972,7 @@ in `O(1)` memory:
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
   areas left out by an explicit `max_areas_per_run` number (`club_areas_not_checked`, and the scope `repeated_areas` for those whose source lines are in an area on the board; with a [quick look](#quick-look-at-the-areas-over-the-limit), how many got only that), skipped data tables and static text, and exhausted
   follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
+- [Claims that an answer leaves out](#claims-that-an-answer-leaves-out), and parts of an answer that are over its size.
 - Routes of outside input: if [`job_input_route_index`](job_input_route_index.md) has no index, or one that lacks a build or was
   made from incomplete stores, a gap with the scope `board_order` says so. Only for targets with C or C++ files.
 - Source that was not shown: before each turn the club compares the excerpts with the lines the area

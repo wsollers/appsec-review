@@ -49,7 +49,7 @@ def test_registered_discovery_cells_pin_optional_seed_guidance(review_context, t
     assert sections["role"]["id"] == role.value and sections["task"]["id"] == task
     assert sections["task"]["input"] == {"lane": lane.value}
     assert sections["receipt"]["capability"] == {
-        "granted_tools": [tool for tool in cell.capability.tools if tool != "expand"],
+        "granted_tools": [tool for tool in cell.capability.tools if tool not in {"expand", "read_source"}],
         "max_queries": cell.capability.max_queries, "max_turns": cell.capability.max_turns,
         "page_size": cell.capability.page_size,
         "query_sources": [], "query_procedures": {},

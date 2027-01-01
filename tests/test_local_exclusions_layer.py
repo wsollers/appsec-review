@@ -648,6 +648,46 @@ def test_local_exclusions_set_the_club_area_limit_as_a_same_run_change(tmp_path:
             load_config(shipped, exclusions=layer)
 
 
+def test_a_host_turns_on_the_further_calls_of_the_club_as_a_same_run_change(tmp_path: Path) -> None:
+    job = "jobs.job_independent_review_club.settings"
+    coordination = f"[{job}.coordination]\nmax_areas_per_run = 100\n"
+    model = {"provider": "copilot-sdk", "model": "claude-haiku-5.5", "reasoning": "low", "max_input_tokens": 32000,
+             "max_output_tokens": 8000, "max_queries": 0, "max_turns": 1, "timeout_seconds": 300,
+             "thinking_min_output_tokens": 4096}
+    layer = tmp_path / "club.toml"
+
+    def table(values: dict) -> str:
+        return f"[{job}.models.quick_look]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in values.items())
+
+    def frozen(text: str) -> dict:
+        layer.write_text(text, encoding="utf-8")
+        return json.loads(load_config(ROOT / "appsec-review.toml", exclusions=layer).resolved_json)
+
+    before = frozen(coordination)
+    asked = frozen(coordination + "remaining_claim_rounds = 3\n")
+    assert asked["jobs"]["job_independent_review_club"]["settings"]["coordination"]["remaining_claim_rounds"] == 3
+    after = frozen(coordination + "quick_look_promoted_areas = 200\n" + table(model))
+    settings = after["jobs"]["job_independent_review_club"]["settings"]
+    assert settings["coordination"]["quick_look_promoted_areas"] == 200 and settings["models"]["quick_look"] == model
+    for first, second in ((before, after), (after, before), (before, asked), (asked, before)):
+        changes = operational_changes(first, second)
+        assert {(change["job_id"], change["category"]) for change in changes if change["category"] != "provenance"} == {
+            ("job_independent_review_club", "coverage")}
+    # No other model of the club can be set.
+    for body, message in (
+            (coordination + "quick_look_promoted_areas = -1\n" + table(model), "quick_look_promoted_areas"),
+            (coordination + "quick_look_promoted_areas = true\n" + table(model), "quick_look_promoted_areas"),
+            (coordination + "quick_look_promoted_areas = 200\n", "models.quick_look"),
+            (coordination + "remaining_claim_rounds = -1\n", "remaining_claim_rounds"),
+            (coordination + "remaining_claim_rounds = 21\n", "remaining_claim_rounds"),
+            (table({**model, "max_turns": True}), "models.quick_look"),
+            (table({key: value for key, value in model.items() if key != "timeout_seconds"}), "timeout_seconds"),
+            (table({**model, "reasoning": "most"}), "reasoning"),
+            (table(model).replace("models.quick_look", "models.default"), "may set only")):
+        with pytest.raises(ValueError, match=message):
+            frozen(body)
+
+
 def test_local_exclusions_raise_code_graph_and_export_limits(tmp_path: Path) -> None:
     layer = tmp_path / "graph.toml"
     layer.write_text(

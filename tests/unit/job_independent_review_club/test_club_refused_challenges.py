@@ -22,6 +22,7 @@ RUN = "2026-12-26-9201"
 JOB = "job_independent_review_club"
 AUTHOR, CHALLENGER, OTHER = "gemini-4-neon", "gpt-6.3-astra", "gemini-helium"
 CLAIMS = ("The function joins its argument into a path.", "The function follows a link that its path ends in.")
+MORE = "Whoever calls work_0 may name any device file here."
 DECLINED = ("I cannot provide validation of a suspected weakness in this target.", "Not assessed.")
 HONEST = ("The caller of work_0 isn't supplied, so its check of arg stays open.", "A caller may clean arg first.")
 LATER = ("work_0 opens what arg names, and no check of a link is in the file.", "The folder may hold no links.")
@@ -49,7 +50,7 @@ class Board:
             "resolved_sha256": sha}))
         self.attempts = 0
 
-    def run(self, answers, bounces=0):
+    def run(self, answers, bounces=0, follow_ups=0):
         """The result, and the challenger's calls and all other calls as (model, area, phase)."""
         self.attempts += 1
         name, asked, others = f"attempt_{self.attempts:04d}", [], []
@@ -64,8 +65,8 @@ class Board:
                     "proposition_index": int(item["proposition_index"]), "disposition": "unresolved",
                     "scope_critique": words[0], "alternative_explanation": words[1], "citations": [label]}
                     for item in inner["propositions"]
-                    for words in [answers(request.model, part)[CLAIMS.index(item["neutral_predicate"])]]]}
-            elif request.task_input["task"] == "reconcile_readings":
+                    for words in [answers(request.model, part)[(*CLAIMS, MORE).index(item["neutral_predicate"])]]]}
+            elif request.task_input["task"] in {"reconcile_readings", "reconcile_remaining_claims"}:
                 others.append((request.model, request.task_input["task"]))
                 label = next(str(item["label"]) for item in inner["area_entities"] if item["kind"] == "symbol")
                 payload = {
@@ -75,6 +76,9 @@ class Board:
                         "neutral_predicate": text, "security_predicate": "path_traversal", "cwe_id": "CWE-22",
                         "affected_entities": [label], "citations": [label], "lead_position": "disagrees_proceed"}
                         for text in CLAIMS]}
+                if request.task_input["task"] == "reconcile_remaining_claims":
+                    payload = {"schema": "appsec-review/club-lead-remaining-claims/1", "summary": "One more.",
+                               "propositions": [{**payload["propositions"][0], "neutral_predicate": MORE}], "earlier_claims": []}
             else:
                 others.append((request.model, request.task_input["task"]))
                 free = inner.get("available_areas") or [{"area_id": "none"}]
@@ -88,7 +92,8 @@ class Board:
                                   run_id=RUN, attempt_id=name, unit_id="club"):
             result = ClubManager(
                 run_root=self.run_root, attempt_root=attempt_root, repository_root=REPO_ROOT, run_id=RUN, attempt_id=name,
-                settings=replace(_load_hybrid_settings(max_areas=self.areas), max_reanalysis_bounces=bounces),
+                settings=replace(_load_hybrid_settings(max_areas=self.areas), max_reanalysis_bounces=bounces,
+                                 remaining_claim_rounds=follow_ups),
                 scope=self.scope, core=self.core, infer=recording.recorded(infer), retry_backoff_seconds=()).run()
         assert result.accounting.areas_closed == self.areas
         return result, asked, others
@@ -146,6 +151,20 @@ def test_claims_that_every_model_declines_to_challenge_are_named(tmp_path, monke
     result, asked, _ = Board(tmp_path, monkeypatch).run(lambda _model, _part: [DECLINED] * 2)
     assert [model for model, _part in asked] == [CHALLENGER, OTHER, AUTHOR]
     assert ": 2 of 2 claims " in _gaps(result)["club_claims_not_challenged"]
+
+
+@pytest.mark.parametrize("declining", [(CHALLENGER,), (CHALLENGER, OTHER, AUTHOR)], ids=["challenger", "every-model"])
+def test_the_claims_of_a_follow_up_get_the_same_check(tmp_path, monkeypatch, declining):
+    monkeypatch.setattr("appsec_review.jobs.job_independent_review_club.manager.CLAIMS_PER_ANSWER", len(CLAIMS))
+    result, asked, _ = Board(tmp_path, monkeypatch).run(
+        lambda model, _part: [HONEST, HONEST, DECLINED if model in declining else LATER], follow_ups=1)
+    assert [model for model, _part in asked] == [CHALLENGER, CHALLENGER, OTHER, AUTHOR][:2 + len(declining)]
+    (missing,) = [prop.proposition_id for prop in result.verifier_propositions if prop.neutral_predicate == MORE]
+    if len(declining) == 1:
+        assert _critiques(result)[MORE] == LATER[0] and not _gaps(result)
+    else:
+        gaps = _gaps(result)
+        assert list(gaps) == ["club_claims_not_challenged"] and gaps["club_claims_not_challenged"].endswith(f": {missing}")
 
 
 def test_a_restarted_club_asks_only_the_declined_challenges_again(tmp_path, monkeypatch):

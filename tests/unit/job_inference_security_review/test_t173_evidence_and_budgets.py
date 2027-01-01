@@ -319,7 +319,7 @@ def test_zero_query_profile_is_not_widened_in_cell_construction(review_context):
     assert isinstance(decision, AuthorityDenied)
     assert decision.code == "query_cap_exceeded"
     assert cell.capability.indexes == ("analysis",)
-    assert set(cell.capability.tools) <= {"find", "expand"}
+    assert set(cell.capability.tools) <= {"find", "expand", "read_source"}
 
 
 @pytest.mark.parametrize("action", ["final", "retrieve"])

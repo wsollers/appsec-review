@@ -215,6 +215,9 @@ class FirstCheckSettings:
     max_function_lines: int = 160  # an enclosing function up to this size is sent whole
     max_excerpt_lines: int = 80    # window around the cited line when no function of that size is known
     max_context_lines: int = 400   # second look: lines of callees, callers and types; the function has no line limit
+    max_setup_bytes: int = 0       # first look: functions that prepare the values at the line; 0 shows none
+    max_setup_lines: int = 40      # of one such function in the first look
+    max_context_setup_bytes: int = 0    # second look: the same, instead of the nearest calls; 0 shows the nearest calls
     admit_undecided: bool = True
     admit_true_but_harmless: bool = False
     admit_not_real: bool = False
@@ -230,7 +233,9 @@ class FirstCheckSettings:
         if self.check_admitted not in CHECK_ADMITTED:
             raise ValueError(f"first_check.check_admitted must be one of {', '.join(CHECK_ADMITTED)}")
         for name, low, high in (("batch_size", 1, 100), ("max_function_lines", 1, 1_000),
-                                ("max_excerpt_lines", 1, 1_000), ("max_context_lines", 1, 4_000)):
+                                ("max_excerpt_lines", 1, 1_000), ("max_context_lines", 1, 4_000),
+                                ("max_setup_bytes", 0, 65_536), ("max_setup_lines", 1, 1_000),
+                                ("max_context_setup_bytes", 0, 65_536)):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"first_check.{name} must be an integer between {low} and {high}")

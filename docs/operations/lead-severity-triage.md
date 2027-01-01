@@ -203,8 +203,10 @@ While `[vetting] severities` leaves a level out, only leads with a valid rating 
 `not_scored`. That includes the exploration reserve. Only two kinds get a package without a rating: a KEV-listed lead,
 because it is never rated below high, and one about a password or key that lies open.
 
-**Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record, and
-a restart asks again. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
+**Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record.
+A restart asks again only if there was no usable answer, for example after an outage. "Needs more context" on both looks is an
+answer: it is stored, and a restart with the same evidence, instructions and model takes it over without a new question. The
+gap `first_check_undecided` gives the number of such leads. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
 its score, is listed in the reports, and waits: it gets no package, and no model is asked about the missing fact or the file.
 [`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches the first two, and
 `allow_files_not_built` the third.
@@ -257,7 +259,15 @@ A lead answered `needs_more_context` gets one second look, unless the accepted i
 a lead that would be set aside without all of its own code shown.
 The application supplies the material, because a lead without a review package has no retrieval capability: the whole
 enclosing function or file, and called functions, call sites and types up to `max_context_lines`. The request names what exists
-and is not shown. The estimate printed before the check counts the first looks and second opinions, not the second looks.
+and is not shown.
+
+Both looks at a C, C++, C# or Java lead show the functions that prepare the values at the lead's line
+([`review/setup_functions.py`](../../src/appsec_review/review/setup_functions.py)): a length getter, an allocator, a lookup that
+can return null, the other functions that set a member. What gives a value used at the line comes first, a call that has
+nothing to do with the line isn't shown. `called_before` in the request says for each of them on which line it is called, why it
+is there and how sure the link is. When several definitions fit, none is shown, and the request names the candidates. The first
+look has `max_setup_bytes` for this, with `max_setup_lines` per function, and the second one `max_context_setup_bytes`; 0 turns it off. What didn't
+fit or wasn't found is in `not_shown`. The estimate printed before the check counts the first looks and second opinions, not the second looks.
 
 A failed batch is split down to single leads, and a missing, repeated, invalid or uncited item is asked again. Only
 then is the lead `unchecked`; it is never recorded as `does_not_look_real`. A rate limit is waited out and is not a

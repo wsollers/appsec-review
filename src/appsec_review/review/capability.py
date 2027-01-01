@@ -53,7 +53,7 @@ EXPAND_SCHEMA: Mapping[str, Any] = {
         "files": {"type": "string", "minLength": 1, "maxLength": 64},
         "offset": {"type": "integer", "minimum": 0, "maximum": 100000}}}
 # ``read_source`` is the same kind of navigation: the lines, whole function or uses of a name in the source snapshot
-# (review/source_reads.py). Only independent verifiers have it, so the requests of the other roles don't change.
+# (review/source_reads.py). Red, blue and the independent verifiers of the lead and hunt review have it; the club does not.
 READ_SOURCE_TOOL = "read_source"
 READ_SOURCE_SCHEMA: Mapping[str, Any] = {
     "type": "object", "required": [], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 512}}}
