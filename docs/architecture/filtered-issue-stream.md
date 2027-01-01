@@ -396,6 +396,7 @@ are one claim if all of this holds:
   how the input gets there.
 - Their ratings name the same line, at most two lines apart, and at least 30 % of their words are the same. If one of them
   has no rated line, 40 % of the words have to be the same.
+- Their statements don't each name a function that the other one lacks. Two claims from one template can differ in nothing else.
 
 The best one is verified: first by rating, then a known route before an open one, then one that the club challenged, then the
 one with more evidence. Every other one is compared with that one itself: if A is like B and B is like C, A and C still aren't

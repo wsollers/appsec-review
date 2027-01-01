@@ -117,6 +117,7 @@ from appsec_review.jobs.job_independent_review_club.remaining_claims import (
     remaining_claims_expander,
     without_successor,
 )
+from appsec_review.review.claim_repeats import said_by
 from appsec_review.review.claims import (
     claim_identity,
     normalize_cwe,
@@ -5632,6 +5633,8 @@ class _AreaChallengeState:
     issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
     # What the Lead's answers to a challenge don't claim any more, by proposition id.
     withdrawn: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # What those answers only say once more in other words, by proposition id.
+    repeated: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The claims that Embedded Blue really answered in any round, and those a model other than the author answered.
     challenged: set[tuple[str, str]] = field(default_factory=set)
     challenged_by_another: set[tuple[str, str]] = field(default_factory=set)
@@ -6382,8 +6385,10 @@ class ClubManager:
 
     def _take_new_answer(
         self, state: _AreaChallengeState, new_rec: dict[str, Any], propositions: list[dict[str, Any]],
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         """Put the Lead's answer to a challenge in place of the challenged one. Blue's records stay with their claims.
+
+        Returns the claims that are taken: those of the answer without the ones that say a claim that stays once more.
 
         The same claim has the same identity and the same statement. Another statement about the same place is a new claim:
         the challenge wasn't about it, and Blue's word against the old one mustn't count against it. A record whose claim
@@ -6392,6 +6397,8 @@ class ClubManager:
         remaining claims: then one that Blue hadn't contradicted and that nothing takes the place of stays, and if the
         answer is as long as the Lead may make it, also one that Blue had.
         """
+        full = len(propositions) >= CLAIMS_PER_ANSWER
+        propositions = self._without_repeats(state, propositions)
         before, after = ([self._claim(prop) for prop in rows] for rows in (state.props_list, propositions))
         records: dict[tuple[str, str], BlueChallengeRecord] = {}
         for idx, record in state.latest_blue_by_idx.items():
@@ -6405,7 +6412,7 @@ class ClubManager:
             for place in without_successor([self._placed(state.props_list[idx]) for idx in gone], new):
                 challenge = state.latest_blue_by_idx.get(gone[place])
                 if (challenge is None or challenge.disposition is not BlueChallengeDisposition.CONTRADICTS
-                        or len(after) >= CLAIMS_PER_ANSWER):
+                        or full):
                     state.left_out[before[gone[place]]] = state.props_list[gone[place]], challenge
         lost = sum(before[idx] not in after and before[idx] not in state.left_out for idx in state.latest_blue_by_idx)
         if lost and after:
@@ -6421,6 +6428,38 @@ class ClubManager:
         state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(after) if claim in records}
         state.current_rec = new_rec
         state.props_list = propositions
+        return propositions
+
+    def _without_repeats(
+        self, state: _AreaChallengeState, propositions: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The answer without its new claims that only say in other words what a claim says that it has unchanged.
+
+        If Blue contradicted that claim, the new one may be the Lead's correction, so it stays.
+        """
+        earlier = {self._claim(prop): state.latest_blue_by_idx.get(idx) for idx, prop in enumerate(state.props_list)}
+        claims = [self._claim(prop) for prop in propositions]
+        staying = [idx for idx, claim in enumerate(claims) if claim in earlier and (
+            (challenge := earlier[claim]) is None or challenge.disposition is not BlueChallengeDisposition.CONTRADICTS)]
+        known = [self._placed(propositions[idx]) for idx in staying]
+        joined = {idx: staying[found] for idx, claim in enumerate(claims) if claim not in earlier
+                  and (found := said_by(self._placed(propositions[idx]), known)) is not None}
+        if not joined:
+            return propositions
+        ids = self._proposition_ids(state.area, propositions)
+        for idx, other in joined.items():
+            state.repeated[ids[idx]] = {
+                "proposition_id": ids[idx],
+                **self._claim_fields(propositions[idx]),
+                "represented_by": ids[other],
+                "bounce_index": state.bounce_index,
+                "reason": "The answer to the challenge has this claim in other words, and the other one was there before.",
+            }
+        return [prop for idx, prop in enumerate(propositions) if idx not in joined]
+
+    def _claim_fields(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        return {"claim_id": self._claim(row)[0], **{
+            key: row[key] for key in ("neutral_predicate", "security_predicate", "cwe_id", "affected_entities", "citations")}}
 
     def _keep_withdrawn(self, state: _AreaChallengeState, gone: Sequence[int], answer: Mapping[str, Any]) -> None:
         """Keep the claims at the places ``gone``, which ``answer`` to a challenge doesn't have any more.
@@ -6439,8 +6478,7 @@ class ClubManager:
     ) -> dict[str, Any]:
         return {
             "proposition_id": proposition_id,
-            "claim_id": self._claim(row)[0],
-            **{key: row[key] for key in ("neutral_predicate", "security_predicate", "cwe_id", "affected_entities", "citations")},
+            **self._claim_fields(row),
             "blue_disposition": None if challenge is None else challenge.disposition.value,
             "blue_critique": None if challenge is None else challenge.scope_critique,
             "bounce_index": bounce_index,
@@ -9842,19 +9880,25 @@ class ClubManager:
         props_list = [*challenged, *state.set_aside]
         withdrawn_by_id = {
             **{row["proposition_id"]: row for row in (existing_doc or {}).get("withdrawn_propositions", ())}, **state.withdrawn}
-        published = set(self._proposition_ids(area, [*before, *props_list])) if withdrawn_by_id else set()
+        repeated_by_id = {
+            **{row["proposition_id"]: row for row in (existing_doc or {}).get("repeated_propositions", ())}, **state.repeated}
+        published = set(
+            self._proposition_ids(area, [*before, *props_list])) if withdrawn_by_id or repeated_by_id else set()
         # A later answer may claim it again.
-        withdrawn = [row for prop_id, row in withdrawn_by_id.items() if prop_id not in published]
+        withdrawn, repeated = ([row for prop_id, row in rows.items() if prop_id not in published]
+                               for rows in (withdrawn_by_id, repeated_by_id))
         # The area's first claims, if any are left, speak for it. Claims that came later only add to them.
         own = not state.part or (bool(props_list) and not before)
         with self._lock:
             if existing_doc is not None:
                 self._reconciliations_by_key[key] = {
-                    **{name: value for name, value in existing_doc.items() if name != "withdrawn_propositions"},
+                    **{name: value for name, value in existing_doc.items()
+                       if name not in ("withdrawn_propositions", "repeated_propositions")},
                     **({"outcome": rec_outcome_kind,
                         "reconciliation_summary": state.current_rec["reconciliation_summary"]} if own else {}),
                     "propositions": [*before, *props_list],
                     **({"withdrawn_propositions": withdrawn} if withdrawn else {}),
+                    **({"repeated_propositions": repeated} if repeated else {}),
                 }
 
         if rec_outcome_kind == "propositions_emitted" and props_list:
@@ -10372,7 +10416,7 @@ class ClubManager:
                     pb_rec = dict(post_blue_outcome.payload)
                     pb_props = self._refine_reconciliation_propositions(pb_rec.get("propositions", ()))
                     pb_rec["propositions"] = pb_props
-                    self._take_new_answer(state, pb_rec, pb_props)
+                    pb_props = self._take_new_answer(state, pb_rec, pb_props)
                     self._name_missing_evidence(team, area, pb_rec)
                     pb_summary = str(pb_rec.get("reconciliation_summary") or "").strip()
                     if pb_summary:
@@ -10716,7 +10760,7 @@ class ClubManager:
 
         new_props_list = self._refine_reconciliation_propositions(raw_new_props)
         new_rec = {**new_rec, "propositions": new_props_list}
-        self._take_new_answer(state, new_rec, new_props_list)
+        new_props_list = self._take_new_answer(state, new_rec, new_props_list)
         self._set_aside_unvetted(state)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))
