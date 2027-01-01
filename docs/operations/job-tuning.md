@@ -86,7 +86,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_project_build` | 14 | [project-build](project-build.md#tuning-and-whole-job-recovery-job_project_build) |
 | `job_remediation_planning` | 19 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_planning) |
 | `job_remediation_validation` | 22 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation) |
-| `job_results_repository_push` | 3 | [job_results_repository_push](job_results_repository_push.md#configuration) |
+| `job_results_repository_push` | 4 | [job_results_repository_push](job_results_repository_push.md#configuration) |
 | `job_review_data_indexing` | 8 | [review-data-indexing](review-data-indexing.md#tuning-and-whole-job-recovery-job_review_data_indexing) |
 | `job_review_intake` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_review_intake) |
 | `job_review_package_assembly` | 8 | [review-package-contract](../architecture/review-package-contract.md#tuning-and-whole-job-recovery-job_review_package_assembly) |

@@ -1792,6 +1792,7 @@ _RESULTS_REPO_PUSH_KEYS = frozenset(
         "max_total_bytes",
         "max_single_file_bytes",
         "timeout_seconds",
+        "max_rate_limit_wait_seconds",
     }
 )
 _RESULTS_REPO_ALLOWLIST_RE = re.compile(r"^william-sollers_xbox/[A-Za-z0-9._-]+$")
@@ -1906,7 +1907,9 @@ def _validate_results_repository_push_settings(value: object, *, require_non_emp
     for str_key in ("branch", "destination_prefix", "token_env"):
         if str_key in value and not isinstance(value[str_key], str):
             raise ValueError(f"job_results_repository_push.settings.{str_key} must be a string")
-    for int_key in ("max_files", "max_total_bytes", "max_single_file_bytes", "timeout_seconds"):
+    for int_key in (
+        "max_files", "max_total_bytes", "max_single_file_bytes", "timeout_seconds", "max_rate_limit_wait_seconds",
+    ):
         if int_key in value and (type(value[int_key]) is not int or value[int_key] <= 0):
             raise ValueError(f"job_results_repository_push.settings.{int_key} must be a positive integer")
 

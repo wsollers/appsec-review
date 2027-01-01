@@ -632,3 +632,13 @@ def test_a_run_frozen_before_the_search_of_the_whole_source_keeps_its_requests_u
     settings[2]["whole_source_lookups"] = "yes"
     with pytest.raises(ValueError):
         parse_resolved_settings(settings[2])
+
+
+def test_a_run_frozen_before_the_rate_limit_wait_of_the_results_push_can_adopt_and_tune_it():
+    after = json.loads(load_config("appsec-review.toml").resolved_json)
+    before, tuned = deepcopy(after), deepcopy(after)
+    del before["jobs"]["job_results_repository_push"]["settings"]["max_rate_limit_wait_seconds"]
+    tuned["jobs"]["job_results_repository_push"]["settings"]["max_rate_limit_wait_seconds"] = 20_000
+    assert operational_changes(before, after) == []
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(before, tuned)] == [
+        ("max_rate_limit_wait_seconds", "execution")]

@@ -31,7 +31,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.push_results` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_results_repository_push/job.py#L586) |
+| `publish` | `publish.push_results` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_results_repository_push/job.py#L421) |
 
 ### Accepted input declarations
 
@@ -115,11 +115,13 @@ destination_prefix = "runs"
 token_env = "APPSEC_XBOX_PUSH_TOKEN"
 ```
 
-The token must be in the environment variable that `token_env` names. Without it the job fails.
+The token must be in the environment variable that `token_env` names. Without it the job fails. It needs
+write access to the contents of the results repository.
 
 ## Process
 
-Source: [job](../../src/appsec_review/jobs/job_results_repository_push/job.py) and
+Source: [job](../../src/appsec_review/jobs/job_results_repository_push/job.py),
+[GitHub client](../../src/appsec_review/jobs/job_results_repository_push/github_api.py) and
 [settings](../../src/appsec_review/jobs/job_results_repository_push/settings.py).
 
 ### `publish`
@@ -139,15 +141,49 @@ The job has this one step, with the task `push_results`. It runs after the publi
    | `max_single_file_bytes` | `99614720` | The file is stored as `.gz`, or left out if that is still too large. Both are gaps (`oversize_file_compressed_gzip`, `oversize_file_omitted`) |
 
 3. Upload through the GitHub API to `<destination_prefix>/<product>/<run_id>/`, as one commit and
-   never with a force update. The product part is left out when the product isn't known. A missing
-   branch is created. `export-manifest.json` lists the path, size and SHA-256 of every file.
+   never with a force update. The product part is left out when the product isn't known.
+   `export-manifest.json` lists the path, size and SHA-256 of every file. See
+   [how the upload works](#how-the-upload-works).
 4. Write `out/results_repository_push_receipt/results-repository-push.json` with the commit and the
    files, and the event `RESULTS_REPOSITORY_PUSHED`.
 
-`timeout_seconds` (600) applies to each request. Rate limits and passing server errors are retried, and
-so is a branch that moved in the meantime. Tokens are removed from error messages.
-
 When the job is switched off, it uploads nothing and ends as `NOT_APPLICABLE`.
+
+### How the upload works
+
+- **Text goes up in batches.** One tree request carries up to 200 files or 4 MiB. PDFs, other binary
+  files and text over 4 MiB need one blob request each. Identical content is sent once. 500 files of
+  which 84 are PDFs need about 90 requests that change something, instead of more than 500.
+- **Only what is missing is sent.** The job compares the Git hash of every file with the archive
+  folder on GitHub, before and after the upload. A difference after the upload fails the job.
+- **The branch moves last.** Until then no reader sees any of the files. A missing branch is created
+  by that last request. If the branch moved in the meantime, the job builds on the new commit without
+  sending the content again, up to three times in all.
+- **An empty repository** can't take such an upload. The job first commits the placeholder file
+  `.results-archive-init`, and the commit with the results removes it. The placeholder is the only
+  thing that a failed upload can leave visible.
+
+### Rate limits and retries
+
+GitHub allows about 80 requests that create content per minute and 500 per hour. See its
+[rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). The
+job sends at most one per second and 480 per hour.
+
+| Answer | Reaction |
+| --- | --- |
+| 403 or 429 with `Retry-After` | Wait as long as it says |
+| 403 or 429 with `x-ratelimit-remaining: 0` | Wait until `x-ratelimit-reset` |
+| Any other 429, and a 403 whose text names a rate limit | Wait 60 seconds, then twice as long each time |
+| Any other 403 | Final. The token lacks a permission, and the message says so |
+| 408, 500, 502, 503, 504, or no answer | Wait 1, 2, 4 ? 60 seconds, 8 attempts in all. A tree batch is split in half after 3 |
+| Anything else | Final |
+
+`max_rate_limit_wait_seconds` (14400, which is 4 hours) bounds all waiting of one push together,
+including the hourly pauses and the time of requests without an answer. The job fails instead of
+starting a wait beyond it. It also fails before the first upload when the hourly limit alone would need
+longer. The default is enough for 10,000 files with one PDF in six. `timeout_seconds` (600) applies to
+each request. Waits of 30 seconds or more are the event `RESULTS_REPOSITORY_PUSH_WAITING`. Tokens are
+removed from events and error messages.
 
 ## Dataflow
 
@@ -184,6 +220,6 @@ failure of the job, and there is no receipt.
 
 ## Resume and invalidation
 
-A new attempt uploads again. If the content is unchanged, no new commit is made. A failed push doesn't
-change the gate, the reports or any finding; restart this job alone, see
+A new attempt sends the files that the branch doesn't have yet. If the content is unchanged, no new
+commit is made. A failed push doesn't change the gate, the reports or any finding; restart this job alone, see
 [recovery and repair](recovery-repair.md).
