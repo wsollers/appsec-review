@@ -1,5 +1,7 @@
 """The model-facing view of a review package (``package-view/11``, review-protocol-v2.md section 4).
 
+The view of a lead is ``package-view/12`` when it is asked to have callers; it differs in nothing else.
+
 The stored package is hash-pinned and keeps every identity and every gap. A review cell is shown a *view* of
 it, built at cell time and never stored as an identity: labelled sections (``L`` lead, ``S`` source, ``K`` sink,
 ``R`` range, ``G`` guard, ``F`` call site, ``P`` path, ``E`` entry point, ``M`` memory context, ``C``
@@ -18,6 +20,11 @@ application assigns in a fixed order, so one package always yields the same labe
   the line uses first (``review.setup_functions``), one ``called:`` row each, with the line of the call, what the
   function has to do with the lead's line and how the call was resolved. What is left out, cut or not resolved is a
   gap. ``max_view_setup_bytes`` bounds them for the whole package; 0 shows none.
+* Last come the nearest callers of the lead's function with the source around each call (``review.view_callers``), one
+  ``caller:`` row each; ``calls`` says which line calls it and how that is known. A gap counts what is left out, or
+  says that no caller was found, which does not show that there is none. ``max_view_caller_bytes`` bounds them; 0, the
+  default, shows none. They only use room that the rest leaves: of a view that is too large, callers are dropped
+  first. Only the one short gap that says so can take the place of something else.
 * A hunt package shows the source windows it is assigned (``scope.source_windows``, ``review.source_windows``), one
   ``unit`` row each. Together a unit's packages show every line of its program source.
 * Coverage gaps that do not bear on the lead stay in the stored package and are written once to a
@@ -82,10 +89,14 @@ from appsec_review.review.source_windows import (
 )
 from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, ThreatLinks, reduced_record
 from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
+from appsec_review.review.view_callers import ViewCallers
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
 VIEW_RULE = "appsec-review/package-view/11"
+CALLERS_VIEW_RULE = "appsec-review/package-view/12"     # a lead's view that is asked to have callers
 GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
+# The gap that a full view keeps instead of what was to be said about callers.
+CALLERS_NOT_SAID = "callers: none is shown; the view is full, so the reasons are left out"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
 MAX_INLINE_CORROBORATION = 5
@@ -144,12 +155,16 @@ class ViewLimits:
     max_type_declarations: int = 6
     max_setup_bytes: int = 0
     max_setup_lines: int = 80
+    max_caller_bytes: int = 0
+    max_caller_lines: int = 60
+    max_callers: int = 6
 
     @classmethod
     def from_settings(cls, packages: Any) -> "ViewLimits":
         return cls(int(packages.max_view_bytes), int(packages.max_view_source_lines),
                    int(packages.max_view_type_declarations), int(packages.max_view_setup_bytes),
-                   int(packages.max_view_setup_lines))
+                   int(packages.max_view_setup_lines), int(packages.max_view_caller_bytes),
+                   int(packages.max_view_caller_lines), int(packages.max_view_callers))
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,6 +574,34 @@ class _Builder:
                     said.add(text)
                     gaps.append(text)
         return rows
+
+    def caller_rows(self, callers: ViewCallers, leads: Sequence[Mapping[str, Any]], shown: Sequence[Mapping[str, Any]]
+                    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """The nearest callers of the functions with the leads, and what to say about the ones that are not shown."""
+        places = [(str(where["path"]), int(where["line"])) for lead in leads
+                  if (where := lead.get("where") or {}).get("path") and where.get("line")]
+        if not places or not shown:
+            return [], ["callers: not looked up, because the source of the lead's function is not shown"]
+        found = callers.find(
+            places, max_bytes=self.limits.max_caller_bytes, max_lines=self.limits.max_caller_lines,
+            max_callers=self.limits.max_callers,
+            shown=[(str(row["path"]), *map(int, str(row["lines"]).split("-"))) for row in shown if row["role"] != "slice"])
+        rows = []
+        for item in found.blocks:
+            text = [line if line.startswith("...|") else self._line(item.path, int(line.partition("|")[0]), line)
+                    for line in item.lines]
+            rows.append({
+                "ref": str(shown[0]["ref"]),               # the lead's function: a caller's identity may not be granted
+                "role": f"caller:{item.name}", "path": item.path, "lines": f"{item.first}-{item.last}",
+                "file_sha256": item.sha256, "truncated": item.truncated, "text": text,
+                "calls": {"function": item.function, "line": item.line, "how": item.how, "established": item.established,
+                          "registration": item.registration, "in_analysed_build": item.analysed,
+                          **({"outside_input_reaches_the_caller": True} if item.from_input else {}),
+                          **({"on_recorded_route": True} if item.on_route else {}),
+                          **({"through": list(item.through)} if item.through else {}),
+                          **({"within": item.within} if item.within else {}),
+                          **({"other_lines": list(item.other_lines)} if item.other_lines else {})}})
+        return rows, list(found.notes)
 
     def _extent(self, lines: Sequence[str], function: Mapping[str, Any], path: str) -> tuple[int, int, bool]:
         """The whole function; when its end cannot be found, as much of it as one view shows."""
@@ -2225,10 +2268,12 @@ def build_view(
     *,
     scanner_blind: bool = False,
     setup: SetupFunctions | None = None,
+    callers: ViewCallers | None = None,
 ) -> PackageView:
     """Build the labelled, budgeted view of ``package`` (routing fields are set by the caller per cell).
 
-    ``setup`` finds the functions called before a lead's line; without it the view has none.
+    ``setup`` finds the functions called before a lead's line, and ``callers`` the callers of its function; without
+    them the view has none. A hunt's view never has callers.
     """
     raw_package = package
     granted_entity_ids = set((raw_package.get("retrieval") or {}).get("entity_ids") or ())
@@ -2243,6 +2288,13 @@ def build_view(
     leads = builder.leads()
     paged = builder.paged_leads()
     source, source_gaps = builder.source_rows(leads)
+    rule = VIEW_RULE
+    caller_rows: list[dict[str, Any]] = []                  # apart from ``source``: nothing else may depend on them
+    caller_notes: list[str] = []
+    callers_dropped: list[str] = []
+    if callers is not None and limits.max_caller_bytes > 0 and package.get("kind") == "finding_lead" and not scanner_blind:
+        rule = CALLERS_VIEW_RULE
+        caller_rows, caller_notes = builder.caller_rows(callers, leads, source)
     scope = package.get("scope", {})
     partition_key = str(scope.get("partition_key", ""))
     unit_key = partition_key.split("#", 1)[0] if package.get("kind") == "hunt" else None
@@ -2495,7 +2547,7 @@ def build_view(
             }
             for lead in leads
         ]
-        view_source = [{"label": label("S", item["ref"]), **item} for item in source]
+        view_source = [{"label": label("S", item["ref"]), **item} for item in [*source, *caller_rows]]
         chain = nb.get("chain") or {}
         chain_view = {"reached": bool(chain.get("reached")), "depth_limit": chain.get("depth_limit"),
                       "hops": labelled("F", chain.get("hops", ())), "entries": labelled("E", chain.get("entries", ()))}
@@ -2583,6 +2635,11 @@ def build_view(
             gap_texts.append("view byte budget: omitted " + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))
                          + ("; omitted_rows.jsonl lists them" if set(dropped) - {"control_assessment", "tool_path_code"} else ""))
         material_rows = []
+        gap_texts += caller_notes                           # last, so that no other label depends on them
+        if callers_dropped:
+            gap_texts.append(f"callers: {len(callers_dropped)} of these are not shown after all, because the view is full: "
+                             f"{', '.join(callers_dropped[:4])}"[:300] if caller_notes else
+                             f"callers: {len(callers_dropped)} or more exist and are not shown, because the view is full")
         for item in gap_texts:
             marker = label("X", None)
             texts[marker] = item
@@ -2599,7 +2656,7 @@ def build_view(
         for name, (items, entry) in (unchanged | changing).items():
             files[name], file_index[name] = items, entry
         document: dict[str, Any] = {
-            "schema": VIEW_SCHEMA, "rule": VIEW_RULE, "protocol": PROTOCOL, "kind": package.get("kind"),
+            "schema": VIEW_SCHEMA, "rule": rule, "protocol": PROTOCOL, "kind": package.get("kind"),
             "lane": package.get("lane"), "lead_family": package.get("lead_family"),
             "persona": None, "stack_profile": None,
             "scope": {"component_id": scope.get("component_id"), "build_unit_id": scope.get("build_unit_id"),
@@ -2691,6 +2748,12 @@ def build_view(
         excess = len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) - limits.max_bytes
         if excess <= 0:
             break
+        if caller_rows:
+            callers_dropped.append(caller_rows.pop()["role"].partition(":")[2])
+            continue
+        if caller_notes and (callers_dropped or caller_notes != [CALLERS_NOT_SAID]):
+            caller_notes = [] if callers_dropped else [CALLERS_NOT_SAID]
+            continue
         if tool_path is not None and tool_tier < len(TOOL_PATH_TIERS) - 1:
             tool_tier += 1
             continue
@@ -2706,6 +2769,7 @@ def build_view(
         else:
             document["omitted"] = {**document["omitted"], "view_over_budget": True}
             break
+    builder.locator_paths.update(row["path"] for row in caller_rows)
     if tool_path is not None:
         builder.locator_paths.update(step["at"].rpartition(":")[0]
                                      for item in document["neighborhood"]["tool_path"]["paths"] for step in item["steps"]

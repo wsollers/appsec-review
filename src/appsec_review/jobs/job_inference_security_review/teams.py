@@ -265,6 +265,7 @@ from appsec_review.review.teams import (
 )
 from appsec_review.review.asked_source import Lines, lines_shown, next_source, reads_of, texts_of, together
 from appsec_review.review.setup_functions import setup_functions
+from appsec_review.review.view_callers import view_callers
 from appsec_review.review.source_reads import source_reads
 from appsec_review.review.value_checks import ValueChecks
 from appsec_review.review.verifier_context import HANDED_SOURCE, VerifierContext, claim_context
@@ -1003,6 +1004,9 @@ class ReviewContext:
                 scanner_blind=blind,
                 setup=None if (reader := source_reads(self.core, job_id="job_inference_security_review")) is None
                 else setup_functions(reader),
+                callers=view_callers(reader, self.issue_gate.known_callers if self.issue_gate is not None else None)
+                if reader is not None and work.lane is Lane.LEAD and self.settings.packages.max_view_caller_bytes > 0
+                else None,
             )
             if blind:
                 leaks = audit_scanner_blind_leakage(work.document, dict(cached.document))

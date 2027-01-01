@@ -3827,6 +3827,13 @@ max_view_type_declarations = 6
 # used there comes first. Bytes for all of them in one view, 0 for none, and lines of one. The rest is a named gap.
 max_view_setup_bytes = 8192
 max_view_setup_lines = 80
+# The nearest callers of a lead's function, with the source around each call (review.view_callers): which values, sizes
+# and locks the function is given. Bytes for all of them in one view, 0 for none, lines of one caller and how many.
+# They only get room that is left in the view: when it is full, callers go first. Turning this on changes the view
+# rule, so that no stored answer to a view without callers is used again.
+max_view_caller_bytes = 0
+max_view_caller_lines = 60
+max_view_callers = 6
 
 # Source dispositions (T-165; review/dispositions.py). Every accepted source file is first_party unless a glob
 # below names it vendored, sdk, generated or test, tested in that order (path_globs.py semantics: "**/"

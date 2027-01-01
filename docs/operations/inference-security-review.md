@@ -1314,7 +1314,7 @@ with a line the threat model names as an authentication or key step. `/5` weighs
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/20` and the model-facing `package-view/11`.
+Fresh packages use `assemble-review-packages/20` and the model-facing `package-view/11` (`/12` for a lead's view with callers).
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the
@@ -1398,6 +1398,20 @@ The model-facing layer ([`review-protocol-v2.md`](../architecture/review-protoco
   `max_view_setup_lines` under `[jobs.job_inference_security_review.settings.packages]` bound what a cell sees. A view that omitted rows names
   them in a material gap and in `omitted`; the whole stored package, including every gap, stays hash-pinned.
   A hunt view carries its unit context as a reference plus counts (see "Hunt unit context" above), never inline.
+- **Callers in a lead's view.** Off by default. `max_view_caller_bytes` above 0 adds the source around the nearest calls of
+  the lead's function, at most `max_view_callers` of them with at most `max_view_caller_lines` lines each
+  ([rules](../architecture/review-package-contract.md#callers-in-the-view)). Switching it on or changing its limits gives
+  every lead a new cell identity, so its stored answers are not reused: change it between runs. The verifiers of a lead
+  claim get the same view and so see the callers too. To compare first, build the views of stored packages both ways,
+  without a model call and without writing into the run:
+
+  ```bash
+  python scripts/compare-view-callers.py --runs-dir runs --run-id RUN_ID \
+    --package PACKAGE.json --out NEW_FOLDER --caller-bytes 12288
+  ```
+
+  `--package` may be repeated or name a folder. The output has `<id>.without.json` and `<id>.with.json` for each package,
+  and `summary.json` with the added bytes, a token estimate and the sections that changed.
 - **Memo reuse.** `INFERENCE_REVIEW_CELL_COMPLETED` carries `reused` (bool), `reuse_source` (`receipt` on resume,
   `memo` on a blue result memo hit, otherwise null) and `memo` (`hit`, `miss`, `unavailable`, or null when the cell
   is not memo-eligible). Lane documents count `cells_memo_reused` and `memo_cache_unavailable` beside `cells_run`
