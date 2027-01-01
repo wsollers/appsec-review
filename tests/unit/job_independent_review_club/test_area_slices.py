@@ -445,7 +445,7 @@ def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_i
     assert any(gap["scope_id"] == "board_order" and "job_input_route_index" in gap["reason"] for gap in target.scope.producer_gaps)
     last = next(area for area in reversed(before) if LONG in area.source_paths)
     line = last.ranges_for(LONG)[0].start_line + 30  # Past the lines that the area before it shows too.
-    chain = ["Read", "Parse", "Check", "Small"]  # Three calls: up to two count as equally close.
+    chain = ["Read", "Parse", "Check", "Small"]
     functions = [*(Function(name, name, LONG, line, line + 2, True, False) for name in chain[:3]),
                  Function("Small", "Small", SMALL, 1, 3, True, False)]
     store = build(target.run_root / "engine.sqlite",
@@ -476,6 +476,7 @@ def test_a_capped_board_keeps_the_areas_closest_to_outside_input_and_says_what_i
     text = preview(whole, 1)
     assert text.startswith(f"{len(before)} areas, {len(before)} of them distinct") and "First 1 areas: 1 distinct places" in text and last.area_id in text and capped.board_items[0].area_id == last.area_id
     assert re.search(r"network, other process or unknown source +1 +1/2 +1/1 +\. +\. +0/1 ", text)
+    assert "1 with an established way from outside input, 1 with input in the area itself, 0 with a declared handler" in text
     assert re.search(rf"no known route +0 +0/{len(before) - 2} ", text)
     # A run without the index can be shown with files of its own.
     index = target.run_root / "own-index.sqlite"

@@ -9,6 +9,7 @@ from appsec_review.jobs.job_independent_review_club.area_input import (
 from appsec_review.jobs.job_independent_review_club.area_slices import split_file
 from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
 from appsec_review.jobs.job_independent_review_club.manager import _shown_area
+from appsec_review.jobs.job_independent_review_club.message_handlers import MessageHandlers
 from appsec_review.jobs.job_independent_review_club.same_source import FirstCopies, recorded_defines
 from appsec_review.reachability import Edge, Function, Root
 from appsec_review.retrieval.input_routes import NO_ROUTE
@@ -27,6 +28,10 @@ def area(name, *paths, ranges=()):
         selection_provenance=next(iter(SelectionProvenance)), behavior_tags=(), available_sources=(), missing_sources=(),
         shared_boundaries=(), pii_metadata=(), entity_ids=(), graph_scopes=(), source_paths=paths,
         source_ranges=tuple(SourceRange(paths[0], *span) for span in ranges))
+
+
+def ways(found):
+    return [(way.group, way.distance, way.exact) for way in found.ways]
 
 
 def reached(*ways):
@@ -55,28 +60,28 @@ def test_each_kind_of_area_has_its_share_wherever_the_list_is_cut():
     known = [*[NONE] * 60, *[PASSED] * 60, *[FILE] * 60, *[NETWORK] * 60]
     order = input_order(known)
     assert sorted(order) == list(range(240))
-    assert [counts(known, order, length) for length in (1, 6, 40, 120)] == [[1, 0, 0, 0, 0], [3, 1, 1, 1, 0], [20, 7, 7, 6, 0], [60, 20, 20, 20, 0]]
+    assert [counts(known, order, length) for length in (1, 10, 40, 100)] == [[1, 0, 0, 0, 0], [6, 2, 1, 1, 0], [24, 8, 4, 4, 0], [60, 20, 10, 10, 0]]
     for length in range(1, 241):
         network, file, passed, none, _other = counts(known, order, length)
-        assert network == 60 or min(file, passed) >= length // 6 - 1 and network >= length // 2 - 1
+        assert network == 60 or network >= length * 6 // 10 - 1 and file >= length * 2 // 10 - 1 and passed >= length // 10 - 1
         assert none <= min(file, passed) or none > 0 and file == passed == 60
 
 
 def test_areas_with_passed_on_data_come_before_those_without_a_route_at_every_cut():
     known = [*[NONE] * 60, *[PASSED] * 60, *[NETWORK] * 60]
     order = input_order(known)
-    assert counts(known, order, 40) == [24, 0, 8, 8, 0]
+    assert counts(known, order, 40) == [30, 0, 5, 5, 0]
     for length in range(1, 181):
         _network, _file, passed, none, _other = counts(known, order, length)
         assert passed >= none or passed == 60
 
 
 @pytest.mark.parametrize(("network", "file", "passed", "none", "other", "wanted"), [
-    (60, 10, 10, 20, 900, [2, 1, 1, 0, 36]),        # the index of the main build is missing
-    (60, 10, 10, 20, 100, [11, 3, 3, 3, 20]),
+    (60, 10, 10, 20, 900, [3, 1, 0, 0, 36]),        # the index of the main build is missing
+    (60, 10, 10, 20, 100, [12, 4, 2, 2, 20]),
     (60, 0, 0, 0, 20, [30, 0, 0, 0, 10]),
     (0, 0, 0, 60, 60, [0, 0, 0, 20, 20]),
-    (60, 60, 60, 60, 0, [20, 7, 7, 6, 0]),
+    (60, 60, 60, 60, 0, [24, 8, 4, 4, 0]),
 ])
 def test_areas_that_no_build_covers_get_their_part_of_the_list(network, file, passed, none, other, wanted):
     known = [*[NETWORK] * network, *[FILE] * file, *[PASSED] * passed, *[NONE] * none, *[OTHER] * other]
@@ -99,22 +104,56 @@ def test_a_file_reader_keeps_its_early_place_if_the_network_gets_there_from_far_
     assert input_order([NETWORK, *[FILE] * 9, reached((FROM_REMOTE, 1), (FROM_LOCAL, 9))]).index(10) < 4
 
 
-def test_among_equally_close_areas_the_exposure_decides_and_then_whether_the_way_is_exact():
-    known = [reached((FROM_REMOTE, calls, exact))
-             for calls, exact in ((9, True), (0, True), (2, False), (1, True), (3, True))]
-    #  The area one call behind the input is the most exposed one; those with calls 0 and 2 are equal in that.
-    assert input_order(known, [(0,), (5,), (5,), (1,), (0,)]) == [3, 1, 2, 4, 0]
-    assert input_order(known) == [1, 3, 2, 4, 0]
+def test_an_established_way_comes_before_a_possible_one_then_a_short_one_and_only_then_the_exposure_decides():
+    known = [reached((FROM_REMOTE, calls, exact)) for calls, exact in ((1, False), (4, True), (0, True), (1, True), (1, True))]
+    assert input_order(known, [(0,), (1,), (9,), (5,), (2,)]) == [2, 4, 3, 1, 0]
+
+
+def test_a_function_that_is_called_from_everywhere_counts_as_further_from_the_input():
+    known = [reached((FROM_REMOTE, calls, True, callers)) for calls, callers in ((1, 250), (1, 12), (1, 9), (2, 3), (3, 1), (0, 250))]
+    assert input_order(known) == [5, 2, 1, 3, 0, 4]
+
+
+def test_one_place_that_leads_everywhere_takes_turns_with_the_others():
+    known = [*[reached((FROM_REMOTE, 1, True, 1, "hub"))] * 5, *(reached((FROM_REMOTE, 1, True, 1, name)) for name in ("a", "b"))]
+    assert input_order(known, [(0,)] * 5 + [(1,)] * 2) == [0, 5, 6, 1, 2, 3, 4]
+
+
+def test_every_second_turn_of_the_remote_kind_goes_to_a_declared_message_handler_even_without_a_route():
+    handler, reached_handler = (AreaInput(ways=found.ways, covered=True, handles_messages=True) for found in (NONE, reached((FROM_REMOTE, 7))))
+    order = turns([*[NETWORK] * 6, handler, reached_handler])
+    assert [at for at, _kind in order] == [7, 0, 6, 1, 2, 3, 4, 5] and dict(order)[6] == FROM_REMOTE
+
+
+MESSAGES = ("Buy", "Sell", "Move")
+LISTED = "".join(f"MSG_TO_SERVER({name}Msg)\n" for name in MESSAGES)
+HANDLING = "".join(f"void {name}Msg::Execute() {{\n  Apply(id);\n}}\n" for name in MESSAGES)
+
+
+@pytest.mark.parametrize(("listed", "wanted"), [(LISTED, {1, 3}), ("int limit;\n", set())], ids=["a message list", "no list"])
+def test_only_areas_with_lines_of_a_declared_message_handler_are_marked(tmp_path, listed, wanted):
+    sources = {"src/list.inl": listed, "src/shop.cpp": HANDLING + "int Total() {\n  return 1;\n}\n"}
+    functions = [*(Function(f"{name}Msg::Execute", f"{name}Msg::Execute", "src/shop.cpp", 3 * at + 1, 3 * at + 3, True, False)
+                   for at, name in enumerate(MESSAGES)), Function("Total", "Total", "src/shop.cpp", 10, 12, True, False)]
+    publish(tmp_path, [build(tmp_path / "server.sqlite", [], (), functions=functions, name="server")])
+    messages = MessageHandlers(lambda path: sources[path].splitlines())
+    for path, text in sources.items():
+        messages.see(path, text.splitlines())
+    items = [area("list", "src/list.inl"), area("whole", "src/shop.cpp"), area("total", "src/shop.cpp", ranges=[(10, 12)]),
+             area("sell", "src/shop.cpp", ranges=[(5, 5)])]
+    _ordered, known, _gaps = by_outside_input(tmp_path, items, messages=messages)
+    assert {at for at, item in enumerate(items) if known[item.area_id].handles_messages} == wanted
 
 
 def test_each_area_says_where_input_enters_or_how_it_gets_there_or_that_nothing_is_known(board):
     items = [area("web", "web/index.js"), area("lonely", "src/lonely.c"), area("far", "src/far.c"),
              area("auth", "src/auth.c"), area("net", "src/net/socket.c")]
     ordered, known, gaps = by_outside_input(board, items)
-    assert [item.name for item in ordered] == ["net", "auth", "lonely", "far", "web"] and not gaps
-    assert {name: found.ways for name, found in known.items()} == {
-        "area_net": (Way(FROM_REMOTE, 0),), "area_auth": (Way(FROM_REMOTE, 2),), "area_far": (Way(FROM_REMOTE, 3),),
-        "area_lonely": (), "area_web": ()}
+    assert [item.name for item in ordered] == ["net", "auth", "far", "lonely", "web"] and not gaps
+    assert {name: ways(found) for name, found in known.items()} == {
+        "area_net": [(FROM_REMOTE, 0, True)], "area_auth": [(FROM_REMOTE, 2, True)], "area_far": [(FROM_REMOTE, 3, True)],
+        "area_lonely": [], "area_web": []}
+    assert [known[name].ways[0].start for name in ("area_net", "area_auth")] == ["src/net/socket.c", "receive (src/net/socket.c)"]
     hints = {item.name: item.outside_input[0] for item in ordered}
     assert hints["net"] == ("Outside input enters this area at 1 known place(s): network input in receive "
                             "(src/net/socket.c:12). Others can exist.")
@@ -171,14 +210,15 @@ def test_the_nearest_route_is_named_and_an_exact_one_next_to_it(tmp_path):
         "Nearest known route of outside input, 1 step(s): from network input in receive (src/net/socket.c:12) to authenticate "
         "(src/auth.c:1); not every step is established. Another one, 2 step(s) from network input in receive (src/net/socket.c:12), "
         "is exact in every step. Others can exist.",)
-    assert known["area_auth"].ways == (Way(FROM_REMOTE, 1, False),)
+    # The order counts the established one.
+    assert ways(known["area_auth"]) == [(FROM_REMOTE, 2, True)]
 
 
 def test_an_area_that_reads_a_file_also_says_how_the_network_gets_there(tmp_path):
     reads = Root("check", "untrusted_input", source="file", detail="fread, argument 0", path="src/auth.c", line=22)
     publish(tmp_path, [build(tmp_path / "server.sqlite", EDGES, (RECEIVE, reads), functions=FUNCTIONS, name="server")])
     (item,), known, _gaps = by_outside_input(tmp_path, [area("auth", "src/auth.c")])
-    assert known["area_auth"].ways == (Way(FROM_REMOTE, 2), Way(FROM_LOCAL, 0))
+    assert ways(known["area_auth"]) == [(FROM_REMOTE, 2, True), (FROM_LOCAL, 0, True)]
     assert "file input in check" in item.outside_input[0] and "network input in receive" in item.outside_input[1]
 
 

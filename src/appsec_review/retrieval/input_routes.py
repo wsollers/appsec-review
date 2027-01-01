@@ -18,6 +18,7 @@ from typing import Any
 
 from appsec_review.jobs.artifacts import INPUT_ROUTE_INDEXES, INPUT_ROUTE_SUMMARY
 from appsec_review.jobs.job_input_route_index import job as producer
+from appsec_review.reachability.declared import PROBLEMS, UNMATCHED
 from appsec_review.reachability.input_routes import DECLARED, FAR, OTHER_WAYS, PASSED_ON, READ, SOURCES, WALK, Entry, Route, Routes, Step, rank
 from appsec_review.reachability.query import NO_FILE, locate
 from appsec_review.reachability.store import settled_state
@@ -32,6 +33,7 @@ TOOL = "query_input_routes"
 MODES = ("entries", "routes", "reaches")
 LIMIT_S = 10.0                  # for the lookup itself; reading and checking the files the first time comes on top
 _TARGETS = 20                   # functions of one name that are answered for
+_NAMED = 3                      # declared entry points that a gap names
 _STEPS = 40                     # steps of a route that are shown
 _TEXT = 200
 _BRIEF = 70                     # of a name or path in a gap: a review cell shows 200 characters of one
@@ -125,7 +127,9 @@ def opened(run_root: Path) -> Opened:
                 read.append((file, settled_state(file)))
                 if index.name not in kept and file_sha256(file) != wanted:
                     raise ValueError(f"{file.name} is not the file that was recorded")
-            builds[index.name] = kept.pop(index.name, None) or Routes(index, store)
+            routes = kept.pop(index.name, None) or Routes(index, store)
+            gaps += _not_read(row, routes)
+            builds[index.name] = routes
             watched += read
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             gaps.append(_unavailable(f"build {row.get('build')}: {exc if isinstance(exc, ValueError) else type(exc).__name__}"))
@@ -135,14 +139,34 @@ def opened(run_root: Path) -> Opened:
             else:
                 failed = True
             continue
-        if not row["complete"] or row["input_facts_missing"]:
-            gaps.append(f"build {row['build']} was not read completely, so entry places and routes can be missing")
     for build in kept.values():
         build.close()
     gaps += [str(text) for text in (*document["gaps"], *document["warnings"])]
     result = Opened(tuple(builds.values()), tuple(dict.fromkeys(gaps)), tuple(watched), tuple(builds), failed, tuple(refused))
     _OPEN[key] = result
     return result
+
+
+def _not_read(row: Mapping[str, Any], routes: Routes) -> list[str]:
+    """What the index lacks of a build. Entry points that the operator declared wrongly say nothing about how the build was read."""
+    unread = f"build {row['build']} was not read completely, so entry places and routes can be missing"
+    if not row["complete"]:
+        return [unread]
+    if not row["input_facts_missing"]:
+        return []
+    declared = {f"declared by the operator: {text}": reason for reason, text in PROBLEMS.items()}
+    unmatched, unsure = [], []
+    for name, detail in routes.program.store.execute(
+            "SELECT DISTINCT name,detail FROM gaps WHERE kind='input_facts_missing' ORDER BY name,detail"):
+        reason = declared.get(detail)
+        if reason is None:
+            return [unread]
+        (unmatched if reason in UNMATCHED else unsure).append(name)
+    return [f"build {row['build']}: {len(names)} entry point(s) that the operator declared {problem}: {', '.join(names[:_NAMED])}"
+            + (f" and {len(names) - _NAMED} more" if len(names) > _NAMED else "")
+            for names, problem in ((unmatched, "match no function of it, so the routes from there are missing"),
+                                   (unsure, "can't be told apart from other functions, so the routes from there are only possible"))
+            if names]
 
 
 @contextmanager
