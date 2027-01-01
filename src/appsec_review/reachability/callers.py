@@ -142,6 +142,11 @@ class _Build:
             self.pointed = bytes(graph.indirect) if graph.pointers or graph.open_calls else b""
             self.sets = [(number, numbers(targets)) for number, targets in self.program.store.execute(
                 "SELECT id,targets FROM target_sets ORDER BY id")]
+            if self.sets:
+                # The store finds these calls by function only, and without this every lookup by set reads all of them.
+                self.program.store.execute("PRAGMA temp_store=MEMORY")
+                self.program.store.execute("CREATE TEMP TABLE calls_by_set AS SELECT function,target_set,file,line FROM set_calls")
+                self.program.store.execute("CREATE INDEX temp.calls_by_set_set ON calls_by_set(target_set)")
         except BaseException:
             self.program.store.close()
             raise
@@ -167,7 +172,7 @@ class _Build:
         reached = order[number] in _REACHED
         found: list[Call] = []
         by_set = [row for item, targets in self.sets if number in targets for row in self.program.store.execute(
-            "SELECT s.function,p.path,s.line,s.target_set FROM set_calls s JOIN files p ON p.id=s.file "
+            "SELECT s.function,p.path,s.line,s.target_set FROM calls_by_set s JOIN files p ON p.id=s.file "
             "WHERE s.target_set=? ORDER BY s.function,p.path,s.line", (item,))]
         in_set = {row[0] for row in by_set}
         shown = set()
