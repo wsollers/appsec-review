@@ -45,6 +45,7 @@ from appsec_review.runtime import capacity
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.stall import StallClock
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
+from appsec_review.storage.verify import ArtifactIntegrityError
 from tests import test_retrieval_code_graph as graph_fixture
 
 SCHEMAS = SchemaSet(Path("docs/schemas/inference-security-review"))
@@ -1277,6 +1278,116 @@ def test_source_that_cannot_be_read_does_not_count_against_the_model() -> None:
                    vetting=SEVERE, max_unusable_share=0)
 
     assert model.asked == [] and outcome.document["causes"] == {"first_check_failed:source_unreadable": 10}
+
+
+class _Unlocated(_Core):
+    """A core whose records of the ``control`` leads hold no location, as those of a failed control do."""
+
+    def __init__(self, files: dict[str, list[str]], **options: Any) -> None:
+        records = [{"identity": f"{path}#file", "kind": "source_file", "location": {"path": path}} for path in files]
+        records.append({"identity": "control", "kind": "control_evidence", "payload": {"finding": "No bound is checked."}})
+        super().__init__(files, [], records=records, **options)
+
+    def search(self, *, limit: int, cursor: str | None, **_query: Any) -> dict[str, Any]:
+        return self._answer("search", [], limit, cursor)
+
+    def read_source_lines(self, *, identity: str):
+        return (None, "entity has no resolving source location") if identity.startswith("control") else (
+            super().read_source_lines(identity=identity))
+
+
+def _control(identifier: str = "control", *, path: str = "src/a.c", line: int = 3, against=(), evidence=()) -> Lead:
+    def cite(places):
+        return [{"resolved": True, "locator": {"kind": "source", "path": at, "lines": [first, last]}}
+                for at, first, last in places]
+
+    return replace(_lead(identifier, "medium", path=path, line=line), family="owasp_control", scanner="owasp-workbench",
+                   control_assessment={"obligations": [{"contradictory": cite(against)}], "evidence": cite(evidence)})
+
+
+COPY = ["void copy(char *to) {", "    to[0] = 1;", "    to[9] = 1;", "}"]
+
+
+def _looks(core: _Core, **bounds: int) -> AcceptedLookSources:
+    return AcceptedLookSources(core, settings=FirstCheckSettings(True, **bounds), job_id="test")
+
+
+@pytest.mark.parametrize("path", ["src/a.c", ".\\SRC\\A.c"])
+def test_a_lead_whose_record_has_no_location_is_read_at_its_recorded_path(path: str) -> None:
+    sources = _looks(_Unlocated({"src/a.c": COPY, "lib/src/a.c": ["int other;"]}))
+
+    for look in (sources.first_look(_control(path=path)), sources.second_look(_control(path=path))):
+        assert [(block.path, block.first_line, block.last_line) for block in look.blocks] == [("src/a.c", 1, 4)]
+        assert look.unavailable is None and look.unread is None and look.whole
+        assert look.record["scanner_record"] == {"finding": "No bound is checked."}
+    excerpts = lead_first_check_sources.LeadExcerpts(sources.core, job_id="test")
+    assert excerpts(_control(path=path)) == (tuple(COPY), None) and excerpts.gaps("lead_triage") == []
+
+
+def test_a_failed_control_shows_the_places_it_cites_and_those_against_it_first() -> None:
+    long = ["void fill(void) {", *(f"    step({number});" for number in range(60)), "}"]
+    sources = _looks(_Unlocated({"src/a.c": COPY, "src/b.c": COPY, "src/c.c": long}), max_function_lines=20)
+    look = sources.first_look(_control(against=[("src/b.c", 2, 2), ("src/a.c", 3, 3)],
+                                       evidence=[("src/c.c", 30, 31), ("src/b.c", 2, 2), ("src/c.c", 1, 50)]))
+
+    assert [(block.path, block.first_line) for block in look.blocks[:2]] == [("src/a.c", 1), ("src/b.c", 1)]
+    window = look.blocks[2]
+    assert window.path == "src/c.c" and window.first_line <= 30 and window.last_line >= 31 and len(window.lines) <= 16
+    assert look.not_shown == ("places the failed control cites: 1 over the line limit",) and look.whole
+
+    missing = sources.first_look(_control(against=[("src/gone.c", 2, 2)]))
+    assert not missing.whole and missing.not_shown == (
+        "places the failed control cites: 1 whose source could not be read",)
+
+
+def test_a_known_line_without_source_is_a_named_gap_and_a_lead_without_a_line_is_not() -> None:
+    core = _Unlocated({"lib/src/a.c": COPY, "src/late.c": COPY, "src/b.c": COPY}, unreadable_path="src/late.c")
+    leads = [_control("control-1"), _control("control-2", path="src/late.c"), _control("control-3", path="src/b.c", line=9),
+             replace(_control("control-4"), path=None, start_line=None), _lead("src/b.c#located", path="src/b.c")]
+    model = _Model(lambda *_args: "looks_real")
+
+    outcome = _run(leads, model, sources=_looks(core))
+
+    assert outcome.document["source_not_read"] == [
+        {"family": "owasp_control", "reason": reason, "leads": 1} for reason in (
+            "its file has no such line", "its file is not in the source snapshot", "looking up its file ran out of time")]
+    named = [gap for gap in outcome.gaps if "came without source" in gap]
+    assert len(named) == 3 and named[0] == ("lead_first_check: 1 owasp_control leads have a path and a line, but came "
+                                            "without source: its file has no such line")
+    assert {lead for _stage, ids in model.asked for lead in ids} == {
+        "control-1", "control-3", "control-4", "src/b.c#located"}       # the unreadable one is not judged without it
+    excerpts = lead_first_check_sources.LeadExcerpts(core, job_id="test")
+    assert all(excerpts(lead)[0] is None for lead in leads[:4]) and len(excerpts.gaps("lead_triage")) == 3
+
+
+def test_damaged_source_at_a_recorded_path_stops_the_run() -> None:
+    class Damaged(_Unlocated):
+        def read_source_lines(self, *, identity: str):
+            if identity == "src/a.c#file":
+                raise ArtifactIntegrityError("indexed source changed")
+            return super().read_source_lines(identity=identity)
+
+    with pytest.raises(ArtifactIntegrityError):
+        _looks(Damaged({"src/a.c": COPY})).first_look(_control())
+
+
+def test_only_the_request_of_a_lead_without_location_changes() -> None:
+    """Paid answers are reused for identical requests, so a lead that had its source keeps its request to the byte."""
+    class Before(_Unlocated):
+        search = None       # without it nothing is looked up by path, as before
+
+    files = {"src/a.c": COPY, "src/b.c": COPY}
+    leads = [_control(), _lead("src/a.c#lead", path="src/a.c", line=3), _lead("src/b.c#lead", path="src/b.c", line=3),
+             _lead("src/b.c#none", path="src/b.c", line=0)]
+
+    def asked(core: _Core) -> dict[str, Any]:
+        model = _Model(lambda *_args: "looks_real")
+        _run(leads, model, sources=_looks(core, max_setup_bytes=0), batch_size=1)
+        return {request.task_input["findings"][0]["lead_id"]: request for request in model.requests}
+
+    before, after = asked(Before(files)), asked(_Unlocated(files))
+    assert before.keys() == after.keys() == {lead.observation_id for lead in leads}
+    assert {lead for lead in before if before[lead] != after[lead]} == {"control"}
 
 
 def _advisory(identifier: str, *, path: str | None = None, line: int | None = None) -> Lead:

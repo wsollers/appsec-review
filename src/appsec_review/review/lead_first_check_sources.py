@@ -14,13 +14,17 @@ A lead without source text, and every dependency advisory, comes with its produc
 source that exists but could not be read is something else: the look is ``unreadable``, and nobody is asked to judge
 the lead without it.
 
+Some producers record the path and the line of a lead, but their index rows hold no location. Such a lead is read by its
+recorded path in the accepted source index (``recorded_file``). It keeps its record, and a failed control also shows the
+other places that its answers cite. A lead with a path and a line that comes without source says why in ``Look.unread``.
+
 Every lookup is an ordinary bounded ``RetrievalCore`` call (``read_source_lines``, ``find``, ``query_code_graph``), so
 the lookup worker processes can run them. Every line comes from a verified read of an accepted entity. Lines of a file
 with a ``secret`` lead are redacted (``secret-redaction/1``) before they reach the model.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import count
@@ -52,10 +56,20 @@ from appsec_review.storage.verify import ArtifactIntegrityError
 
 MAIN_KINDS = ("enclosing_function", "manifest_block", "manifest_entry", "window")
 WHOLE_KINDS = ("enclosing_function", "manifest_block")     # what ``Look.source`` calls ``full`` when it is ``whole``
+NO_LOCATION = "entity has no resolving source location"     # its path and line can still be recorded in the lead
 # Why a lead has no source text. Any other reason means that the text could not be read.
-NO_TEXT = frozenset({"the lead has no source line", "entity has no resolving source location",
+NO_TEXT = frozenset({"the lead has no source line", NO_LOCATION,
                      "source excerpt is not UTF-8 text",
                      "identifiable-data routing records expose metadata, not source text"})
+# Why a recorded path gives no source. The first ones mean that the snapshot has no such text to show.
+NOT_IN_SNAPSHOT = "its file is not in the source snapshot"
+NOT_SHOWN = "its file is not shown to reviewers"
+NO_SUCH_LINE = "its file has no such line"
+NO_PATH_LOOKUP = "source can't be looked up by path"
+OUT_OF_TIME = "looking up its file ran out of time"
+NOT_READ = "its file could not be read"
+NAMED_REASONS = NO_TEXT | {NOT_IN_SNAPSHOT, NOT_SHOWN, NO_SUCH_LINE, NO_PATH_LOOKUP, OUT_OF_TIME,
+                           "query execution-time budget exceeded", "source excerpt is not decodable text"}
 ENTRY_BEFORE, ENTRY_AFTER = 3, 6    # lines around a manifest line that names the package, up to a blank line
 FIRST_ENTRIES = 3                   # manifest entries of the first look
 PREPROCESSED = C_FAMILY | {".cs"}
@@ -102,7 +116,8 @@ class SourceBlock:
     name: str | None = None
     partial: str | None = None          # what the block leaves out, in words
     cut: tuple[int, ...] = ()           # the lines of which only the start is shown
-    whole: bool = False                 # all of the lead's own code: its function, else its file or manifest section
+    # All of the lead's own code: its function, else its file or manifest section, or the lines that a control cites.
+    whole: bool = False
 
     @property
     def last_line(self) -> int:
@@ -154,6 +169,7 @@ class Look:
     blocks: tuple[SourceBlock, ...] = ()
     unavailable: str | None = None                  # why there is no source text
     unreadable: bool = False                        # there is one, but it could not be read
+    unread: str | None = None                       # why a lead with a path and a line comes without source
     artifact: Mapping[str, Any] | None = None       # context of a binary or non-text lead
     record: Mapping[str, Any] | None = None         # the producer's record of a lead that code does not settle
     not_shown: tuple[str, ...] = ()                 # what the look leaves out or could not supply
@@ -171,7 +187,7 @@ class Look:
 
     @property
     def own(self) -> tuple[SourceBlock, ...]:
-        """The blocks that aren't related code; only the entries of a manifest are more than one."""
+        """The blocks that aren't related code: one, or the entries of a manifest, or the places a failed control cites."""
         return tuple(block for block in self.blocks if block.kind not in RELATED_KINDS)
 
     @property
@@ -329,6 +345,93 @@ class _Texts:
         return file
 
 
+def recorded_file(core: Any, path: str, line: int, *, job_id: str) -> tuple[_File | None, str | None]:
+    """The file of the source snapshot at a recorded path, or one of the fixed reasons why there is none.
+
+    It is found in the accepted source index, whatever its slashes and case, and read through its own row there, with
+    the checks of every other read. A file that only ends like the path is not taken for it.
+    """
+    from appsec_review.review.source_reads import source_reads      # builds on this module
+    from appsec_review.review.source_windows import never_shown
+    reader = source_reads(core, job_id=job_id)
+    if reader is None:
+        return None, NO_PATH_LOOKUP
+    path = path.replace("\\", "/").removeprefix("./")
+    if never_shown(path):
+        return None, NOT_SHOWN
+    before = reader.ran_out()
+    file, known = reader.file(path)[0], True
+    if file is None or file.path.casefold() != path.casefold():
+        alike = [at for at in reader.files_like(path) if at.casefold() == path.casefold()]
+        known = path in alike or len(alike) == 1
+        file = reader.file(path if path in alike else alike[0])[0] if known else None
+    if file is None or file.path.casefold() != path.casefold():
+        return None, OUT_OF_TIME if reader.ran_out() > before else NOT_READ if known else NOT_IN_SNAPSHOT
+    return (file, None) if line <= len(file.lines) else (None, NO_SUCH_LINE)
+
+
+class LeadExcerpts:
+    """Reads a lead's file by its index row, or by its recorded path when the row has no location.
+
+    ``unread`` names the leads whose path and line are known and whose source could not be read, with the reason.
+    """
+
+    def __init__(self, core: Any, *, job_id: str) -> None:
+        self.core, self.job_id = core, job_id
+        self.unread: dict[str, tuple[str, str]] = {}
+
+    def __call__(self, lead: Lead) -> tuple[Sequence[str] | None, str | None]:
+        located, reason = self.core.read_source_lines(identity=lead.observation_id)
+        if located is not None:
+            return located["lines"], None
+        if no_source_line(lead):
+            return None, reason
+        unread = unread_reason(reason)
+        if reason == NO_LOCATION:
+            file, unread = recorded_file(self.core, str(lead.path), int(lead.start_line or 0), job_id=self.job_id)
+            if file is not None:
+                return file.lines, None
+        self.unread[lead.observation_id] = lead.family, str(unread)
+        return None, reason
+
+    def gaps(self, step: str) -> list[str]:
+        return unread_gaps(step, Counter(self.unread.values()))
+
+
+def unread_reason(reason: str | None) -> str:
+    """The reason without the names and numbers of a single read, so that leads can be counted by it."""
+    return reason if reason in NAMED_REASONS else NOT_READ
+
+
+def unread_gaps(step: str, unread: Mapping[tuple[str, str], int]) -> list[str]:
+    """One gap for each family and reason of the leads whose line was known and whose source was not shown."""
+    return [f"{step}: {count} {family} leads have a path and a line, but came without source: {reason}"
+            for (family, reason), count in sorted(unread.items())]
+
+
+def cited_places(lead: Lead) -> tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]:
+    """Path, first and last line of the source that a failed control cites: against it, and everything else."""
+    assessment = lead.control_assessment or {}
+    answers = [item for item in assessment.get("obligations") or () if isinstance(item, Mapping)]
+    against = [citation for answer in answers for given in (answer, answer.get("independent_assessment") or {})
+               for citation in given.get("contradictory") or ()]
+
+    def places(citations: Iterable[Any]) -> list[tuple[str, int, int]]:
+        found = []
+        for citation in citations:
+            locator = citation.get("locator") if isinstance(citation, Mapping) else None
+            if not isinstance(locator, Mapping) or locator.get("kind") != "source" or citation.get("resolved") is False:
+                continue
+            path, lines = locator.get("path"), locator.get("lines") or ()
+            if isinstance(path, str) and path and len(lines) == 2 and all(type(at) is int for at in lines) and (
+                    1 <= lines[0] <= lines[1]):
+                found.append((path, lines[0], lines[1]))
+        return found
+
+    first = list(dict.fromkeys(places(against)))
+    return first, [place for place in dict.fromkeys(places(assessment.get("evidence") or ())) if place not in first]
+
+
 class AcceptedLookSources:
     """First- and second-look evidence from one run's accepted indexes. Safe to use from several threads.
 
@@ -354,11 +457,12 @@ class AcceptedLookSources:
             return look
         block, _extent = self._main_block(lead, file, whole=self.settings.max_function_lines,
                                           window=self.settings.max_excerpt_lines)
-        setup = self._setup(lead, file, block, self.settings.max_setup_bytes, self.settings.max_setup_lines)
+        block, cited, left_out = self._cited(lead, block, self.settings.max_function_lines)
+        setup = self._setup(lead, file, block, self.settings.max_setup_bytes, self.settings.max_setup_lines, cited)
         if setup is None:
-            return replace(look, blocks=(block,))
+            return replace(look, blocks=(block, *cited), not_shown=left_out)
         shown, calls, gaps = setup
-        return replace(look, blocks=(block, *shown), calls=calls, not_shown=gaps)
+        return replace(look, blocks=(block, *cited, *shown), calls=calls, not_shown=(*left_out, *gaps))
 
     def second_look(self, lead: Lead) -> Look:
         file, look = self._own_evidence(lead, entries=None)
@@ -367,9 +471,10 @@ class AcceptedLookSources:
         self._prepare()
         bound = self.settings.max_context_lines
         main, extent = self._main_block(lead, file, whole=None, window=bound)
-        packet = self._related(lead, file, main, extent)
+        main, cited, left_out = self._cited(lead, main, bound)
+        packet = self._related(lead, file, main, extent, cited)
         return replace(look, blocks=(main, *packet.blocks), calls=tuple(packet.calls),
-                       not_shown=tuple(note[:300] for note in packet.notes))
+                       not_shown=(*left_out, *(note[:300] for note in packet.notes)))
 
     def read(self, asked: Sequence[Mapping[str, Any]], *, max_bytes: int
              ) -> tuple[tuple[SourceBlock, ...], tuple[str, ...]]:
@@ -425,8 +530,8 @@ class AcceptedLookSources:
                 self.core.prepare_graph_lookup()
                 self._prepared = True
 
-    def _setup(self, lead: Lead, file: _File, main: SourceBlock, max_bytes: int, max_lines: int
-               ) -> tuple[tuple[SourceBlock, ...], tuple[tuple[tuple[str, str, int, int], str], ...], tuple[str, ...]] | None:
+    def _setup(self, lead: Lead, file: _File, main: SourceBlock, max_bytes: int, max_lines: int,
+               cited: Sequence[SourceBlock] = ()) -> tuple[tuple[SourceBlock, ...], tuple[tuple[tuple[str, str, int, int], str], ...], tuple[str, ...]] | None:
         """The functions that prepare the values at the line, what each has to do with it, and what is left out."""
         from appsec_review.review.setup_functions import SUFFIXES, setup_functions
         from appsec_review.review.source_reads import source_reads      # both build on this module
@@ -439,7 +544,7 @@ class AcceptedLookSources:
         self._prepare()
         found = setup_functions(reader).find(
             file.path, int(lead.start_line), max_bytes=max_bytes, max_lines=max_lines, related_only=True,
-            shown=((main.path, main.first_line, main.last_line),))
+            shown=tuple((block.path, block.first_line, block.last_line) for block in (main, *cited)))
         blocks, calls = [], []
         for item in found.blocks:
             lines = item.lines
@@ -455,16 +560,22 @@ class AcceptedLookSources:
     def _own_evidence(self, lead: Lead, *, entries: int | None) -> tuple[_File | None, Look]:
         """The lead's file, and the part of its look that is not code: its record, or why it has no source."""
         file, reason = self._lead_file(lead)
+        unread = None if file is not None or no_source_line(lead) else unread_reason(reason)
+        recorded = reason == NO_LOCATION
+        if recorded:
+            file, unread = recorded_file(self.core, str(lead.path), int(lead.start_line or 0), job_id=self.job_id)
+            if unread in {NOT_READ, OUT_OF_TIME}:
+                reason = unread
         if file is None and reason not in NO_TEXT:
-            return None, Look(unavailable=reason[:120], unreadable=True)
+            return None, Look(unavailable=reason[:120], unreadable=True, unread=unread)
         advisory = lead.family == "dependency_advisory"
         record = None
-        if (file is None and lead.family != "secret") or advisory:
+        if ((file is None or recorded) and lead.family != "secret") or advisory:
             record, failed = evidence_record(lead, lambda **filters: self._rows(self.core.find, **filters))
             if failed is not None:
-                return None, Look(unavailable=f"the scanner's record: {failed}"[:120], unreadable=True)
+                return None, Look(unavailable=f"the scanner's record: {failed}"[:120], unreadable=True, unread=unread)
         if file is None:
-            return None, Look(unavailable=reason, record=record,
+            return None, Look(unavailable=reason, record=record, unread=unread,
                               artifact=non_text_artifact_context(lead, unavailable_reason=reason))
         look = Look(record=record)
         if advisory and record is not None and record.get("package"):
@@ -501,6 +612,43 @@ class AcceptedLookSources:
                 room -= last - first + 1
         further = len(found) - len(blocks)
         return tuple(replace(block, whole=not further) for block in blocks), further
+
+    def _cited(self, lead: Lead, main: SourceBlock, room: int
+               ) -> tuple[SourceBlock, tuple[SourceBlock, ...], tuple[str, ...]]:
+        """The lead's block, those of the other places that a failed control cites, and a note on what is left out.
+
+        They share ``room`` lines, those that speak against the control first. Each is the function around the cited
+        lines, or as much around them as its share allows. Without one that speaks against the control, the look doesn't
+        show all of the lead's own code.
+        """
+        against, others = cited_places(lead)
+        places = (*against, *others)
+        blocks: list[SourceBlock] = []
+        over, unread, complete = 0, 0, True
+        for number, (path, first, last) in enumerate(places):
+            file, _reason = recorded_file(self.core, path, last, job_id=self.job_id)
+            if file is None:
+                unread += 1
+                complete = complete and number >= len(against)
+                continue
+            cited = self._block("window", file, first, last)
+            if any(block.covers(cited) for block in (main, *blocks)):
+                continue
+            share = room // (len(places) - number)
+            block, _extent = self._main_block(replace(lead, start_line=first), file, whole=share, window=max(1, share))
+            if len(block.lines) > share or not block.covers(cited):
+                block = cited
+            if len(block.lines) > room:
+                over += 1
+                complete = complete and number >= len(against)
+                continue
+            blocks.append(replace(block, whole=True))       # what the control cites here is all shown
+            room -= len(block.lines)
+        parts = ([f"{over} over the line limit"] if over else []) + (
+            [f"{unread} {UNREADABLE}"] if unread else [])
+        if not complete:
+            main = replace(main, whole=False)
+        return main, tuple(blocks), (("places the failed control cites: " + "; ".join(parts),) if parts else ())
 
     # -- files ------------------------------------------------------------------------------------------
     def _lead_file(self, lead: Lead) -> tuple[_File | None, str | None]:
@@ -668,19 +816,19 @@ class AcceptedLookSources:
         return found, None
 
     # -- related code -----------------------------------------------------------------------------------
-    def _related(self, lead: Lead, file: _File, main: SourceBlock, extent: spans.Extent | None
-                 ) -> "_Packet":
+    def _related(self, lead: Lead, file: _File, main: SourceBlock, extent: spans.Extent | None,
+                 cited: Sequence[SourceBlock] = ()) -> "_Packet":
         """Callees, callers and types around the lead; together at most ``max_context_lines`` lines besides its own.
 
         Whatever a section finds and does not show is counted in ``not_shown``.
         """
-        packet = _Packet(main, self.settings.max_context_lines)
+        packet = _Packet(main, self.settings.max_context_lines - sum(len(block.lines) for block in cited), [*cited])
         line = int(lead.start_line or 1)
         if extent is None:
             packet.notes.append("called functions and callers: no enclosing function is known")
         else:
             subjects, cut = self._subjects(file, extent)
-            setup = self._setup(lead, file, main, self.settings.max_context_setup_bytes, MAX_CALLEE_LINES)
+            setup = self._setup(lead, file, main, self.settings.max_context_setup_bytes, MAX_CALLEE_LINES, cited)
             if setup is not None:
                 self._called_before(packet, *setup)
             elif subjects:
@@ -903,5 +1051,5 @@ def without_repeats(first: Sequence[SourceBlock], second: Sequence[SourceBlock])
     return [block for block in second if not any(shown.covers(block) for shown in first)]
 
 
-__all__ = ["AcceptedLookSources", "Look", "MAIN_KINDS", "NO_TEXT", "RELATED_KINDS", "SourceBlock", "secret_paths",
-           "without_repeats"]
+__all__ = ["AcceptedLookSources", "LeadExcerpts", "Look", "MAIN_KINDS", "NO_TEXT", "RELATED_KINDS", "SourceBlock", "cited_places",
+           "recorded_file", "secret_paths", "unread_gaps", "unread_reason", "without_repeats"]
