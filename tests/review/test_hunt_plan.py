@@ -43,7 +43,7 @@ def inputs(*, functions: int = 5, files: int = 3) -> BriefInputs:
     # Functions are spread over the files in index order (fn_0, fn_1 in the first file, ...), so the brief's N labels,
     # which follow (path, line) order, are N1 = fn_0, N2 = fn_1 and so on.
     function_facts = tuple(FunctionFact(_identity("symbol", index), f"fn_{index}", paths[min(index * files // functions, files - 1)],
-                                        10 * index + 1, sinks=1 if index % 2 else 0, entries=1 if index < 2 else 0, leads=0)
+                                        10 * index + 1, sinks=1, entries=1 if index < 2 else 0, leads=0)
                            for index in range(functions))
     entries = (EntryFact(_identity("entry_point", 1), paths[0], 1, "remote", "recv output argument", _identity("symbol", 0)),
                EntryFact(_identity("entry_point", 2), paths[0], 2, "argv", "**argv", None))
@@ -352,7 +352,7 @@ def _wide_inputs(files: int = 30, functions: int = 90) -> BriefInputs:
     paths = [f"src/m{index:02d}.cpp" for index in range(files)]
     file_facts = tuple(FileFact(path, _identity("source_file", index), "C++", "component:0001", 900 - index, None, 1, 0, 0)
                        for index, path in enumerate(paths))
-    function_facts = tuple(FunctionFact(_identity("symbol", index), f"fn_{index}", paths[index % files], 10 * index + 1)
+    function_facts = tuple(FunctionFact(_identity("symbol", index), f"fn_{index}", paths[index % files], 10 * index + 1, sinks=1)
                            for index in range(functions))
     entries = tuple(EntryFact(_identity("entry_point", index), paths[index], 1, "remote", "recv", None)
                     for index in range(0, files, 3))
@@ -442,6 +442,111 @@ def test_files_the_plan_set_aside_become_their_own_part_of_a_split_file_unit() -
         ("unit:all", ("src/net/server.cpp", "src/no/signal.cpp")),
         ("unit:all@area:_unplanned", ("src/parse/packet.cpp", "src/util/log.cpp"))]
     assert areas == {"unit:all": "ingress"} and not reasons
+
+
+def _quiet(path: str, first: int, count: int, **counts: int) -> tuple[FunctionFact, ...]:
+    """Functions with no signal unless ``counts`` gives them one."""
+    return tuple(FunctionFact(_identity("symbol", number), f"fn_{number}", path, 10 * (number - first) + 1, **counts)
+                 for number in range(first, first + count))
+
+
+def _briefs(facts: BriefInputs, bounds: BriefBounds = BATCH_BOUNDS) -> tuple[Brief, ...]:
+    return build_briefs(facts, bounds, agents=3, max_areas="all", hunt_max_units="all")
+
+
+def test_functions_without_a_signal_are_counted_in_their_file_and_never_called_omitted() -> None:
+    server, packet, log = (item.path for item in inputs().files)
+    checked = tuple(replace(item, model_checks=({"start_line": 15, "end_line": 16},) if item.path == log else ())
+                    for item in inputs().files)
+    facts = replace(inputs(), files=checked, functions=(
+        *_quiet(server, 0, 1), *_quiet(server, 100, 30), *_quiet(packet, 200, 1, sinks=1), *_quiet(packet, 300, 1, leads=1),
+        *_quiet(log, 400, 3)))
+    only, = _briefs(facts, BriefBounds())
+    # fn_0 encloses an entry point, fn_200 has a sink, fn_300 a lead, and fn_401 (line 11) holds the check on line 15.
+    assert {item.name for item in only.functions.values()} == {"fn_0", "fn_200", "fn_300", "fn_401"}
+    assert [(row["functions"], row["functions_without_signal"]) for row in only.document["files"]] == [(31, 30), (3, 2), (2, 0)]
+    assert len(only.document["entry_points"]) == len(facts.entry_points)
+    assert (only.counts["functions"], only.counts["functions_counted_only"], only.counts["omitted_functions"]) == (4, 32, 0)
+    # A bound cuts files and functions off; what it cuts is omitted, whether or not it has a signal.
+    cut = build_brief(facts, BriefBounds(max_functions=1, max_files=2), agents=3, max_areas="all", hunt_max_units="all")
+    assert (cut.counts["functions"], cut.counts["functions_counted_only"], cut.counts["omitted_functions"]) == (1, 32, 3)
+
+
+def test_a_scanner_blind_brief_is_the_same_whatever_the_leads_are() -> None:
+    paths = [item.path for item in inputs().files]
+    quiet = replace(inputs(), scanner_blind=True, functions=(*_quiet(paths[1], 0, 2, sinks=1), *_quiet(paths[2], 10, 2)),
+                    files=tuple(replace(item, admitted_leads=0, excluded_leads=0, other_leads=0) for item in inputs().files),
+                    units=tuple(replace(item, lead_count=0) for item in inputs().units))
+    leaky = replace(quiet, files=inputs().files, units=inputs().units,
+                    functions=tuple(replace(item, leads=5 if item.path == paths[2] else 0) for item in quiet.functions))
+    for bounds in (BriefBounds(), BriefBounds(max_functions=1, max_files=1)):
+        blind = _briefs(leaky, bounds)
+        assert [item.document for item in blind] == [item.document for item in _briefs(quiet, bounds)]
+        assert {fact.name for item in blind for fact in item.functions.values()} == {"fn_0", "fn_1"}
+        assert ", lead or" not in str([item.document["answer"]["rules"] for item in blind])
+        assert build_brief(leaky, bounds, agents=3, max_areas="all", hunt_max_units="all").document == build_brief(
+            quiet, bounds, agents=3, max_areas="all", hunt_max_units="all").document
+    sighted, = _briefs(replace(leaky, scanner_blind=False), BriefBounds())
+    assert {item.name for item in sighted.functions.values()} == {"fn_0", "fn_1", "fn_10", "fn_11"}
+
+
+@pytest.mark.parametrize("assigned", [True, False])
+def test_a_file_with_only_counted_functions_can_be_planned_and_is_hunted_either_way(assigned) -> None:
+    server, packet, log = (item.path for item in inputs().files)
+    facts = replace(inputs(), functions=(*_quiet(server, 0, 1, sinks=1), *_quiet(packet, 10, 1, sinks=1), *_quiet(log, 20, 3)))
+    only, = _briefs(facts, BriefBounds())
+    assert only.files["F3"].path == log and not any(item.path == log for item in only.functions.values())
+    proposal = plan([area("ingress", 1, 1, files=["F1"], functions=["N1", "N2"], entry_points=["E1", "E2"]),
+                     area("logging", 2, 1, files=["F3"] if assigned else ["F2"])])
+    validated, errors = validate_plan(proposal, only, SETTINGS, schemas=SCHEMAS, salvage=False)
+    assert errors == [] and validated is not None
+    assert [(item["id"], item["identity"]) for item in validated.unassigned] == (
+        [] if assigned else [("F3", only.files["F3"].identity)])
+    assert bool(validated.notes) is not assigned
+    document = _planned_document(only, proposal)
+    selection = HuntSelection(document)
+    units = _ranked(_unit("unit:log", (log,)), _unit("unit:server", (server,)))
+    hunted, gaps, areas, reasons = selection.select(units, "all")
+    assert [item.unit.key for item in hunted] == ["unit:server", "unit:log"] and not gaps and not reasons
+    assert areas == {"unit:server": "ingress", **({"unit:log": "logging"} if assigned else {})}
+    if assigned:
+        # The package names these functions as before: they are where its hunters may point.
+        assert [item["name"] for item in selection.campaign(units[0].unit, "logging")["functions"]] == ["fn_20", "fn_21", "fn_22"]
+        assert document["summary"]["functions_assigned"] == 2
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_counted_functions_of_a_file_larger_than_one_brief_are_accounted_for_once(fails) -> None:
+    large, other, forgotten = "src/large.cpp", "src/other.cpp", "src/quiet.cpp"
+    facts = replace(inputs(), entry_points=(), units=(), functions=(
+        *_quiet(large, 0, 25, sinks=1), *_quiet(large, 100, 40), *_quiet(other, 200, 1, sinks=1), *_quiet(other, 300, 7),
+        *_quiet(forgotten, 400, 5)),
+        files=tuple(FileFact(path, _identity("source_file", number), "C++", None, 900 - number, None, 0, 0, 0)
+                    for number, path in enumerate((large, other, forgotten))))
+    briefs = _briefs(facts)
+    assert [[item.path for item in brief_.files.values()] for brief_ in briefs] == [[large], [large], [large, other, forgotten]]
+    assert [brief_.document["files"][0]["functions_without_signal"] for brief_ in briefs] == [40, 40, 40]
+    assert [brief_.counts["functions_counted_only"] for brief_ in briefs] == [40, 0, 12]
+    assert [brief_.document["part"]["in_other_briefs"]["functions"] for brief_ in briefs] == [16, 16, 20]
+    assert all(brief_.counts["omitted_functions"] == 0 for brief_ in briefs)
+
+    def infer(request, **_kw):
+        document = request.task_input["brief"]
+        number = document["part"]["number"]
+        if fails and number == 1:
+            raise ProviderError("no answer")
+        # The last planner forgets the file that lists nothing and names no file for the members of the others.
+        return ModelResult(plan([area("all", 1, 1, functions=[row["id"] for row in document["functions"]])]),
+                           input_tokens=10, output_tokens=10)
+
+    document = run_planner_batches(briefs, settings=replace(SETTINGS, max_areas="all"), profile=PROFILE, infer=infer,
+                                   guidance=GUIDANCE, schemas=SCHEMAS).document
+    accounting, counts = document["accounting"], document["brief"]["counts"]
+    assert accounting["total"] == len(facts.functions) == counts["functions"] + counts["functions_counted_only"] == 78
+    assert accounting["failed"] == (50 if fails else 0) and accounting["done"] == (28 if fails else 78)
+    kept = [item["name"] for entry in document["plan"]["areas"] for item in entry.get("counted_functions", ())]
+    assert len(kept) == len(set(kept)) == (7 if fails else 47)
+    assert forgotten in {item["path"] for item in document["plan"]["unassigned"]}
 
 
 def test_settings_reject_unknown_keys_and_out_of_range_values() -> None:

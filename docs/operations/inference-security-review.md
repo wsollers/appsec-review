@@ -628,15 +628,22 @@ application keeps the partition honest. `packages.plan_hunt_campaign` (`review/h
 both package-assembly tasks:
 
 1. **The briefs.** The application builds bounded, deterministic attack-surface briefs from accepted data only, as
-   many as it takes to list everything, highest risk first: components and stack facts, first-party files with
+   many as it takes to show everything, highest risk first: components and stack facts, first-party files with
    review-prioritization points, hotspot points, lead density (admitted, excluded and other leads), collation facets
    and threat tags, the lines the threat model names as an authentication or key step (`model_checks`, with the
-   interactions they belong to and what they prove), the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
-   counts), the entry points with their source class, and the hunt units the rank produced (`candidate_units`, with
+   interactions they belong to and what they prove), the functions of the accepted graph symbols that have a signal of their own (names and lines, with sink, entry-point
+   and lead counts), the entry points with their source class, and the hunt units the rank produced (`candidate_units`, with
    `hunted_by_rank`). Everything is listed under short ids (`F` files, `N` functions, `E` entry points, `U` units); no
    target text beyond paths, names and lines reaches the planner; the text of `model_checks` is the threat model's own. `hunting.brief_bounds` (`max_functions`,
    `max_files`, `max_leads`) is the size of one brief; what does not fit goes into the next one. They are written as
    `hunt-brief.json`, `hunt-brief-002.json` and so on beside the plan.
+
+   A function is listed when it has a sink, an entry point, a lead on its first line or a `model_checks` line; a
+   scanner-blind brief knows no leads, so a lead lists nothing there. The other functions are counted in their file's
+   row: `functions` is the file's total and `functions_without_signal` the part that is not listed. Every file with
+   any function or other signal still has a row, and every entry point is listed. The `hunt_brief` accounting covers
+   the listed and the counted functions; `omitted.functions` counts only what a bound cut off. In the plan's brief
+   counts these are `functions`, `functions_counted_only` and `omitted_functions`.
 2. **The planner.** The `hunt_planner` role (persona `generalist`, model profile `hunting.planner_profile`,
    `models.planner`: Sonnet in dev, Fable in prod, `max_queries = 0`) answers `hunting-campaign-plan/1` in one
    tool-free turn plus one repair turn per brief: `areas[]` with `area_id`, `title`, `mission`, `weakness_classes`
@@ -645,14 +652,17 @@ both package-assembly tasks:
 3. **Validation.** Every function and entry point of the brief must be in exactly one area or unassigned;
    an id the brief did not list is refused with feedback and, on the repair turn, dropped from the area
    (never the area) and recorded in the plan's `notes`; a double assignment keeps the first area; an omitted
-   id joins `unassigned` as `planner_omitted`. Agent counts are clamped to `hunting.agents` in priority
+   id joins `unassigned` as `planner_omitted`. The functions a brief only counts follow their file: into the first
+   area that names it, else into the area with most of its listed functions and entry points, where the plan keeps
+   them as `counted_functions`. A file that has only such functions and is in no area is recorded as unassigned and
+   noted; the answer is not refused for it. Agent counts are clamped to `hunting.agents` in priority
    order; areas beyond the budget or an integer `hunting.max_areas` stay in the plan as `not_reached`, and their
    units are hunted after the reached areas. A plan that
    assigns nothing, or fails validation on both turns, or hits a model problem, falls back to the rank with
    the named gap `hunt_plan_unavailable:<code>` (`empty_plan`, `invalid_output`, `timeout`, `budget`,
    `provider_error`). The result is `hunt-plan.json` (`appsec-review/hunt-plan/1`: status `planned`,
    `fallback` or `disabled`, `plan_id`, the resolved areas, unassigned identities, attempts and notes).
-4. **Selection.** Both assembly tasks read the plan. A unit belongs to the reached area holding most of its functions
+4. **Selection.** Both assembly tasks read the plan. A unit belongs to the reached area holding most of its listed functions
    and entry points (ties to the higher priority), else to the first area naming one of its files; hunted units are
    ordered by area priority then rank, and the units outside every reached area follow in rank order, so the plan
    decides the order and never leaves a unit out. Only an integer `lanes.hunt_max_units` does. Every planned hunt

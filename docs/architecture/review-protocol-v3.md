@@ -126,7 +126,7 @@ the agent's judgment. Unit menus and per-item accounting remain the analyst's pa
 **Implemented: the planner (2026-11-16, T-5030 first piece).** `review/hunt_plan.py` and the `hunt_planner` role
 put the plan in front of today's hunt lane: the `packages.plan_hunt_campaign` task builds one bounded,
 deterministic attack-surface brief from accepted data (components and stack, first-party files with complexity
-points, lead density and facets, the function inventory, entry points, the units the rank would hunt), a
+points, lead density and facets, the functions with a signal of their own, entry points, the units the rank would hunt), a
 frontier-model planner answers `hunting-campaign-plan/1` (areas with mission, weakness classes, priority, agents
 and assigned files, functions and entry points; the rest unassigned with a reason), and the application validates
 it (every function and entry point in exactly one area or unassigned, unknown ids refused then dropped, agents
