@@ -70,12 +70,28 @@ def snapshot_shape(snapshot) -> dict:
     }
 
 
+def waits_for_more(key: str, parent: dict, current: dict, selected: set[str]) -> bool:
+    """Whether a kept step only gained inputs that carry no data, each from a step kept from the parent run.
+
+    The step isn't executed, so such an input changes nothing for this run.
+    """
+    if key in selected or key not in parent or key not in current:
+        return False
+    old, new = parent[key], current[key]
+    gained = [item for item in new["inputs"] if item not in old["inputs"]]
+    return (bool(gained) and old["outputs"] == new["outputs"]
+            and all(item in new["inputs"] for item in old["inputs"])
+            and all(kind == "Nothing" and handle[0] in parent and handle[0] in current and handle[0] not in selected
+                    for _name, kind, handles in gained for handle in handles))
+
+
 def changed_steps(parent: dict, current: dict, selected: set[str], *, left_out: tuple[str, ...] | list[str] = (),
                   without_left_out: dict[str, list[str]] | None = None) -> list[str]:
     """Steps that differ between the parent's plan and the current one, all of which must run again.
 
-    A kept step must be the same in both plans. A step missing from the current plan is accepted only
-    when its whole job runs again, because nothing of that job is kept. ``left_out`` names new jobs that
+    A kept step must be the same in both plans, except that it may also wait for other kept steps (see
+    ``waits_for_more``). A step missing from the current plan is accepted only when its whole job runs
+    again, because nothing of that job is kept. ``left_out`` names new jobs that
     this restart doesn't run: their own steps are not compared, and a kept job's first step may differ
     only if the parent's read exactly the steps ``without_left_out`` lists, the graph without those jobs.
     """
@@ -94,7 +110,7 @@ def changed_steps(parent: dict, current: dict, selected: set[str], *, left_out: 
 
     changed = sorted(key for key in parent.keys() | current.keys()
                      if parent.get(key) != current.get(key)
-                     and (key in selected or (key.split("__", 1)[0] not in absent and not only_left_out(key))))
+                     and (key in selected or not waits_for_more(key, parent, current, selected) and (key.split("__", 1)[0] not in absent and not only_left_out(key))))
     kept = [key for key in changed
             if key not in selected and (key in current or key.split("__", 1)[0] + "__begin" not in selected)]
     if kept:

@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -115,6 +118,64 @@ def test_a_left_out_job_excuses_no_other_change(edges: dict, named: str) -> None
     with pytest.raises(ValueError, match=f"would not run again: {named};"):
         reexecute_run.changed_steps(parent, current, select(current, "job_report"), left_out=("job_store",),
                                     without_left_out=restart_graph.without(edges, enabled, ("job_store",)))
+
+
+def unit_plan(run_after: tuple[str, ...], claim: str = "scan__begin", output: str = "Nothing") -> dict:
+    """A finished job whose unit ``scan__sort`` reads a claim and waits for other steps, before a job that runs."""
+    def step(*inputs: tuple[str, str, str], kind: str = "Nothing") -> dict:
+        return {"inputs": sorted((name, type_, [(source, "result", None)]) for name, type_, source in inputs),
+                "outputs": [("result", kind, False)]}
+    return {
+        "scan__begin": step(kind="PythonDict"), "scan__list": step(("claim", "PythonDict", "scan__begin")),
+        "scan__sort": step(("claim", "PythonDict", claim), *((name, "Nothing", name) for name in run_after), kind=output),
+        "scan__finalize": step(("sort", "Nothing", "scan__sort"), kind="PythonDict"),
+        "report__begin": step(("upstream_0", "PythonDict", "scan__finalize"), kind="PythonDict"),
+        "report__finalize": step(("claim", "PythonDict", "report__begin"), kind="PythonDict"),
+    }
+
+
+def test_a_kept_step_may_also_wait_for_another_kept_step() -> None:
+    parent, current = unit_plan(()), unit_plan(("scan__list",))
+    assert reexecute_run.changed_steps(parent, current, select(current, "job_report")) == []
+
+
+@pytest.mark.parametrize("parent, current, selected", [
+    (unit_plan(()), unit_plan(("scan__list",)), {"scan__list", "report__begin", "report__finalize"}),
+    ({key: step for key, step in unit_plan(()).items() if key != "scan__list"}, unit_plan(("scan__list",)), None),
+    (unit_plan(("scan__list",)), unit_plan(()), None),
+    (unit_plan(()), unit_plan(("scan__list",), claim="scan__list"), None),
+    (unit_plan(()), unit_plan(("scan__list",), output="PythonDict"), None),
+], ids=["source-runs-again", "source-is-new", "input-removed", "input-replaced", "output-changed"])
+def test_a_kept_step_with_any_other_change_is_refused(parent: dict, current: dict, selected: set[str] | None) -> None:
+    with pytest.raises(ValueError, match="would not run again: .*scan__sort;"):
+        reexecute_run.changed_steps(parent, current, selected or select(current, "job_report"))
+
+
+def test_a_kept_step_that_reads_more_data_is_refused() -> None:
+    parent, current = unit_plan(()), unit_plan(())
+    current["scan__sort"]["inputs"].append(("names", "PythonDict", [("scan__list", "result", None)]))
+    with pytest.raises(ValueError, match="would not run again: scan__sort;"):
+        reexecute_run.changed_steps(parent, current, select(current, "job_report"))
+
+
+def test_the_checked_out_sources_are_enough_to_read_the_review_graph(tmp_path: Path) -> None:
+    for name in ops_restart.GRAPH_SOURCES:
+        source, target = REPOSITORY / name, tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target)  # with its compiled modules, which saves most of the time
+        else:
+            shutil.copyfile(source, target)
+    result = subprocess.run(
+        [sys.executable, "-c", "from appsec_review.config import load_config\n"
+         "from appsec_review.orchestration import restart_graph, topology\n"
+         "from appsec_review.runtime.registry import builtin_registry\n"
+         "load_config('appsec-review.toml'); builtin_registry(); topology.graph_edges()\n"
+         "print(restart_graph.__file__)"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        text=True, capture_output=True, check=False, stdin=subprocess.DEVNULL)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().startswith(str(tmp_path))
 
 
 def test_a_second_restart_can_leave_the_same_job_out() -> None:

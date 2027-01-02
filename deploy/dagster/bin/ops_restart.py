@@ -40,7 +40,7 @@ PLACEHOLDER = "finished with placeholder output only (--keep-degraded keeps it)"
 FAILED_STEP = "one of its steps failed in the parent run"
 NEW_JOB = "new in this version, runs for the first time"
 # What reading a version's review graph and configuration needs from the repository.
-GRAPH_SOURCES = ("src", "profiles", "deploy/dagster", "appsec-review.toml")
+GRAPH_SOURCES = ("src", "profiles", "rules", "pipeline", "docs/schemas", "deploy/dagster", "appsec-review.toml")
 # The event log's records of an error that became a gap of a finished job. The second one is only in logs of
 # older versions: a review lane that fails now stops the review.
 RETRY_EVENT, LANE_EVENT = "EXECUTION_RETRY_OUTCOME", "INFERENCE_REVIEW_LANE_FAILED"

@@ -497,7 +497,9 @@ upstream `current` instances. It refuses missing upstream outputs, failed steps 
 boundary, or mismatched configuration, and never silently falls back to an unguarded whole-graph
 launch. The execution graph may differ from the parent's only in steps that run again: a repair can add,
 remove or reconnect steps inside the restarted jobs, and the plan lists them as `changed_steps`. A
-change to any kept step is refused and the message names the step. `review-restart` makes this check
+change to any kept step is refused and the message names the step, with one exception: a kept step may
+also wait for other kept steps of the parent run. It isn't executed, so its finished result stays as it
+was, without whatever the new input would have added. `review-restart` makes this check
 before it stops the run or reloads the stack, from the parent's steps as Dagster stored them. The launch
 makes it again in the reloaded stack.
 

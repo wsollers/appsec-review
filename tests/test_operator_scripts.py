@@ -1530,7 +1530,8 @@ def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_
             f"print({json.dumps(describe(config, run_root))!r})\n", encoding="utf-8")
     steps = plan_steps(facts["units"], graph)
     if changed is not None:
-        steps[changed]["inputs"].pop()
+        name, *rest = steps[changed]["inputs"][-1]
+        steps[changed]["inputs"][-1] = (f"{name}_before", *rest)
     box.dagster.script("OpsJobSnapshot", stored_job(steps))
     box.dagster.script("OpsChainRun", chain_run(
         UUID_ONE, [job.removeprefix("job_") + "__finalize" for job in sorted(graph.keys() - unfinished)]))
