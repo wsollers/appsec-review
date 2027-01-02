@@ -296,7 +296,7 @@ def test_build_targets_pass_descriptor_facts_and_image_profile(tmp_path, monkeyp
 def test_components_assign_stable_ids_and_fallback_root(tmp_path, has_projects):
     projects = [{"root": "a", "manifest": "a/package.json", "sha256": "hash-a"},
                 {"root": "b", "manifest": "b/Cargo.toml", "sha256": "hash-b"}] if has_projects else []
-    unit = context(tmp_path, COMPONENTS, {PROJECTS: {"projects": projects}})
+    unit = context(tmp_path, COMPONENTS, {PROJECTS: {"projects": projects}, PARTITION: partition()})
     expected = ([{"component_id": f"component:{i:04d}", "root": item["root"],
                   "manifest": item["manifest"], "manifest_sha256": item["sha256"]}
                  for i, item in enumerate(projects, 1)] if has_projects else [

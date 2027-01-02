@@ -31,20 +31,20 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `build_discovery` | `build_discovery.catalog_build_targets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L497) |
-| `build_discovery` | `build_discovery.discover_build_systems` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L421) |
-| `build_discovery` | `build_discovery.discover_compile_commands` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L485) |
-| `component_discovery` | `component_discovery.catalog_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L530) |
-| `component_discovery` | `component_discovery.catalog_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L542) |
-| `publish_catalog` | `publish_catalog.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1039) |
-| `publish_catalog` | `publish_catalog.validate_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1006) |
-| `repository_discovery` | `repository_discovery.census_languages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L380) |
-| `repository_discovery` | `repository_discovery.discover_projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L387) |
-| `repository_discovery` | `repository_discovery.partition_repository` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L306) |
-| `retrieval_indexes` | `retrieval_indexes.build_component_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L818) |
-| `retrieval_indexes` | `retrieval_indexes.build_path_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L616) |
-| `retrieval_indexes` | `retrieval_indexes.build_symbol_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L682) |
-| `retrieval_indexes` | `retrieval_indexes.build_target_documents` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L840) |
+| `build_discovery` | `build_discovery.catalog_build_targets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L498) |
+| `build_discovery` | `build_discovery.discover_build_systems` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L422) |
+| `build_discovery` | `build_discovery.discover_compile_commands` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L486) |
+| `component_discovery` | `component_discovery.catalog_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L531) |
+| `component_discovery` | `component_discovery.catalog_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L551) |
+| `publish_catalog` | `publish_catalog.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1048) |
+| `publish_catalog` | `publish_catalog.validate_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L1015) |
+| `repository_discovery` | `repository_discovery.census_languages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L381) |
+| `repository_discovery` | `repository_discovery.discover_projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L388) |
+| `repository_discovery` | `repository_discovery.partition_repository` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L307) |
+| `retrieval_indexes` | `retrieval_indexes.build_component_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L827) |
+| `retrieval_indexes` | `retrieval_indexes.build_path_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L625) |
+| `retrieval_indexes` | `retrieval_indexes.build_symbol_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L691) |
+| `retrieval_indexes` | `retrieval_indexes.build_target_documents` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L849) |
 
 ### Accepted input declarations
 
@@ -188,10 +188,25 @@ The [retrieval architecture](../architecture/python-and-retrieval.md) defines re
 
 1. Assign deterministic component IDs across all discovered projects (100+ projects and external
    library roots at AAA scale); use a root fallback component when no project manifest exists.
-2. Extract `dependencies` and `devDependencies` from `package.json` (UTF-8, or UTF-16 with a byte
+2. Add components for programs that only the source shows (`source_components.py`), after all others, so those keep
+   their IDs. A build tool of the code base may generate the project files, and then the source has none. Such a
+   component has `manifest: null`, `found_by: "listening-source"` and `found_because` with the places:
+   - The reason is a first-party C or C++ file that no component owns and no project lists. It opens a socket that waits
+     for others, or calls a method of a first-party class that does, at most two files away. The declared type of the
+     object decides which class is called; the same name on another class does not count. Test, generated and
+     third-party code never counts.
+   - The component is the nearest folder with the start of one program (`main`, `WinMain`), in it or in a single
+     folder below it. Without a program start it is the folder of the file, if nothing outside uses it.
+   - A socket class that a file with an owner calls is shared code and forms no component. Neither does a file in the
+     top folder. The control assessment names these files when nobody else owns them.
+   - It gets no file that a project lists, and it is never above the folder of another component unless its own program
+     starts there. So no file has two owners because of this step.
+   - At most 20 such components are made, those with a program start and the most listening files first. A gap names
+     the files of the others.
+3. Extract `dependencies` and `devDependencies` from `package.json` (UTF-8, or UTF-16 with a byte
    order mark), preserving source and declaration location. Mark development declarations as build dependencies; ordinary
    declarations alone leave delivery unknown.
-3. Record absent manifests, deferred non-Node parsers, and parsing failures in the dependency
+4. Record absent manifests, deferred non-Node parsers, and parsing failures in the dependency
    document. Non-object npm roots/sections and non-string constraints produce scoped
    `parser_error` gaps; retain valid sibling declarations, sections, and components. Do not claim
    a lockfile-resolved or complete dependency inventory.
@@ -248,6 +263,7 @@ flowchart LR
   partition --> discover["build_discovery.discover_build_systems"]
   discover --> targets["build_discovery.catalog_build_targets"]
   discover --> projects["repository_discovery.discover_projects"]
+  partition -- "listening source without a project" --> components
   projects --> components["component_discovery.catalog_components"]
   components --> deps["component_discovery.catalog_dependencies"]
   partition --> indexes["retrieval_indexes"]
@@ -266,7 +282,7 @@ flowchart LR
 records streamed to `gaps.jsonl` with registered codes, deterministic gap IDs, unit/scope identity,
 and retryability. Inventory and document collector mappings become `producer_reported_gap` through
 `path_gap_records`, while explicit handler branches emit `parser_error` (dependency/symbol decode),
-`truncated` (`MAX_CPP_SYMBOLS = 5_000_000` or document bounds), and `empty_result` (missing
+`truncated` (`MAX_CPP_SYMBOLS = 5_000_000`, document bounds, or the bound of components from source), and `empty_result` (missing
 projects). SQLite coverage rows reference the observing unit's gap IDs.
 
 | Observing unit(s) | Causes retained by the implementation | Walk interpretation |
@@ -275,6 +291,7 @@ projects). SQLite coverage rows reference the observing unit's gap IDs.
 | `repository_discovery.discover_projects` | Engine discovery gaps; no recognized project manifests | Check actual manifests/engine markers; fallback component is not discovery completeness. |
 | `build_discovery.discover_build_systems`, `build_discovery.catalog_build_targets` | Unsupported descriptors, unread descriptor byte bound, engine gaps, orphaned sources, no recognized build system | Unsupported/present input or missing coverage; orphaned code is not an executable build unit. |
 | `build_discovery.discover_compile_commands` | Compile database absent | Absent compile evidence, not proof compilation is unnecessary. |
+| `component_discovery.catalog_components` | More than 20 listening programs without a project file (`truncated`) | The named files belong to no component and nobody reviews them as a program. |
 | `component_discovery.catalog_dependencies` | Missing manifest, deferred parser, parse failure, unknown dependency delivery | Incomplete dependency/delivery knowledge; preserve each declaration's scope. |
 | `retrieval_indexes` | Text decode failures, `5,000,000`-symbol ceiling or per-file byte bound, absent document kinds, document extraction/parser bounds | Compare requested versus represented files/records; absence of a kind is not automatically expected. |
 

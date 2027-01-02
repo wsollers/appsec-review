@@ -136,6 +136,7 @@ flowchart LR
   T0 --> T3
   T0 --> T4
   T2 --> T10
+  T0 --> T10
   T10 --> T11
   T12 --> T13
   T5 --> T13
@@ -294,17 +295,21 @@ flowchart LR
 
 1. Assign deterministic component IDs across all discovered projects (100+ projects and external
    library roots at AAA scale); use a root fallback component when no project manifest exists.
-2. Extract `dependencies` and `devDependencies` from `package.json`, preserving source and
+2. Add components for programs that only the source shows (`source_components.py`), after all others, so those keep
+   their IDs. They are first-party C and C++ programs that listen on the
+   network and belong to no component, because the source has no project file for them. See
+   [the operations page](../../operations/job_target_catalog.md#component_discovery).
+3. Extract `dependencies` and `devDependencies` from `package.json`, preserving source and
    declaration location. Mark development declarations as build dependencies; ordinary
    declarations alone leave delivery unknown.
-3. Record absent manifests, deferred non-Node parsers, and parsing failures in the dependency
+4. Record absent manifests, deferred non-Node parsers, and parsing failures in the dependency
    document. Non-object npm roots/sections and non-string constraints produce scoped
    `parser_error` gaps; retain valid sibling declarations, sections, and components. Do not claim
    a lockfile-resolved or complete dependency inventory.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `component_discovery.catalog_components` | **DET** | `1` / `application` | `repository_discovery.discover_projects` | In-process / undeclared (`T-147`) · [`job.py#L529`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L529) |
+| W3 | `component_discovery.catalog_components` | **DET** | `1` / `application` | `repository_discovery.discover_projects`, `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L529`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L529) |
 | W4 | `component_discovery.catalog_dependencies` | **DET** | `1` / `application` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L541`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L541) |
 
 ### Step 5: `publish_catalog` (2 tasks)
@@ -373,7 +378,7 @@ flowchart LR
 records streamed to `gaps.jsonl` with registered codes, deterministic gap IDs, unit/scope identity,
 and retryability. Inventory and document collector mappings become `producer_reported_gap` through
 `path_gap_records`, while explicit handler branches emit `parser_error` (dependency/symbol decode),
-`truncated` (`MAX_CPP_SYMBOLS = 5_000_000` or document bounds), and `empty_result` (missing
+`truncated` (`MAX_CPP_SYMBOLS = 5_000_000`, document bounds, or the bound of components from source), and `empty_result` (missing
 projects). SQLite coverage rows reference the observing unit's gap IDs.
 
 | Observing unit(s) | Causes retained by the implementation | Walk interpretation |
@@ -382,6 +387,7 @@ projects). SQLite coverage rows reference the observing unit's gap IDs.
 | `repository_discovery.discover_projects` | Engine discovery gaps; no recognized project manifests | Check actual manifests/engine markers; fallback component is not discovery completeness. |
 | `build_discovery.discover_build_systems`, `build_discovery.catalog_build_targets` | Unsupported descriptors, unread descriptor byte bound, engine gaps, orphaned sources, no recognized build system | Unsupported/present input or missing coverage; orphaned code is not an executable build unit. |
 | `build_discovery.discover_compile_commands` | Compile database absent | Absent compile evidence, not proof compilation is unnecessary. |
+| `component_discovery.catalog_components` | More than 20 listening programs without a project file (`truncated`) | The named files belong to no component and nobody reviews them as a program. |
 | `component_discovery.catalog_dependencies` | Missing manifest, deferred parser, parse failure, unknown dependency delivery | Incomplete dependency/delivery knowledge; preserve each declaration's scope. |
 | `retrieval_indexes` | Text decode failures, `5,000,000`-symbol ceiling or per-file byte bound, absent document kinds, document extraction/parser bounds | Compare requested versus represented files/records; absence of a kind is not automatically expected. |
 

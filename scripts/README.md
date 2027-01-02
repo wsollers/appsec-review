@@ -148,7 +148,9 @@ only and calls no model.
 `scripts/compare-target-classes.py --run runs/<run-id> [--target <folder>] [--json]` derives the OWASP target class of each component of a
 finished run again with today's rules and prints the class before and after, the evidence or the reason for no class, and
 the change in the number of applicable controls. Outside the container that made the run, `--target` names the folder with
-the reviewed source. It writes nothing to the run and calls no model.
+the reviewed source. `--new-components` prints instead the components that a fresh run of the same source would get in
+addition, because their code listens and no project file describes them, and the listening files that still get none.
+It writes nothing to the run and calls no model.
 
 `scripts/attack-chain-load.py --findings 2462 --work-dir test/tmp/<new-name> [--slots 8] [--batch-pairs 25]
 [--chain-every N] [--chains-per-batch X] [--hub-share X] [--stub-cells]` works an attack chain queue of that many findings through the

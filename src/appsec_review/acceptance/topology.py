@@ -176,6 +176,7 @@ def catalog_fixture(root: Path, *, source_fingerprint: str | None = None) -> dic
         BUILD_FILES, PROJECT_FILES, PROJECT_FILE_SUFFIXES, inventory, source_fingerprint as fingerprint,
     )
     from appsec_review.jobs.engine_discovery import discover_unity
+    from appsec_review.jobs.job_target_catalog.source_components import source_components
     from appsec_review.storage.shared import safe_path
 
     root = Path(root).resolve(strict=True)
@@ -235,6 +236,14 @@ def catalog_fixture(root: Path, *, source_fingerprint: str | None = None) -> dic
                    "manifest": project["manifest"], "manifest_sha256": project["sha256"]}
                   for index, project in enumerate(projects, 1)] or [
         {"component_id": "component:0001", "root": ".", "manifest": None, "manifest_sha256": None}]
+
+    def read_accepted(relative: str, sha256: str) -> bytes:
+        raw = safe_path(root, relative).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha256:
+            raise TopologyFixtureError(f"source changed during cataloging: {relative}")
+        return raw
+
+    components += source_components(files, components, read=read_accepted, root=root).records(len(components))
     build_files = [{"path": item["path"], "kind": Path(item["path"]).name, "sha256": item["sha256"]}
                    for item in files if Path(item["path"]).name in BUILD_FILES or Path(item["path"]).name in PROJECT_FILES
                    or Path(item["path"]).suffix.lower() in PROJECT_FILE_SUFFIXES]

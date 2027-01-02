@@ -14,7 +14,10 @@ from tests.unit.job_target_catalog.support import (
 )
 
 
-def _catalog_repair_projection(tmp_path, openapi_raw):
+OPENAPI = b'{"openapi":"3.0.3","paths":{"/x":{"get":{},"post":{}}}}'
+
+
+def _catalog_repair_projection(tmp_path, openapi_raw, gradle="build.gradle"):
     from appsec_review.interchange import validate_unit_output
     from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
     from appsec_review.retrieval import RetrievalCore
@@ -33,7 +36,7 @@ def _catalog_repair_projection(tmp_path, openapi_raw):
     unit.job.config.job_id = "job_target_catalog"
     unit.job.run_id = unit.job.run_root.name
     unit.job.orchestration = {}
-    source(unit, "build.gradle", (
+    source(unit, gradle, (
         b"plugins { id 'com.android.application' }\nandroid { compileSdk 35 }\n"
         + b"// padding\n" * 7000), None)
     source(unit, "bad/package.json", b"[]", None)
@@ -85,7 +88,28 @@ def _catalog_repair_projection(tmp_path, openapi_raw):
 
 
 def test_catalog_repairs_reach_admitted_reader_and_retrieval_projection(tmp_path):
-    _catalog_repair_projection(tmp_path, b'{"openapi":"3.0.3","paths":{"/x":{"get":{},"post":{}}}}')
+    _catalog_repair_projection(tmp_path, OPENAPI)
+
+
+def test_a_run_from_before_the_source_rule_keeps_its_components_and_a_fresh_one_adds(tmp_path, monkeypatch):
+    from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
+    from appsec_review.jobs.job_target_catalog.source_components import SourceComponents
+    from appsec_review.reporting.target_classes import new_components
+
+    def run(name):
+        program = tmp_path / name / "target/server/main.cpp"
+        program.parent.mkdir(parents=True)
+        program.write_bytes(b"#include <sys/socket.h>\nint main() {\n  return listen(3, 5);\n}\n")
+        return _catalog_repair_projection(tmp_path / name, OPENAPI, "app/build.gradle")[0].run_root
+
+    with monkeypatch.context() as before:
+        before.setattr(catalog, "source_components", lambda *args, **options: SourceComponents())
+        old = run("old")
+    known = load_accepted_catalog(old)["components"]
+    count, found = new_components(old, tmp_path / "old/target")
+    added = found.records(count)
+    assert [(item["root"], item["found_by"]) for item in added] == [("server", "listening-source")]
+    assert load_accepted_catalog(run("fresh"))["components"] == (*known, *added)
 
 
 @pytest.mark.parametrize("layout", ["tabs", "escaped", "literal", "tabs-crlf-escaped"])
@@ -124,7 +148,7 @@ EXPECTED = {
     PROJECTS: (PARTITION, SYSTEMS),
     COMPILE: (PARTITION,),
     TARGETS: (SYSTEMS, COMPILE, PARTITION),
-    COMPONENTS: (PROJECTS,),
+    COMPONENTS: (PROJECTS, PARTITION),
     DEPENDENCIES: (COMPONENTS,),
     INDEX_UNITS[0]: (PARTITION,),
     INDEX_UNITS[1]: (PARTITION,),

@@ -13,6 +13,7 @@ from appsec_review.interchange import (
     GAP_SCHEMA, GapCode, path_gap_records, producer_gap,
 )
 from .c_symbols import extract_c_family_symbols
+from .source_components import source_components
 from appsec_review.jobs.cataloging import (
     BUILD_FILES, PROJECT_FILES, PROJECT_FILE_SUFFIXES, Bounds, inventory, write_json,
 )
@@ -536,8 +537,16 @@ def build_job(*, fail_task: str | None = None) -> Job:
         if not components_value:
             components_value = [{"component_id": "component:0001", "root": ".", "manifest": None,
                                  "manifest_sha256": None}]
-        doc = {"schema": "appsec-review/component-catalog/1", "components": components_value, "gaps": []}
-        return {"artifact": _artifact(unit, "components.json", doc), **doc}
+        target = _target(unit)
+        found = source_components(
+            unit.output("repository_discovery.partition_repository")["files"], components_value, root=target,
+            read=lambda path, sha256: read_source_bytes(
+                unit.job.run_root, target, target_snapshot=unit.job.source_fingerprint, path=path, sha256=sha256))
+        components_value += found.records(len(components_value))
+        doc = {"schema": "appsec-review/component-catalog/1", "components": components_value, "gaps": list(found.gaps)}
+        return {"artifact": _artifact(unit, "components.json", doc), **doc,
+                "gaps": [producer_gap(GapCode.TRUNCATED, text, unit_id=unit.unit_id, scope_id="components")
+                         for text in found.gaps]}
 
     def dependencies(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
@@ -1133,7 +1142,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                                                              "build_discovery.discover_build_systems")),
         u("build_discovery.discover_compile_commands", compile_commands, ("repository_discovery.partition_repository",)),
         u("build_discovery.catalog_build_targets", build_targets, ("build_discovery.discover_build_systems", "build_discovery.discover_compile_commands", "repository_discovery.partition_repository")),
-        u("component_discovery.catalog_components", components, ("repository_discovery.discover_projects",)),
+        u("component_discovery.catalog_components", components, ("repository_discovery.discover_projects", "repository_discovery.partition_repository")),
         u("component_discovery.catalog_dependencies", dependencies, ("component_discovery.catalog_components",)),
         u("retrieval_indexes.build_path_index", path_index, ("repository_discovery.partition_repository",)),
         u("retrieval_indexes.build_symbol_index", symbol_index, ("repository_discovery.partition_repository",)),

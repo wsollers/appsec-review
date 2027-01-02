@@ -47,8 +47,12 @@ def ownership_rules(ecosystems: Mapping[str, str] = SOURCE_ECOSYSTEMS) -> dict[s
 def decide_ownership(path: str | None, components: Iterable[Mapping[str, Any]],
                      listing: ProjectListing,
                      ecosystems: Mapping[str, str] = SOURCE_ECOSYSTEMS) -> tuple[Ownership, Ownership]:
-    """The folder decision for ``path`` and the decision with the project source lists."""
-    components = tuple(components)
+    """The folder decision for ``path`` and the decision with the project source lists.
+
+    A component without a project file is only a folder, so it has no claim to a file that a project lists.
+    """
+    listed = listing.owners.get(path, ()) if path else ()
+    components = tuple(item for item in components if not listed or item.get("manifest", "") is not None)
     folder = resolve_ownership(path, components, ecosystems)
     near = [item for item in components if item["component_id"] in folder.candidates]
     projects = [item for item in near if item.get("ecosystem") != SOLUTION_ECOSYSTEM]
@@ -56,7 +60,7 @@ def decide_ownership(path: str | None, components: Iterable[Mapping[str, Any]],
     if folder.status == "ambiguous" and projects and len(projects) < len(near):
         candidates = resolve_ownership(path, projects, ecosystems)
     return folder, settle_ownership(
-        candidates, listing.owners.get(path, ()) if path else (), explicit=listing.explicit,
+        candidates, listed, explicit=listing.explicit,
         solutions=[item["component_id"] for item in near if item not in projects])
 
 
