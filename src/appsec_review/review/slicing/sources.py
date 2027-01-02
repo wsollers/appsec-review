@@ -62,6 +62,7 @@ class AcceptedSliceSources:
         self._read_source = read_source
         self.syntax_cache_bytes = syntax_cache_bytes
         self._gaps: dict[str, set[str]] = defaultdict(set)
+        self._asked: set[str] = set()
         self._lines: dict[tuple[str, str], tuple[tuple[str, ...] | None, str | None]] = {}
         self._flows: dict[str, list[dict[str, Any]]] = {}
         self._syntax: OrderedDict[str, SyntaxTable] = OrderedDict()
@@ -75,9 +76,18 @@ class AcceptedSliceSources:
             lambda shard: shard["name"] == "analysis"
             and (shard.get("producer") or {}).get("job") == TREE_SITTER_JOB), key=shard_key))
 
+    def start_slice(self) -> None:
+        """Until the next call, ``gaps`` of given paths leaves out what only earlier slices asked for."""
+        self._asked.clear()
+
+    def read_through(self, core: Any) -> None:
+        """Read source lines through ``core`` from here on, for a process split off from the one that opened this."""
+        self._core, self._read_source = core, None
+
     def gaps(self, paths: Iterable[str] | None = None) -> tuple[str, ...]:
         """The facade's own gaps for ``paths`` (every path when ``None``), sorted and unique."""
-        chosen = self._gaps if paths is None else {path: self._gaps.get(path, set()) for path in paths}
+        chosen = self._gaps if paths is None else {path: self._gaps.get(path, set())
+                                                   for path in paths if path in self._asked}
         return tuple(sorted({gap for found in chosen.values() for gap in found}))
 
     # -- source text -----------------------------------------------------------------------------------
@@ -125,6 +135,7 @@ class AcceptedSliceSources:
     def ir_flows(self, path: str) -> Sequence[Mapping[str, Any]] | None:
         if not self._producer_shards:
             return None
+        self._asked.add(path)
         if path not in self._flows:
             rows: dict[str, dict[str, Any]] = {}
             for row in self.scope.store.entities(self._producer_shards, kinds=("ir_entity",)):

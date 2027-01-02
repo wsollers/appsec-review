@@ -146,6 +146,13 @@ from appsec_review.review.units import (
 from appsec_review.jobs.job_security_tagging.taxonomy import (
     BASIS_RANK, COLLATION_NAMESPACES, TARGET_NAMESPACE,
 )
+from appsec_review.review.package_workers import (
+    MIN_ITEMS,
+    SplitAssembler,
+    SplitBuild,
+    WorkersAllowed,
+    split_work,
+)
 from appsec_review.stall import work_finished
 from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.atomic import canonical_json
@@ -3971,6 +3978,9 @@ class _Assembler:
 
         Facade gaps of the slice's files are added to the record; an unexpected error keeps an empty slice
         with a named ``slice_strategy_failed`` gap rather than failing the package."""
+        start = getattr(self.slice_sources, "start_slice", None)
+        if callable(start):
+            start()
         try:
             request, anchor_gaps = slice_anchors.build_request(
                 self.graph.slice_paths(paths), self.slice_sources, max_function_lines=MAX_FUNCTION_LINES,
@@ -4812,9 +4822,39 @@ class _Assembler:
             return ("code_graph_sym", path, fn.identity)
         return ("code_window", path, int(start_line) // 80)
 
-    def consolidate_lead_groups(self, groups: Sequence[tuple[Lead, ...]]) -> list[tuple[Lead, ...]]:
-        """Coalesce per-manifest findings and same-function code findings up to ``max_leads_per_package``."""
-        if self.settings.lead_cluster_lines == 0 or self.settings.max_leads_per_package <= 1:
+    def _consolidates(self) -> bool:
+        return self.settings.lead_cluster_lines != 0 and self.settings.max_leads_per_package > 1
+
+    def _code_site(self, cluster: Sequence[Lead]) -> tuple[str, int] | None:
+        """The place whose function a code cluster is joined by; None for any other cluster."""
+        anchor = cluster[0]
+        manifest_key = lead_manifest_group_key(anchor)
+        if manifest_key is not None and all(lead_manifest_group_key(m) == manifest_key for m in cluster):
+            return None
+        if (self.settings.lead_cluster_lines < 8 or anchor.family not in CLUSTER_FAMILIES
+                or not anchor.location_exact or anchor.path is None or anchor.start_line is None):
+            return None
+        return anchor.path, int(anchor.start_line)
+
+    def code_sites(self, groups: Sequence[tuple[Lead, ...]]) -> list[tuple[str, list[int]]]:
+        """The places ``consolidate_lead_groups`` needs the function of, by path."""
+        lines: dict[str, set[int]] = defaultdict(set)
+        for cluster in groups if self._consolidates() else ():
+            site = self._code_site(cluster) if cluster else None
+            if site is not None:
+                lines[site[0]].add(site[1])
+        return [(path, sorted(found)) for path, found in sorted(lines.items())]
+
+    def code_keys(self, path: str, lines: Sequence[int]) -> dict[tuple[str, int], tuple[Any, ...]]:
+        return {(path, line): self._code_consolidation_key(path, line) for line in lines}
+
+    def consolidate_lead_groups(self, groups: Sequence[tuple[Lead, ...]],
+                                keys: Mapping[tuple[str, int], tuple[Any, ...]] | None = None,
+                                ) -> list[tuple[Lead, ...]]:
+        """Coalesce per-manifest findings and same-function code findings up to ``max_leads_per_package``.
+
+        ``keys`` holds the ``code_keys`` of every ``code_sites`` of ``groups`` when they are already known."""
+        if not self._consolidates():
             return list(groups)
         cap = self.settings.max_leads_per_package
         bucketed: dict[tuple[Any, ...], list[tuple[Lead, ...]]] = defaultdict(list)
@@ -4826,14 +4866,8 @@ class _Assembler:
             manifest_key = lead_manifest_group_key(anchor)
             if manifest_key is not None and all(lead_manifest_group_key(m) == manifest_key for m in cluster):
                 bucket_key: tuple[Any, ...] | None = ("manifest", *manifest_key)
-            elif (
-                self.settings.lead_cluster_lines >= 8
-                and anchor.family in CLUSTER_FAMILIES
-                and anchor.location_exact
-                and anchor.path is not None
-                and anchor.start_line is not None
-            ):
-                bucket_key = self._code_consolidation_key(anchor.path, int(anchor.start_line))
+            elif (site := self._code_site(cluster)) is not None:
+                bucket_key = self._code_consolidation_key(*site) if keys is None else keys[site]
             else:
                 bucket_key = None
             if bucket_key is None:
@@ -5719,7 +5753,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                       graph_settings: GraphSettings | None = None, slice_sources: Any = None,
                       behavior_core: Any = None, hunt_selection: Any = None,
                       document_navigation: bool = False,
-                      scanner_blind: bool = False) -> Assembly:
+                      scanner_blind: bool = False,
+                      split: SplitBuild | None = None) -> Assembly:
     """Assemble both lanes and the package manifest; raises on any membership or integrity failure.
 
     ``cwe_reference`` is the run-pinned MITRE CWE catalog (``review.references``); without it,
@@ -5730,6 +5765,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     ``hunt_selection`` (``review.hunt_plan.HuntSelection``) replaces the rank cutoff with the hunting campaign
     plan's unit order and attaches each hunted unit's area record to its packages; without it the top
     ``hunt_max_units`` units by rank are hunted.
+    ``split`` builds the packages in several processes and leaves them on disk; the assembly is the same.
     """
     settings = settings or PackageSettings()
     collection = sorted_collection(collection if collection is not None else collect_leads(scope))
@@ -5777,8 +5813,17 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         for pattern, representatives in reviewed_groups)
     site_groups = cluster_leads(admitted, assembler.graph.enclosing_functions, settings.lead_cluster_lines,
                                 site=assembler.graph.lead_site)
-    consolidated_groups = assembler.consolidate_lead_groups(site_groups)
-    groups, packages = assembler.finding_leads_packages(consolidated_groups)
+    listed = frozenset((*(row["identity"] for row in assembler.priority_routes),
+                        *(entry.id for entries in assembler.document_context.values() for entry in entries)))
+    splitter = None if split is None else SplitAssembler(assembler, split, listed)
+    consolidated_groups = (assembler.consolidate_lead_groups(site_groups) if splitter is None
+                           else splitter.consolidate_lead_groups(site_groups))
+    in_one: list[Any] = []  # Packages built by this process.
+    if split is not None and splitter is not None and len(consolidated_groups) >= split.min_items:
+        groups, packages = splitter.lead_packages(consolidated_groups)
+    else:
+        groups, packages = assembler.finding_leads_packages(consolidated_groups)
+        in_one.extend(packages)
     clustered_siblings: dict[str, tuple[str, str]] = {}
     for cluster, pkg in zip(groups, packages, strict=True):
         if len(cluster) > 1:
@@ -5825,26 +5870,37 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         hunt_areas = {}
         hunt_gaps = {gap.scope: CUTOFF_REASON for gap in cutoff_gaps}
     assembler.assign_source(hunted)
-    for item in hunted:
-        packages.extend(assembler.hunts(
+
+    def hunts(index: int) -> list[Package]:
+        item = hunted[index]
+        return assembler.hunts(
             item,
             hunt_selection.campaign(item.unit, hunt_areas[item.unit.key])
             if (hunt_selection is not None and item.unit.key in hunt_areas)
             else None,
             scanner_blind=effective_scanner_blind,
-        ))
+        )
+
+    if split is not None and splitter is not None and len(hunted) >= split.min_items:
+        packages.extend(splitter.hunt_packages(len(hunted), hunts))
+    else:
+        for index in range(len(hunted)):
+            in_one.extend(built := hunts(index))
+            packages.extend(built)
     lane_b = audit_hunts(hunted, packages, scanner_blind=effective_scanner_blind)
-    delivered_priority = {entry["id"] for package in packages for entry in package.resolved()["context"]}
+    delivered = set() if splitter is None else splitter.delivered
+    if listed:
+        for package in in_one:
+            delivered.update(listed.intersection(entry["id"] for entry in package.resolved()["context"]))
     for row in assembler.priority_routes:
-        if row["identity"] not in delivered_priority:
+        if row["identity"] not in delivered:
             assembler.extra_gaps.append(ScopeGap(
                 "job_review_prioritization", row["identity"], "truncated",
                 f"{row['payload']['routing_kind']} not admitted by source/lead scope, hunt selection or "
                 "package context bounds; provisional routing remains unreviewed"))
     if document_navigation:
-        admitted_context = {entry["id"] for package in packages for entry in package.resolved()["context"]}
         for path, entries in sorted(assembler.document_context.items()):
-            omitted = sum(entry.id not in admitted_context for entry in entries)
+            omitted = sum(entry.id not in delivered for entry in entries)
             if omitted:
                 assembler.extra_gaps.append(ScopeGap(
                     "job_document_issue_analysis", path, "truncated",
@@ -5951,32 +6007,40 @@ def _reference_weaknesses(scope: AcceptedScope) -> dict[str, tuple[str | None, s
     return dict(sorted(found.items()))
 
 
-def publish_packages(assembly: Assembly, out_dir: Path, *, run_root: Path | None = None) -> Path:
-    """Write package bytes and the manifest under a run-owned directory, then verify them."""
+def publish_body(path: Path, body: bytes, differs: str) -> None:
+    """Write ``body``; a file that is already there must hold the same bytes."""
+    if not path.is_file():
+        atomic_bytes(path, body)
+    elif path.read_bytes() != body:
+        raise IntegrityError(f"published {differs}")
+
+
+def publish_packages(assembly: Assembly, out_dir: Path, *, run_root: Path | None = None,
+                     allowed: WorkersAllowed | None = None) -> Path:
+    """Write package bytes and the manifest under a run-owned directory, then verify them.
+
+    What a split build already left there is only verified. ``allowed`` lets several processes verify."""
     out_dir = Path(out_dir)
     for unit_context in assembly.unit_contexts:
-        path = out_dir / unit_context.path
-        if path.is_file():
-            if path.read_bytes() != unit_context.body:
-                raise IntegrityError(f"published unit context differs from its reassembly: {unit_context.unit_key}")
+        if isinstance(unit_context, StoredUnitContext) and unit_context.assembly_dir == out_dir:
             continue
-        atomic_bytes(path, unit_context.body)
+        publish_body(out_dir / unit_context.path, unit_context.body,
+                     f"unit context differs from its reassembly: {unit_context.unit_key}")
     for package in assembly.packages:
         path = out_dir / "packages" / f"{package.package_id}.json"
-        if path.is_file():
-            if path.read_bytes() != package.body:
-                raise IntegrityError(f"published package differs from its reassembly: {package.package_id}")
+        if isinstance(package, StoredPackage) and package.file == path:
             continue
-        atomic_bytes(path, package.body)
+        publish_body(path, package.body, f"package differs from its reassembly: {package.package_id}")
     manifest_path = out_dir / "package-manifest.json"
     if manifest_path.is_file() and manifest_path.read_bytes() != assembly.manifest_bytes:
         raise IntegrityError("published package manifest differs from its reassembly")
     atomic_bytes(manifest_path, assembly.manifest_bytes)
-    verify_package_manifest(manifest_path, run_root=run_root)
+    verify_package_manifest(manifest_path, run_root=run_root, allowed=allowed)
     return manifest_path
 
 
-def verify_package_manifest(manifest_path: Path, *, run_root: Path | None = None) -> dict[str, Any]:
+def verify_package_manifest(manifest_path: Path, *, run_root: Path | None = None,
+                            allowed: WorkersAllowed | None = None) -> dict[str, Any]:
     """Verify the manifest hash and every package's bytes before a consumer reads them."""
     manifest_path = Path(manifest_path)
     document = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -5992,10 +6056,15 @@ def verify_package_manifest(manifest_path: Path, *, run_root: Path | None = None
     packages: dict[str | None, list[Mapping[str, Any]]] = defaultdict(list)
     for entry in document["packages"]:
         packages[entry["unit_context_sha256"]].append(entry)
-    for entry in packages.pop(None, ()):
-        _verify_package(assembly_dir, entry)
+    alone = packages.pop(None, [])
+    with_context = [(entry, packages.pop(entry["sha256"], [])) for entry in document["unit_contexts"]]
+
     # One unit context at a time with the packages that pin it: each is read once, and they are never all in memory.
-    for entry in document["unit_contexts"]:
+    def verify(index: int) -> None:
+        if index < len(alone):
+            _verify_package(assembly_dir, alone[index])
+            return
+        entry, pinned = with_context[index - len(alone)]
         reference = {"schema": entry["schema"], "path": entry["path"], "sha256": entry["sha256"],
                      "size_bytes": entry["bytes"]}
         if entry["path"] != f"{UNIT_CONTEXT_DIRECTORY}/{entry['sha256']}.json":
@@ -6003,8 +6072,15 @@ def verify_package_manifest(manifest_path: Path, *, run_root: Path | None = None
         unit_document = load_unit_context(assembly_dir, reference)
         if unit_document["unit_key"] != entry["unit_key"]:
             raise IntegrityError(f"unit context does not match the manifest: {entry['unit_key']}")
-        for package in packages.pop(entry["sha256"], ()):
+        for package in pinned:
             _verify_package(assembly_dir, package, reference, unit_document)
+
+    count = len(alone) + len(with_context)
+    if allowed is not None and count >= MIN_ITEMS:
+        split_work(count, verify, what="package checks", allowed=allowed)
+    else:
+        for index in range(count):
+            verify(index)
     for unlisted in packages.values():
         raise IntegrityError(f"package references an unlisted unit context: {unlisted[0]['package_id']}")
     return document

@@ -122,6 +122,7 @@ from appsec_review.review.lead_triage import (
 )
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, ClaimState, IntegrityError, Lane, Predicate
+from appsec_review.review.package_workers import SplitBuild
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, PackageDocument, PackageDocumentCache, PackageSettings, StoredPackage, StoredUnitContext,
     UnitContextCache, assemble_packages, largest_part, load_unit_context, publish_packages, resolve_sca_review_lens,
@@ -145,7 +146,7 @@ from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
-from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
+from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor, capacity
 from appsec_review.runtime.artifacts import completed_instances, unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.oom_guard import in_isolated_worker, limit_malloc_arenas
@@ -1167,6 +1168,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         behavior_core=core,
                         hunt_selection=hunt_plan.selection_from_document(plan_doc),
                         document_navigation=True,
+                        split=SplitBuild(out_dir, lambda: RetrievalCore(
+                            unit.job.run_root.parent, scope.run_id, manifest_sha256=scope.manifest_sha256,
+                            manifest_path=scope.manifest_path, limits=retrieval_limits(unit.job))),
                     )
             finally:
                 core.close()
@@ -1183,6 +1187,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         computed_assembly,
                         out_dir,
                         run_root=unit.job.run_root,
+                        allowed=capacity.split_slots,
                     )
                     manifest_sha = file_sha256(manifest_path)
                     atomic_json(
