@@ -20,12 +20,12 @@ from appsec_review.retrieval import RetrievalCore, RetrievalLimits, workers
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
 from appsec_review.retrieval.workers import LookupLost, LookupUnanswered, WorkerRetrievalCore, open_worker_core
 from tests.lookup_worker_fakes import (
-    broken_core, connected_core, debug_core, dying_core, restless_core, stuck_core, threaded_core,
+    broken_core, connected_core, debug_core, die_once, dying_core, inherited, nap, restless_core, stuck_core,
+    threaded_core,
 )
 from tests.test_retrieval_code_graph import RUN_ID, build_graph_run
 
 ROOT = Path(__file__).resolve().parents[1]
-FAKES = "tests.lookup_worker_fakes"
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str
 @contextmanager
 def opened(run: tuple[Path, dict[str, str]], opener: Callable[..., Any] | None = None, **options: Any):
     if opener is not None:
-        options["opener"] = f"{FAKES}:{opener.__name__}"
+        options["opener"] = opener
     with open_worker_core(run[0] / RUN_ID, **options) as core:
         yield core
 
@@ -132,7 +132,7 @@ def test_the_answers_of_a_batch_share_their_equal_parts_here_and_from_a_worker(r
 def test_the_time_limit_starts_when_a_worker_takes_the_lookup(run):
     limits = RetrievalLimits(timeout_ms=1000)
     with opened(run, limits=limits, workers_allowed=lambda _live, _waiting: 1) as core, ThreadPoolExecutor(1) as other:
-        busy = other.submit(core.run_read, f"{FAKES}:nap", 1.4, limit_s=5)
+        busy = other.submit(core.run_read, nap, 1.4, limit_s=5)
         _until(lambda: core.lookups._live == 1 and bool(core.lookups._workers))
         assert core.find(name="handle")["status"] == "ok"
         busy.result()
@@ -143,7 +143,7 @@ def test_the_time_limit_starts_when_a_worker_takes_the_lookup(run):
 def test_a_killed_workers_lookup_is_answered_by_another_worker_of_the_same_helper(run, tmp_path):
     seen: list[tuple[float, str]] = []
     with opened(run, on_lookup=lambda seconds, outcome: seen.append((seconds, outcome))) as core:
-        pid, parent = core.run_read(f"{FAKES}:die_once", str(tmp_path / "died"))
+        pid, parent = core.run_read(die_once, str(tmp_path / "died"))
         assert parent == core.lookups._helper.pid
         assert core.find(name="handle")["status"] == "ok"
     [event] = _events(run, "RETRIEVAL_WORKER_LOST")
@@ -196,7 +196,7 @@ def test_a_worker_far_over_the_time_limit_is_ended(run, monkeypatch):
     monkeypatch.setattr(workers, "OVERRUN_GRACE_S", 0.2)
     with opened(run) as core:
         with pytest.raises(LookupUnanswered, match="over the time limit") as failure:
-            core.run_read(f"{FAKES}:nap", 60, limit_s=0.1)
+            core.run_read(nap, 60, limit_s=0.1)
         assert failure.value.outcome == "overrun"
         assert core.lookups._live == 0
     [event] = _events(run, "RETRIEVAL_WORKER_LOST")
@@ -288,11 +288,11 @@ def test_the_helper_refuses_to_split_unless_it_is_clean(run, opener, message):
 
 def test_a_worker_starts_without_the_helpers_connections(run):
     with opened(run) as core:
-        fresh = core.run_read(f"{FAKES}:inherited")
+        fresh = core.run_read(inherited)
         assert (fresh["connections"], fresh["pools"], fresh["threads"]) == (0, 0, 1)
         assert fresh["routes"] == sum(map(len, core.indexes.values()))
         core.find(name="handle")
-        used = core.run_read(f"{FAKES}:inherited")
+        used = core.run_read(inherited)
         assert used["pools"] == 1 and used["connections"] > 0 and used["generation"] == fresh["generation"]
 
 
@@ -304,13 +304,13 @@ def test_the_number_of_workers_follows_what_is_allowed(run):
         return allowed[0]
 
     with opened(run, workers_allowed=workers_allowed) as core, ThreadPoolExecutor(5) as callers:
-        naps = [callers.submit(core.run_read, f"{FAKES}:nap", 0.5, limit_s=5) for _ in range(5)]
+        naps = [callers.submit(core.run_read, nap, 0.5, limit_s=5) for _ in range(5)]
         _until(lambda: len(core.lookups._workers) == 3)
         assert len({nap.result() for nap in naps}) == 3
         assert max(live for live, _ in asked) == 3 and max(waiting for _, waiting in asked) >= 2
         allowed[0] = 1
         time.sleep(workers.RECHECK_S)
-        naps = [callers.submit(core.run_read, f"{FAKES}:nap", 0.1, limit_s=5) for _ in range(3)]
+        naps = [callers.submit(core.run_read, nap, 0.1, limit_s=5) for _ in range(3)]
         [nap.result() for nap in naps]
         assert core.lookups._live == 1
         allowed[0] = 0  # One is always kept, or nothing would ever be answered.
@@ -387,17 +387,18 @@ def test_a_killed_workers_missing_lookup_records_are_counted(run):
 
 def test_no_process_is_left_after_close(run):
     with opened(run, workers_allowed=lambda _live, _waiting: 3) as core, ThreadPoolExecutor(3) as callers:
-        pids = set(callers.map(lambda _: core.run_read(f"{FAKES}:nap", 0.2, limit_s=5), range(3)))
+        pids = set(callers.map(lambda _: core.run_read(nap, 0.2, limit_s=5), range(3)))
         pids.add(core.lookups._helper.pid)
     assert len(pids) == 4 and _gone(pids, 0.5)
     with pytest.raises(LookupUnanswered, match="stopping"):
-        core.run_read(f"{FAKES}:nap", 0)
+        core.run_read(nap, 0)
 
 
 def test_no_process_is_left_when_the_calling_process_dies(run):
     script = ("import os, pathlib, sys\nfrom appsec_review.retrieval.workers import open_worker_core\n"
+              "from tests.lookup_worker_fakes import nap\n"
               "core = open_worker_core(pathlib.Path(sys.argv[1]))\n"
-              f"print(core.lookups._helper.pid, core.run_read('{FAKES}:nap', 0), flush=True)\n"
+              "print(core.lookups._helper.pid, core.run_read(nap, 0), flush=True)\n"
               "os.kill(os.getpid(), 9)\n")
     ended = subprocess.run([sys.executable, "-c", script, str(run[0] / RUN_ID)], capture_output=True, text=True,
                            timeout=30, check=False)

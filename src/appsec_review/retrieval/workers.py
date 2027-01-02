@@ -35,7 +35,7 @@ from appsec_review.retrieval._query_work import _QUERY
 from appsec_review.retrieval.core import (
     _ACTIVE_MCP, _CALLER, OPEN_LIMIT_S, RetrievalCore, RetrievalGap, RetrievalIntegrityError, ShardGroup, _IndexGroups,
 )
-from appsec_review.retrieval.worker_process import CLOSE_GRACE_S, packed, unpacked_error
+from appsec_review.retrieval.worker_process import CLOSE_GRACE_S, open_retrieval_core, packed, unpacked_error
 from appsec_review.runtime import capacity
 from appsec_review.stall import work_finished
 
@@ -109,7 +109,7 @@ class LookupWorkers:
     an answer (``stopping``) and hears of every finished one (``on_lookup``); see ``open_worker_core``.
     """
 
-    def __init__(self, opener: str, options: Mapping[str, Any]):
+    def __init__(self, opener: Callable[..., RetrievalCore], options: Mapping[str, Any]):
         self.view = (opener, dict(options))
         self.users = 1  # Open cores; guarded by _POOLS_LOCK.
         # Guards only the lists below, for as long as it takes to change them; never held during a lookup.
@@ -394,7 +394,7 @@ _POOLS_LOCK = threading.Lock()
 _OPENING = threading.Lock()  # One at a time: for a moment an opening needs a few GB.
 
 
-def _joined(view: tuple[str, dict[str, Any]]) -> LookupWorkers | None:
+def _joined(view: tuple[Callable[..., RetrievalCore], dict[str, Any]]) -> LookupWorkers | None:
     if view[1].get("manifest_sha256") is None:
         return None  # What such a core reads is only known once it is open.
     with _POOLS_LOCK:
@@ -405,7 +405,7 @@ def _joined(view: tuple[str, dict[str, Any]]) -> LookupWorkers | None:
     return None
 
 
-def _join(opener: str, options: dict[str, Any]) -> LookupWorkers:
+def _join(opener: Callable[..., RetrievalCore], options: dict[str, Any]) -> LookupWorkers:
     """The pool for this view: one that another core uses already, or a new one."""
     pool = _joined((opener, options))
     if pool is None:
@@ -537,27 +537,32 @@ class WorkerRetrievalCore(RetrievalCore):
 
     _execute = _routed_read = _database
 
-    def run_read(self, name: str, /, *args: Any, limit_s: float | None = None, **kwargs: Any) -> Any:
-        """Call lookup ``name``, or a function ``module:name`` that takes the core first, in a worker."""
+    def run_read(self, read: str | Callable[..., Any], /, *args: Any, limit_s: float | None = None,
+                 **kwargs: Any) -> Any:
+        """Call the lookup named ``read``, or a function of a module that takes the core first, in a worker.
+
+        The worker gets a function as the names of its module and itself, and imports the module when it needs it.
+        """
+        name = read if isinstance(read, str) else read.__name__
         parent, span, invocation = _QUERY.get(), _ACTIVE.get(), _ACTIVE_MCP.get()
         caller = dict(_CALLER.get())
 
         def lost(details: Mapping[str, Any]) -> None:
             self.log.write("RETRIEVAL_WORKER_LOST", run_id=self.run_id, job_id=caller.get("job_id", "retrieval"),
                            level="ERROR", orchestrator="retrieval",
-                           details={**caller, "mcp_tool": name.rpartition(":")[2], **details})
+                           details={**caller, "mcp_tool": name, **details})
 
         try:
             reply = self.lookups.run(self, {
-                "name": name, "args": args, "kwargs": kwargs, "limits": self.limits, "caller": caller,
+                "read": packed(read), "args": args, "kwargs": kwargs, "limits": self.limits, "caller": caller,
                 "invocation": invocation, "counted": span is not None,
                 "parent": (parent.tool, parent.request_hash) if parent is not None else None,
             }, self.limits.timeout_ms / 1000 if limit_s is None else limit_s, lost)
         except LookupUnanswered as gap:
-            gap.response = self._unanswered(name.rpartition(":")[2], args, kwargs, gap)
+            gap.response = self._unanswered(name, args, kwargs, gap)
             raise
         except LookupLost as fault:
-            self._unanswered(name.rpartition(":")[2], args, kwargs, fault)  # For the record of the lookup.
+            self._unanswered(name, args, kwargs, fault)  # For the record of the lookup.
             raise
         if parent is not None:
             parent.include(reply["work"])
@@ -596,15 +601,15 @@ for _name in LOOKUPS:
     setattr(WorkerRetrievalCore, _name, _in_worker(_name))
 
 
-def open_worker_core(run_root: Path, *, opener: str = "appsec_review.retrieval.worker_process:open_retrieval_core",
+def open_worker_core(run_root: Path, *, opener: Callable[..., RetrievalCore] = open_retrieval_core,
                      log: PipelineLog | None = None,
                      workers_allowed: Callable[[int, int], int] | None = None,
                      on_lookup: Callable[[float, str], None] | None = None,
                      stopping: Callable[[], bool] | None = None, **options: Any) -> WorkerRetrievalCore:
     """Open a core whose lookups run in worker processes.
 
-    ``opener`` names the function (``module:name``) that opens the core in the helper process; it gets
-    ``run_root`` and ``options``. Cores with the same opener and options, pinned to a manifest, share the
+    ``opener`` is the function of a module that opens the core in the helper process; it gets ``run_root``
+    and ``options``. Cores with the same opener and options, pinned to a manifest, share the
     helper and its workers until the last of them is closed.
 
     ``workers_allowed(live, waiting)`` says how many workers may exist now. It is asked whenever a lookup

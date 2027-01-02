@@ -362,7 +362,7 @@ def retrieval_core(run_root: Path, review: Mapping[str, Any], limits: Any = None
     outputs = read_job_outputs(run_root, review["inputs"]["job_handoff"])
     scope = read_bound_json(run_root, outputs["scope.accept_manifest"]["artifact"])
     return open_worker_core(
-        run_root, opener=f"{source_context_core.__module__}:{source_context_core.__name__}",
+        run_root, opener=source_context_core,
         manifest={"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]}, limits=limits)
 
 

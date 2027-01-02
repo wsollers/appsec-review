@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator
 import fnmatch
+from functools import lru_cache
 from glob import has_magic
 import hashlib
 import json
@@ -161,6 +162,13 @@ def module_name(path: str) -> str | None:
     return ".".join(parts)
 
 
+_LEAVES = frozenset({
+    str, int, type(None), ast.Name, ast.Constant,
+    *(kind for base in (ast.expr_context, ast.operator, ast.cmpop, ast.boolop, ast.unaryop)
+      for kind in base.__subclasses__()),
+})
+
+
 def _import_nodes(tree: ast.AST) -> Iterator[ast.AST]:
     entrypoints = {
         node for node in (tree.body if isinstance(tree, ast.Module) else ())
@@ -182,7 +190,13 @@ def _import_nodes(tree: ast.AST) -> Iterator[ast.AST]:
             pending.extend(node.orelse)
             continue
         yield node
-        pending.extend(ast.iter_child_nodes(node))
+        # Names and constants hold no import or call, and they are most of a tree.
+        for value in vars(node).values():
+            kind = type(value)
+            if kind is list:
+                pending.extend([item for item in value if type(item) not in _LEAVES])
+            elif kind not in _LEAVES:
+                pending.append(value)
 
 
 def module_imports(name: str, source: bytes) -> tuple[dict[str, bool], bool]:
@@ -192,9 +206,16 @@ def module_imports(name: str, source: bytes) -> tuple[dict[str, bool], bool]:
     ``from a.b import c`` name modules, while ``a.b.c`` may be a submodule or an attribute of
     ``a.b``. Relative imports resolve against the module's own package. A call to
     ``importlib.import_module`` or ``__import__`` cannot be followed statically and is reported so
-    the     caller keeps the whole shared closure for that job. Command-only ``__main__`` branches
+    the caller keeps the whole shared closure for that job. Command-only ``__main__`` branches
     do not execute when importing a computation dependency.
     """
+    imported, dynamic = _module_imports(name, source)
+    return dict(imported), dynamic
+
+
+# The answer depends only on the name and the bytes, so a second release reads only changed files.
+@lru_cache(maxsize=4096)
+def _module_imports(name: str, source: bytes) -> tuple[dict[str, bool], bool]:
     tree = ast.parse(source, filename=name)
     own = module_name(name)
     imported: dict[str, bool] = {}

@@ -875,6 +875,8 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             }.get(leaf) or current + 1
         elif setting.value_type == "first_check_admitted":
             node[leaf] = "all" if current != "all" else "none"
+        elif setting.value_type == "third_look_undecided":
+            node[leaf] = "hold" if current != "hold" else "review"
         elif setting.value_type.endswith("integer"):
             node[leaf] = int(current) + 1
         else:

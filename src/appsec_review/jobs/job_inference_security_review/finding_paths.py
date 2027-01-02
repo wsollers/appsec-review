@@ -7,7 +7,7 @@ from typing import Mapping
 
 from appsec_review.graph.contract import GRAPH_FACT_SCHEMA
 from appsec_review.retrieval.core import RetrievalGap, retrieval_caller
-from appsec_review.retrieval.graph import ALT_PATH_SHARD, ALT_SCHEMA, alternate_path_shard
+from appsec_review.retrieval.graph import ALT_PATH_SHARD, ALT_SCHEMA, alternate_path_shard, cited_cpg_nodes, cited_path
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.model import normalize_relative_path
 from appsec_review.review.evidence import _content_record, satisfies
@@ -122,7 +122,7 @@ def assess(ctx, record, claim, relation, *, counted, counter_ids, cache=None):
     if not charge():
         return unavailable("Path detail verification query budget exhausted.")
     try:
-        payload = core.run_read("appsec_review.retrieval.graph:cited_path", identity=relation.entity_id, shard=shard)
+        payload = core.run_read(cited_path, identity=relation.entity_id, shard=shard)
     except RetrievalGap as gap:
         return unavailable(f"Cited ordered path payload unavailable: {gap}.")
     if not payload:
@@ -247,7 +247,7 @@ def _alternate(core, shard, entity, payload, claim, row, charge):
         gaps.append("Stored path endpoint validation budget exhausted.")
         return row
     try:
-        nodes = core.run_read("appsec_review.retrieval.graph:cited_cpg_nodes", shard=shard, ids=ids)
+        nodes = core.run_read(cited_cpg_nodes, shard=shard, ids=ids)
     except RetrievalGap as gap:
         gaps.append(f"Stored path endpoints unavailable: {gap}.")
         return row

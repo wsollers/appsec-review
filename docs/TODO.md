@@ -202,12 +202,14 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-180 | [Hide credentials that model requests still show](#t-180-hide-credentials-that-model-requests-still-show) | review | open |
 | T-182 | [Read adopted settings in the remaining jobs and reports](#t-182-read-adopted-settings-in-the-remaining-jobs-and-reports) | pipeline | open |
 | T-183 | [Use one list of C and C++ file endings in review and reachability](#t-183-use-one-list-of-c-and-c-file-endings-in-review-and-reachability) | review | open |
-| T-184 | [Give each job an implementation identity of its own code again](#t-184-give-each-job-an-implementation-identity-of-its-own-code-again) | pipeline | open |
+| T-184 | [Decide what the implementation identity of a job is used for](#t-184-decide-what-the-implementation-identity-of-a-job-is-used-for) | pipeline | open |
 | T-185 | [Name the identical binary when a debug-symbol lookup finds a duplicate](#t-185-name-the-identical-binary-when-a-debug-symbol-lookup-finds-a-duplicate) | evidence | open |
 | T-186 | [Report gaps of the two older Lean jobs as records](#t-186-report-gaps-of-the-two-older-lean-jobs-as-records) | pipeline | open |
 | T-187 | [Bring the OWASP provider test with 130 rows under ten seconds](#t-187-bring-the-owasp-provider-test-with-130-rows-under-ten-seconds) | review | open |
 | T-188 | [Put the Lean rule files of the finding confirmation in the key of their first job](#t-188-put-the-lean-rule-files-of-the-finding-confirmation-in-the-key-of-their-first-job) | native | open |
 | T-189 | [Bring the review-lane cases of the malformed-answer test under ten seconds](#t-189-bring-the-review-lane-cases-of-the-malformed-answer-test-under-ten-seconds) | testing | open |
+| T-190 | [Rank remediation candidates of equal severity the same way in every run](#t-190-rank-remediation-candidates-of-equal-severity-the-same-way-in-every-run) | pipeline | open |
+| T-191 | [Bring the unanswered earlier-failure test under ten seconds](#t-191-bring-the-unanswered-earlier-failure-test-under-ten-seconds) | testing | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -509,7 +511,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5264 | [Parse LCOV function end-line records without duplicate functions](#t-5264-parse-lcov-function-end-line-records-without-duplicate-functions) | evidence | done (2026-11-21, ad89e95f92b262bc85bf1f37b8e879a5e2f0b8fd) |
 | T-5265 | [Exclude proven foreign macro nodes before AST budget accounting](#t-5265-exclude-proven-foreign-macro-nodes-before-ast-budget-accounting) | graph | done (2026-11-21, 339b98d0fcc4a10a67b374aa6f2b632bf96699d4) |
 | T-5266 | [Separate optional SARIF capabilities from completion gaps](#t-5266-separate-optional-sarif-capabilities-from-completion-gaps) | review | done (2026-11-21, 65880fb539713e6037ccb5b4ba5d34c22fa61312) |
-| T-5267 | [Repair review-cell telemetry profile fixtures](#t-5267-repair-review-cell-telemetry-profile-fixtures) | testing | open |
+| T-5267 | [Repair review-cell telemetry profile fixtures](#t-5267-repair-review-cell-telemetry-profile-fixtures) | testing | done (2027-01-01, fix/stale-tests) |
 | T-5268 | [Admit shared-artifact retry fixtures through verified stop state](#t-5268-admit-shared-artifact-retry-fixtures-through-verified-stop-state) | testing | open |
 | T-5269 | [Establish the smoke-target evaluator isolation boundary](#t-5269-establish-the-smoke-target-evaluator-isolation-boundary) | testing | open |
 | T-5270 | [Align shipped profile notices and inherited model bindings](#t-5270-align-shipped-profile-notices-and-inherited-model-bindings) | pipeline | open |
@@ -3243,13 +3245,13 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a test compares each of the five lists with the catalog, as `tests/review/test_slicing_spans.py` does for the function spans, and a `.tcc` or `.cppm` file is handled like a `.cpp` file in each of them.
 - **Refs:** the files above; `tests/review/test_slicing_spans.py` `test_every_catalog_and_generated_suffix_has_a_text_rule`.
 
-### T-184 — Give each job an implementation identity of its own code again
+### T-184 — Decide what the implementation identity of a job is used for
 
 - **State:** open
 - **Area:** pipeline
-- **Why:** `implementation-release.json` lists for each job a hash of the code it can reach. `build_release` can't follow an import whose module name is computed. It then counts all shared code for every job that reaches such an import. Two are reached by all 70 jobs: `_shutdown_idle_copilot_daemons` in `jobs/job_inference_security_review/teams.py` (loops over three module names) and `resolve` in `retrieval/worker_process.py` (gets the name of a function to run in a reader process). So a change in `cli.py` or in the Dagster adapter changes the identity of all 70 jobs; with both imports written out it changes none. The two tests of `tests/unit/runtime/test_release_closure.py` that check this fail. T-163 fixed the same thing once. Today the wrong identity causes nothing in a run. Who reads it: `Job.identities` in `runtime/job.py` returns it, and only tests call that. `validate_claim_release` in `runtime/release.py` compares it with the claim and refuses a difference, but nothing calls it. `deploy/dagster/bin/reexecute_run.py` only needs a release to exist; `stepwise_rewind.py` and `observability/monitor_inputs.py` use the hash of the whole release, which has to change with any code. The field `implementation_identity` in stored documents is another value: a label that the configuration declares under `review_policy.releases`. `job_openvex_export/reporting.py` refuses an export whose label differs from its `exporter_release`, and `deploy/dagster/bin/stepwise.py` compares it between two runs of the same job. `acceptance/integrity.py`, `interchange.py` and `jobs/accepted_review.py` read or copy it from a `handoff.json`, which jobs no longer write.
-- **Scope:** import the module by its written name in `_shutdown_idle_copilot_daemons`. In `worker_process.py` keep a fixed table from name to function for the functions that are run there: `cited_path` and `cited_cpg_nodes` of `retrieval/graph.py`, those that `guidance/cards.py`, `review/verifier_context.py` and `debug_symbols/inlining.py` pass, and `open_retrieval_core`. Then decide whether `validate_claim_release` and `Job.identities` get a caller or are removed.
-- **Done when:** both tests of `tests/unit/runtime/test_release_closure.py` pass, a change in `orchestration/dagster/adapter.py` or `cli.py` changes the identity of no job that doesn't import it, and the reader processes still run every function they are asked for.
+- **Why:** `implementation-release.json` lists for each job a hash of the code it can reach. Since the two computed imports are gone, this is the job's own code again: a change in `cli.py` or in the Dagster adapter changes the identity of none of the 71 jobs, and `tests/unit/runtime/test_release_closure.py` fails if a module brings such an import back. But nothing in a run uses the identity. `Job.identities` in `runtime/job.py` returns it, and only tests call that. `validate_claim_release` in `runtime/release.py` compares it with the claim and refuses a difference, but nothing calls it. `deploy/dagster/bin/reexecute_run.py` only needs a release to exist; `stepwise_rewind.py` and `observability/monitor_inputs.py` use the hash of the whole release, which has to change with any code. The field `implementation_identity` in stored documents is another value: a label that the configuration declares under `review_policy.releases`. `job_openvex_export/reporting.py` refuses an export whose label differs from its `exporter_release`, and `deploy/dagster/bin/stepwise.py` compares it between two runs of the same job. `acceptance/integrity.py`, `interchange.py` and `jobs/accepted_review.py` read or copy it from a `handoff.json`, which jobs no longer write.
+- **Scope:** decide whether `validate_claim_release` and `Job.identities` get a caller or are removed. A function that runs in a reader process is passed as the function itself (`open_worker_core`, `run_read`), so that the import stays visible to `build_release`; a table of such functions in `retrieval/worker_process.py` would put the code of all callers into the keys of the Lean jobs.
+- **Done when:** both have a caller outside the tests, or neither they nor the tests that only check them exist.
 - **Refs:** `src/appsec_review/runtime/release.py` (`build_release`, `identities_from_release`, `validate_claim_release`), `src/appsec_review/retrieval/workers.py`, T-163.
 
 ### T-185 — Name the identical binary when a debug-symbol lookup finds a duplicate
@@ -3296,6 +3298,24 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** find out which code asks for the state of the same files again and again, and whether it can ask less often without weakening a file check; that would help a real run too. Separately, see what makes `_prepared_template` slow, which other tests use as well. Don't raise the time limit and don't drop cases to get under it.
 - **Done when:** every case passes in clearly less than 10 seconds when it runs alone, and no file check is weaker than before.
 - **Refs:** T-187, `tests/unit/test_malformed_answers.py`, `tests/review/test_team_handler.py` (`_prepared_template`, `prepared`), `src/appsec_review/storage/shared.py` (`safe_path`), `src/appsec_review/storage/validation.py`.
+
+### T-190 — Rank remediation candidates of equal severity the same way in every run
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `finding_risk_sort_key` breaks a tie in severity by the finding package identity. That identity hashes data of the run, so it's different in every run of the same target. With `max_candidates` set to a number, two runs with the same findings can therefore plan remediations for different ones. The configuration in the repository uses `"all"`, where only the order differs. Lead packages had the same fault under `budget_team_packages`; there the partition key now comes before the package identity.
+- **Scope:** compare the claim identity before the finding package identity. Check first whether the order of the candidates reaches the text of a model request, because a change would then also change the request hash.
+- **Done when:** two runs of the same target with the same findings and a limit choose the same candidates, and a test with different package identities shows it.
+- **Refs:** `src/appsec_review/jobs/job_remediation_planning/prioritization.py` (`finding_risk_sort_key`), `docs/jobs/markdown/job_remediation_planning.md`, `lead_package_rank`.
+
+### T-191 — Bring the unanswered earlier-failure test under ten seconds
+
+- **State:** open
+- **Area:** testing
+- **Why:** `test_earlier_failures.py::test_the_job_checks_an_earlier_failure_when_the_assessor_does_not_answer` takes 12.2 seconds alone and 10.1 in a run with other tests, and the limit for a unit test is 10, so it fails for its time only. Its checks pass. It runs the whole assessment job twice. A profile shows no single slow place: the time goes into the event log, the checks of index shards and file checks.
+- **Scope:** see whether the first of the two runs, which makes the earlier failure, can be shared with the other tests of the file or replaced by its published result. What T-189 finds about repeated file checks helps here too. Don't raise the time limit and don't drop a check.
+- **Done when:** the test passes in clearly less than 10 seconds alone and together with other tests, and its checks are unchanged.
+- **Refs:** T-187, T-189, `tests/unit/job_owasp_control_assessment/test_earlier_failures.py` (`with_a_third_model`), `tests/unit/job_owasp_control_assessment/support.py`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
@@ -6789,11 +6809,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5267 — Repair review-cell telemetry profile fixtures
 
-- **State:** open
+- **State:** done (2027-01-01, fix/stale-tests)
 - **Area:** testing
 - **Why:** Three pre-existing cases of
   `test_review_cell_terminal_metrics_cover_reuse_and_not_launched` (`fresh`, `reused`,
-  `not_launched`) fail because their `SimpleNamespace` profile lacks `enabled`. The test
+  `not_launched`) fail because their `SimpleNamespace` profile lacks `enabled`
+  (repaired since) and their cell lacks `authors`, which `c99fd2fc9` added. The test
   function and inference-team implementation are unchanged from `5e0bf1c5`; these cases were
   explicitly excluded from the OWASP repair's passing selection, not skipped or counted as passes.
 - **Scope:** Repair only the offline profile fixture while preserving fresh/reused/non-dispatch

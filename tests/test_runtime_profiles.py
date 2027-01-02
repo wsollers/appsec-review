@@ -251,9 +251,10 @@ def test_prod_loads_the_exact_models_and_limits(monkeypatch) -> None:
         "claude-cli", "claude-fable-5-2", "high", 200000, 64000, 60, 16, 2400)
     assert (blue.provider, blue.model, blue.reasoning) == ("claude-cli", "claude-sonnet-5-5", "high")
     assert (verifier.provider, verifier.model, verifier.reasoning) == ("claude-cli", "claude-opus-5-5", "high")
-    assert {model.model for name, model in review.models.items() if name != "first_check"} == {
+    assert {model.model for name, model in review.models.items() if name not in {"first_check", "third_look"}} == {
         "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"}
     assert review.models["first_check"].model == "claude-haiku-5-5"
+    assert review.models["third_look"].model == "claude-haiku-5-5"
     assert review.verification.require_distinct_model_for_ship_blocking is True
     assert review.verifier_distinctness()["distinct"] is True
     assert review.verifier_distinctness()["warning"] is None

@@ -352,7 +352,7 @@ def build_compiled_debug_layouts(
     if isinstance(raw_core, WorkerRetrievalCore):
         try:
             records, identities, found_gaps = raw_core.run_read(
-                f"{__name__}:_layouts_and_gaps", source_paths=tuple(source_paths), source_ids=tuple(source_ids),
+                _layouts_and_gaps, source_paths=tuple(source_paths), source_ids=tuple(source_ids),
                 function_names=tuple(function_names), type_candidates=tuple(type_candidates),
                 max_records=max_records, max_bytes=max_bytes, seconds=seconds, limit_s=seconds)
         except LookupUnanswered as gap:

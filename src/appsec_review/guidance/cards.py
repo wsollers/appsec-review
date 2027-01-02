@@ -422,7 +422,7 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
     if ("precomputed" in admitted
             and populations.get("control_evidence", {}).get("known_row_count", 0) == 0
             and hasattr(core, "_load_sealed_owasp_control_gaps")):
-        sealed = core.run_read(f"{__name__}:_sealed_control_gaps")
+        sealed = core.run_read(_sealed_control_gaps)
         if sealed is not None:
             sealed_rows, sealed_gaps = sealed
             if sealed_rows:
@@ -439,7 +439,7 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
 
 def _input_routes(core: Any, admitted: bool) -> dict[str, Any]:
     """The row of the index of outside-input routes. It is no shard of the review index: another job makes it."""
-    found = (core.run_read(f"{__name__}:_input_route_population") if admitted and hasattr(core, "run_read") else
+    found = (core.run_read(_input_route_population) if admitted and hasattr(core, "run_read") else
              {"count": 0, "builds": 0, "gaps": 0, "reason": None, "sha256": None})
     state, reason = (("not_admitted", "index_not_admitted") if not admitted else
                      ("unavailable", "no_accepted_shard") if not found["builds"] else

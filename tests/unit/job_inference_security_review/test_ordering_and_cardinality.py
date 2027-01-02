@@ -10,6 +10,7 @@ from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.job import lead_package_rank
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import CellStatus, IntegrityError, Lane, Role
 from appsec_review.review.package_view import PackageView
 from appsec_review.review.teams import ReviewTeamSemaphore
@@ -29,7 +30,8 @@ def test_lead_attention_preserves_noncritical_severity_order(assessed):
         if assessed:
             lead["severity_record"] = {"effective": {"value": severity}}
         package_id = f"package-{len(severities) - index}"
-        document = {"package_id": package_id, "lead_menu": [lead]}
+        document = {"package_id": package_id, "lead_menu": [lead],
+                    "scope": {"partition_key": f"lead/{package_id}"}}
         works.append(teams.PackageWork(package_id, Lane.LEAD, "a" * 64, document,
                                        lead_package_rank(document), "basis", (), None))
     ordered = teams._ordered_packages(list(reversed(works)))
@@ -40,14 +42,39 @@ def test_lead_attention_preserves_noncritical_severity_order(assessed):
 
 
 def test_equal_lead_severities_keep_identity_tiebreak():
-    documents = [{"package_id": identity, "lead_menu": [{"reported_severity": "high"}]}
+    documents = [{"package_id": identity, "lead_menu": [{"reported_severity": "high"}],
+                  "scope": {"partition_key": "lead/one"}}
                  for identity in ("package-b", "package-a")]
     assert [row["package_id"] for row in sorted(documents, key=lead_package_rank)] == [
         "package-a", "package-b"]
 
 
+def test_every_run_of_one_target_starts_equal_leads_in_the_same_order():
+    """A package identity hashes the run ID, so it must not decide which leads a package limit leaves out."""
+    sites = ("lead-group/strcpy", "lead/checkout", "lead/eval", "lead/sqli")
+
+    def started(run_id: str) -> list[str]:
+        works = []
+        for site in sites:
+            document = {"kind": "finding_lead", "scope": {"partition_key": site},
+                        "package_id": "finding_lead-" + sha256_hex({"run_id": run_id, "site": site}),
+                        "lead_menu": [{"reported_severity": "high", "admission_reasons": ["reported_severity"],
+                                       "severity_record": {"effective": {"value": "high"}}}]}
+            works.append(teams.PackageWork(document["package_id"], Lane.LEAD, "a" * 64, document,
+                                           lead_package_rank(document), "basis", (), None))
+        by_identity = sorted(works, key=lambda work: work.package_id)
+        identity_orders.add(tuple(work.document["scope"]["partition_key"] for work in by_identity))
+        return [work.document["scope"]["partition_key"] for work in teams._ordered_packages(by_identity)]
+
+    identity_orders: set[tuple[str, ...]] = set()
+    orders = [started(f"2026-01-01-{number:04d}") for number in range(1, 7)]
+    assert len(identity_orders) > 1
+    assert orders == [list(sites)] * 6
+
+
 def _lead_work(package_id: str, lead_menu: list[dict]) -> teams.PackageWork:
-    document = {"kind": "finding_lead", "package_id": package_id, "lead_menu": lead_menu}
+    document = {"kind": "finding_lead", "package_id": package_id, "lead_menu": lead_menu,
+                "scope": {"partition_key": f"lead/{package_id}"}}
     return teams.PackageWork(package_id, Lane.LEAD, "a" * 64, document,
                              lead_package_rank(document), "basis", (), None)
 
@@ -126,7 +153,7 @@ def test_reclassified_exploratory_severities_order_deterministically():
         "severity_record": {"effective": {"value": "critical"}},
     }])
 
-    assert exp_high.rank == (1, "exp-2-high-cluster")
+    assert exp_high.rank == (1, "lead/exp-2-high-cluster:exp-2-high-cluster")
     all_exp = [exp_crit, exp_high, exp_med_a, exp_med_b, exp_low_a, exp_low_b, exp_info, exp_unknown]
     assert all(teams._exploratory(work) for work in all_exp)
 
@@ -168,12 +195,17 @@ def test_lead_ordering_fails_closed_on_corrupt_lead_menu(document):
         teams._ordered_packages([work])
 
 
+_SITE = {"scope": {"partition_key": "lead/one"}}
+
+
 @pytest.mark.parametrize("document", [
-    {"package_id": "pkg-missing"},
-    {"package_id": "pkg-empty", "lead_menu": []},
-    {"package_id": "", "lead_menu": [{"reported_severity": "high"}]},
-    {"package_id": "pkg-bad-sev", "lead_menu": [{"reported_severity": "bogus"}]},
-    {"package_id": "pkg-bad-rec", "lead_menu": [{"reported_severity": "high", "severity_record": "bad"}]},
+    {"package_id": "pkg-missing", **_SITE},
+    {"package_id": "pkg-empty", "lead_menu": [], **_SITE},
+    {"package_id": "", "lead_menu": [{"reported_severity": "high"}], **_SITE},
+    {"package_id": "pkg-bad-sev", "lead_menu": [{"reported_severity": "bogus"}], **_SITE},
+    {"package_id": "pkg-bad-rec", "lead_menu": [{"reported_severity": "high", "severity_record": "bad"}], **_SITE},
+    {"package_id": "pkg-no-scope", "lead_menu": [{"reported_severity": "high"}]},
+    {"package_id": "pkg-no-site", "lead_menu": [{"reported_severity": "high"}], "scope": {}},
 ])
 def test_lead_package_rank_fails_closed_on_corrupt_document(document):
     with pytest.raises(IntegrityError):

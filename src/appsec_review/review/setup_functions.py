@@ -495,7 +495,7 @@ class SetupFunctions:
         if self._core is None or not alternate_cpg_shards(self._core):
             return [], True
         try:
-            found = self._core.run_read(f"{__name__}:recorded_calls_by_line", *key)
+            found = self._core.run_read(recorded_calls_by_line, *key)
         except RetrievalGap as gap:
             if getattr(gap, "outcome", "overrun") != "overrun":    # stopped: that says nothing about the code
                 raise

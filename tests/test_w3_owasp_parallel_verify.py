@@ -25,7 +25,7 @@ from appsec_review.jobs.artifacts import (
     OWASP_MODEL_RECEIPTS,
     OWASP_WORKBENCH,
 )
-from appsec_review.jobs.job_owasp_control_assessment import build_job, job as owasp_job
+from appsec_review.jobs.job_owasp_control_assessment import build_job, job as owasp_job, sharing
 from appsec_review.observability.events import EventLog, PipelineLog
 from appsec_review.orchestration.dagster.adapter import _build_dagster_graph, _pool_for
 from appsec_review.owasp_workbench import (
@@ -874,6 +874,7 @@ def test_calls_in_flight_follow_the_shared_capacity_up_and_down_without_losing_a
         monkeypatch, tmp_path / "run", batch_count=20, orchestration={"system": "dagster"}
     )
     monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
+    monkeypatch.setattr(sharing, "_JOIN_SECONDS", 0)  # The cells run one after the other here.
     allowed = 14
     monkeypatch.setattr(owasp_job, "model_slots", lambda _live, _waiting: allowed)
     lock, full = threading.Lock(), threading.Event()

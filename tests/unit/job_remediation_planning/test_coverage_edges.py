@@ -21,7 +21,6 @@ from appsec_review.jobs.job_poc_generation.buildctx import Located
 from appsec_review.jobs.job_remediation_planning import build_job
 from appsec_review.jobs.job_remediation_planning import contracts, inputs, job as planning_job, model, patches
 from appsec_review.observability import EventLog
-from appsec_review.retrieval.worker_process import resolve
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.storage import atomic_json, canonical_json
@@ -311,7 +310,7 @@ def test_inputs_source_reader_and_retrieve_edges(tmp_path: Path, monkeypatch: py
     )
     assert inputs.retrieval_core(env.root, env.review_doc) == "sentinel-core"
     assert captured_scope["run_root"] == env.root
-    assert resolve(captured_scope["opener"]) is bound_artifacts.source_context_core
+    assert captured_scope["opener"] is bound_artifacts.source_context_core
     assert set(captured_scope["manifest"]) == {"path", "sha256"}
 
     # Prepare workspace files for SourceReader edge cases

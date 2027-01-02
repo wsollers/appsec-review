@@ -1296,14 +1296,13 @@ class RetrievalCore:
             self._pooled_connection_maps,
         )
 
-    def run_read(self, name: str, /, *args: Any, limit_s: float | None = None, **kwargs: Any) -> Any:
-        """Call the function ``module:name``, which takes a core first and reads its index connections.
+    def run_read(self, read: Callable[..., Any], /, *args: Any, limit_s: float | None = None, **kwargs: Any) -> Any:
+        """Call ``read``, a function of a module that takes a core first and reads its index connections.
 
         A lookup worker's core runs it in a worker, for at most ``limit_s`` (default: the lookup time limit),
         and raises ``RetrievalGap`` if no worker answers.
         """
-        from appsec_review.retrieval.worker_process import resolve
-        return resolve(name)(self, *args, **kwargs)
+        return read(self, *args, **kwargs)
 
     def keep_every_shard_open(self) -> None:
         """Pool a connection to every shard, as far as half of the open-file limit goes.

@@ -1176,6 +1176,7 @@ def test_a_claim_that_a_verifier_rejects_is_published_apart_from_the_confirmed(
     assert handoff["finding_packages"] == handoff["score_packages"] == handoff["remediation_intake"] == []
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_audit_publish_rejects_disagreeing_lane_warrants_and_obligations(_early_units_template, tmp_path, monkeypatch) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
