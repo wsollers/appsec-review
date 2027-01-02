@@ -25,8 +25,8 @@ The answers to the first question, for a lead that admission leaves out:
 * ``true_but_harmless``: the report holds, but the model sees nothing that follows from it. The lead stays out as
   ``true_but_harmless_not_admitted``, unless its rating is missing or reaches ``job.vetting``. Where every severity is
   vetted, the setting ``admit_true_but_harmless`` admits it with the reason ``first_check_true_but_harmless``.
-* ``does_not_look_real``: the lead stays out, with the model's reason on record. When a tool or the weakness type says
-  critical or high, this needs the same answer from a second conversation, as a rating below the setting does. If the
+* ``does_not_look_real``: the lead stays out, with the model's reason on record. This needs the same answer from a
+  second conversation, with the model of ``second_opinion_profile`` when that is set. If the
   second one answers something else, the lead goes on with that answer and its rating decides; if there is no second
   answer, the lead is ``unchecked``. The setting ``admit_not_real`` treats the lead like the others, with the reason
   ``first_check_does_not_look_real``.
@@ -83,6 +83,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, 
 from appsec_review.config.limits import ALL
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
 from appsec_review.inference.cyber_filter import CYBER_FILTER_CODES, only_declines
+from appsec_review.inference.refusal_fallback import same_model
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
@@ -506,6 +507,10 @@ class _LastAnswers:
             return self.found is not None
 
 
+def _answerer(entry: _Entry) -> str:
+    return str((entry.answer or {}).get("answered_by"))
+
+
 @dataclass(slots=True)
 class _Check:
     """One first check. ``ask`` runs a stage; the entries carry the result.
@@ -533,6 +538,7 @@ class _Check:
     unused_ratings: Mapping[str, frozenset[str]] = field(default_factory=dict)      # by lead id, see ``_Entry``
     announce: Callable[[Sequence[_Entry], int], None] | None = None     # gets each round's leads and number of calls
     opinion: int = 0                                        # number of the group that is asked for a second opinion
+    opinion_profile: Any = None                             # the other model that is asked for second opinions
     accounting: Any = None
     stop: Callable[[], bool] | None = None                  # once it says so, no new request begins
     impact: ImpactCatalog | None = None
@@ -682,20 +688,32 @@ class _Check:
     def ask_again(self, entries: Sequence[tuple[str, _Entry]]) -> list[_Entry]:
         """The same leads with the answers of a second conversation, which does not say that there was a first one.
 
-        ``entries`` holds each lead with the stage it was answered in. The model that did not give the first answer is
-        asked, or the same one when it is the only one that answers.
+        ``entries`` holds each lead with the stage it was answered in. ``opinion_profile`` is asked when there is one and
+        its model did not give the first answer itself, as the stand-in for a refusal. Without one it is the model of
+        ``profiles`` that did not give the first answer, or the same one when it is the only one that answers.
+
+        With an ``opinion_profile``, an answer by the model of the first answer is no second opinion: it is dropped, and
+        the lead has none.
         """
         models = [profile.model for profile in self.profiles]
-        groups: dict[tuple[str, int], list[_Entry]] = {}
+        groups: dict[tuple[str, int, bool], list[_Entry]] = {}
         for stage, entry in entries:
-            by = str((entry.answer or {}).get("answered_by"))
-            groups.setdefault((stage, models.index(by) if by in models else 0), []).append(entry)
+            by = _answerer(entry)
+            groups.setdefault((stage, models.index(by) if by in models else 0, self.opinion_profile is not None
+                               and not same_model(by, self.opinion_profile.model)), []).append(entry)
         found: list[_Entry] = []
-        for number, ((stage, first), group) in enumerate(sorted(groups.items(), key=lambda item: item[0]), start=1):
-            profiles = ([self.profile] if self.switch is not None
-                        else sorted(self.profiles, key=lambda profile: profile is self.profiles[first]))
-            other = replace(self, profiles=profiles, opinion=number, current=0, switch=None, stopped=None, calls=0,
-                            limits=RateLimitWatch(), _outage=0, _lock=threading.Lock())
+        for number, ((stage, first, elsewhere), group) in enumerate(
+                sorted(groups.items(), key=lambda item: item[0]), start=1):
+            settings = self.settings
+            if elsewhere:
+                profiles = [self.opinion_profile]
+                settings = replace(settings, model_profile=settings.second_opinion_profile)
+            elif self.switch is not None:
+                profiles = [self.profile]
+            else:
+                profiles = sorted(self.profiles, key=lambda profile: profile is self.profiles[first])
+            other = replace(self, settings=settings, profiles=profiles, opinion=number, current=0, switch=None,
+                            stopped=None, calls=0, limits=RateLimitWatch(), _outage=0, _lock=threading.Lock())
             again = []
             for entry in group:
                 evidence = _second_evidence(entry.evidence_sha256)
@@ -706,6 +724,11 @@ class _Check:
             self.calls += other.calls
             check_reachable(Counter(entry.cause for entry in again if entry.cause), checked=len(again),
                             stopped=other.stopped, profiles=profiles)
+            if self.opinion_profile is not None:
+                for before, entry in zip(group, again):
+                    if entry.answer is not None and same_model(_answerer(entry), _answerer(before)):
+                        entry.answer, entry.cause = None, "refused"
+                        entry.detail = f"only {_answerer(before)}, which gave the first answer, answered again"
             found.extend(again)
         return found
 
@@ -965,7 +988,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                     vetting: VettingSettings | None = None,
                     on_estimate: Callable[[Mapping[str, int | None]], None] | None = None,
                     total: ScoringTotal | None = None, third_profile: Any = None,
-                    third_guidance: TriageGuidance | None = None) -> FirstCheckOutcome:
+                    third_guidance: TriageGuidance | None = None, second_profile: Any = None) -> FirstCheckOutcome:
     """Check ``leads``; ``admitted`` names those that admission takes, with its reasons.
 
     ``would_admit`` holds the reasons of the leads that admission takes too, but whose answer decides as it does for a
@@ -973,10 +996,13 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     lead aside and the admitted leads are not sent. ``slots`` bounds the evidence reads and the requests that run at
     once (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call. ``total`` counts
     the questions of the whole run and is needed for the limit on them. ``third_profile`` and ``third_guidance`` are for
-    the third look at what stays undecided (``lead_third_look``).
+    the third look at what stays undecided (``lead_third_look``). ``second_profile`` is the model that is asked for
+    every second opinion.
     """
     if settings.third_look and (third_profile is None or third_guidance is None):
         raise ValueError("first_check.third_look needs its model profile and its guidance")
+    if settings.second_opinion_profile and second_profile is None:
+        raise ValueError("first_check.second_opinion_profile needs its model profile")
     if total is None and settings.max_questions != ALL:
         raise ValueError("first_check.max_questions needs the count of the whole run")
     in_scope = sorted({lead.observation_id for lead in leads})
@@ -1021,7 +1047,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                                  *(library[lead.observation_id].ceiling for lead in group
                                    if lead.observation_id in library)]) for lead_id, group in members.items()}
     author = {lead_id: _worst(lead.rule_author_severity_tag for lead in group) for lead_id, group in members.items()}
-    # Where "does not look real" keeps a lead out, so that a serious report needs that answer twice.
+    # Where "does not look real" keeps a lead out, so that it needs that answer twice.
     rejecting = {lead_id for lead_id, group in members.items() if rates and not settings.admit_not_real
                  and any(lead.observation_id not in admitted for lead in group)}
 
@@ -1044,8 +1070,9 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
 
     def may_be_doubted(lead_id: str, entry: _Entry) -> bool:
         is_used = len(entry.unused_ratings) < len(ANSWERS)
-        return (is_used and serious_can_be_below(vetting) or (is_used or lead_id in rejecting)
-                and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
+        return lead_id in rejecting or is_used and (
+            serious_can_be_below(vetting)
+            or needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
 
     def sets_aside(lead_id: str, entry: _Entry) -> bool:
         """Whether the answer alone would leave out one of the leads that it is about."""
@@ -1075,7 +1102,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             on_estimate(estimate)
 
     check = _Check(
-        settings=settings, profiles=profiles, infer=infer, sources=sources, reference=reference, guidance=guidance,
+        settings=settings, profiles=profiles, opinion_profile=second_profile, infer=infer, sources=sources,
+        reference=reference, guidance=guidance,
         schemas=schemas, shared=shared, slots=slots, vetting=vetting, announce=announce,
         unused_ratings={lead_id: unused_ratings(group) for lead_id, group in members.items()},
         turn={"max_attempts": max_attempts, "retry_on_timeout": retry_on_timeout,
@@ -1096,7 +1124,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                              batch_size=settings.third_look_batch_size),
             profiles=[third_profile, *([replace(third_profile, model=fallback)]
                                        if fallback not in {"", third_profile.model} else [])],
-            infer=infer, sources=sources, reference=reference, guidance=third_guidance, schemas=schemas, shared=shared,
+            opinion_profile=second_profile, infer=infer, sources=sources, reference=reference, guidance=third_guidance,
+            schemas=schemas, shared=shared,
             slots=slots, turn=check.turn, vetting=vetting, unused_ratings=check.unused_ratings, announce=announce,
             accounting=check.accounting, impact=check.impact, catalog=check.catalog)
 
@@ -1105,21 +1134,21 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         found = []
         for lead_id, entry in entries.items():
             scores[lead_id] = _claim(entry)
-            by_rating.discard(lead_id)
+            by_answer.discard(lead_id)
             if entry.answer is None or not entry.whole:     # not whole: the lead goes on whatever a second opinion says
                 continue
             answer = entry.answer["answer"]
             is_low = answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))
-            if is_low and needs_second_opinion(None, rated=scores[lead_id].ceiling):
-                by_rating.add(lead_id)
-            elif not ((is_low or answer == ANSWER_NOT_REAL and lead_id in rejecting)
-                      and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
+            if (answer == ANSWER_NOT_REAL and lead_id in rejecting
+                    or is_low and needs_second_opinion(None, rated=scores[lead_id].ceiling)):
+                by_answer.add(lead_id)
+            elif not (is_low and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
                 continue
             found.append(entry)
         return found
 
     scores: dict[str, PreVettingScore] = {}                 # by the lead that was asked about
-    by_rating: set[str] = set()         # the leads whose own rating asked for a second opinion
+    by_answer: set[str] = set()         # the leads whose own answer, "not real" or the rating, asked for a second opinion
     opinions: dict[str, _Entry] = {}
     failed = True
     if rates:
@@ -1178,7 +1207,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             check.accounting.close(failed=failed)
     not_real: dict[str, _Entry] = {}        # the second conversation about each lead that the first called unreal
     by_cert = {lead.observation_id for lead_id, opinion in opinions.items()     # nothing else asked for theirs
-               if lead_id not in by_rating and not needs_second_opinion(reported[lead_id], opinion.usual_impact)
+               if lead_id not in by_answer and not needs_second_opinion(reported[lead_id], opinion.usual_impact)
                for lead in members[lead_id]}
     for lead_id, entry in {**first, **second, **third}.items():
         opinion = opinions.get(lead_id)
@@ -1305,6 +1334,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                      "max_unusable_share": settings.max_unusable_share, "max_questions": settings.max_questions,
                      "vetted_severities": list(vetting.severities)},
         **({} if third_check is None else {"third_look": third_check.record()}),
+        **({} if second_profile is None else {
+            "second_opinion_profile": profile_record(settings.second_opinion_profile, second_profile)}),
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
         "model_switch": check.switch, "estimate": estimate, "counts": counts,
         "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings, by_cert),
@@ -1337,8 +1368,8 @@ def _by_source(rows: Iterable[tuple[str, Mapping[str, Any]]], ratings: Iterable[
     for scanner, row in rows:
         counts = found.setdefault(scanner, Counter())
         counts["leads"] += 1
-        counts["second_opinions_by_cert_severity"] += row["lead_id"] in by_cert and (
-            "not_real" in row or row["score"]["second_opinion"] is not None)
+        counts["second_opinions_by_cert_severity"] += (
+            row["lead_id"] in by_cert and row["score"]["second_opinion"] is not None)
         if "not_real" in row and row["score"]["second_opinion"] is None:
             outcome = row["not_real"]["outcome"]
             counts["second_opinions"] += 1

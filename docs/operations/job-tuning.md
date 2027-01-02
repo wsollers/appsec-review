@@ -287,7 +287,9 @@ The score comes from a cheap model before the vetting starts:
 | `pre_vetting.model_profile` | `first_check` | which entry of `settings.models` scores the candidate issues |
 | `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
 | `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |
-| `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it also gives the second opinion |
+| `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it gives the second opinion only when `second_opinion_profile` is empty |
+| `first_check.second_opinion_profile` | `second_opinion` | which entry of `settings.models` gives the second opinions on leads and claims. It should be another model than `models.first_check`, because a lead is set aside as not real only when [two models say so](lead-severity-triage.md#the-second-opinion) |
+| `models.second_opinion.*` | Sonnet; `gemini-4-neon` in the production Copilot profiles | provider, model, reasoning and limits; `max_queries` must be 0 |
 | `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims, that may stay without a usable answer, over all and over the last ones in a row; above it the job stops, for claims only if several packages are concerned, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
 | `first_check.max_questions` | `"all"` | the most scoring questions that the whole run may ask, in all jobs together; above it a job stops before it asks more, see [what counts](lead-severity-triage.md#a-limit-on-the-questions-of-a-run) |
 | `first_check.admit_true_but_harmless` | `false` | only matters when all five levels are vetted, see [the first check](lead-severity-triage.md#configuration-and-recovery) |

@@ -33,6 +33,7 @@ from typing import Any
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
 from appsec_review.inference.cyber_filter import only_declines
+from appsec_review.inference.refusal_fallback import same_model
 from appsec_review.observability.events import PipelineLog
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
@@ -418,13 +419,14 @@ class _Reach:
             return [Counter(found) for found in self._causes.values()], list(last.values())
 
 
-_reaches: dict[tuple[str, str], _Reach] = {}
+_reaches: dict[tuple[str, str, str], _Reach] = {}
 _reaches_lock = threading.Lock()
 
 
-def _reach_of(context: Any) -> _Reach:
+def _reach_of(context: Any, models: str = "") -> _Reach:
+    """``models`` keeps the models for second opinions apart: an outage of theirs says nothing about the others."""
     with _reaches_lock:
-        return _reaches.setdefault((str(context.run_root), str(context.attempt_id)), _Reach())
+        return _reaches.setdefault((str(context.run_root), str(context.attempt_id), models), _Reach())
 
 
 class _Accounting(_TriageCallAccounting):
@@ -470,6 +472,7 @@ class _Questions:
     order: tuple[int, ...]                      # which model is asked first
     marker: Mapping[str, str]
     shared: SharedArtifacts
+    name: str                                   # of the model profile
 
     def ask(self, entries: Sequence[_Entry]) -> None:
         """Every entry ends with an answer or a cause."""
@@ -612,8 +615,9 @@ class _Questions:
         begun = self.reach.limits.begin()
         retry = self.settings.retry
         answers, attempts, gap, _calls = _converse(
-            request, entries, infer=self.context.infer, profile=profile, settings=self.settings.pre_vetting,
-            guidance=self.guidance, name=self.settings.pre_vetting.model_profile, catalog={},
+            request, entries, infer=self.context.infer, profile=profile,
+            settings=replace(self.settings.pre_vetting, model_profile=self.name),
+            guidance=self.guidance, name=self.name, catalog={},
             schemas=self.context.schemas, batch_id=request.cell_id, accounting=self.accounting,
             max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
             retry_on_provider_error=retry.retry_on_provider_error, backoff_seconds=retry.backoff_seconds,
@@ -637,7 +641,8 @@ class _Questions:
             entry.silent.pop(profile.model, None)
             entry.silent.update(silent)
         if answers:
-            record = _batch_record(request.cell_id, request, self.settings.pre_vetting, profile, entries,
+            record = _batch_record(request.cell_id, request,
+                                   replace(self.settings.pre_vetting, model_profile=self.name), profile, entries,
                                    attempts=attempts, status="completed", gap=None)
             for entry, answer in zip(entries, answers):
                 if answer is not None:
@@ -708,15 +713,27 @@ def _profiles(settings: Any) -> list[Any]:
     return [profile] + ([replace(profile, model=fallback)] if fallback and fallback != profile.model else [])
 
 
+def _second_profile(settings: Any) -> Any | None:
+    """The other model that gives the second opinions, if one is configured."""
+    name = settings.first_check.second_opinion_profile
+    return settings.models[name] if name else None
+
+
+def _model_record(profile: Any) -> dict[str, Any]:
+    return {key: getattr(profile, key) for key in (
+        "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens")}
+
+
 def scored_with(settings: Any, vetting: VettingSettings, repository_root: Path) -> dict[str, Any]:
     """What a rating rests on besides the issue and its source: the models in their order, the prompt and the settings.
 
     It is published next to a rating that another job may take over. That job compares it with its own, and asks again
     when they differ. ``vetting.severities`` belongs to it: the setting says which rating needs a second opinion.
     """
+    second = _second_profile(settings)
     return {
-        "models": [{key: getattr(profile, key) for key in (
-            "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens")} for profile in _profiles(settings)],
+        "models": [_model_record(profile) for profile in _profiles(settings)],
+        **({} if second is None else {"second_opinion": _model_record(second)}),
         "prompt_sha256": _guidance(Path(repository_root), SCORE.role, SCORE.task).prompt_sha256,
         "answer_schema": SCORE.schema,
         "severities": list(vetting.severities),
@@ -728,15 +745,18 @@ def scored_with(settings: Any, vetting: VettingSettings, repository_root: Path) 
 
 def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, entries: Sequence[_Entry],
          vetting: VettingSettings, stop: Callable[[], bool] | None, not_first: int | None = None,
-         announce: Callable[[dict[str, _Entry]], None] | None = None) -> None:
-    """Every entry gets an answer or a cause. ``not_first`` asks for a second opinion on answers of that model.
+         second: Any | None = None, announce: Callable[[dict[str, _Entry]], None] | None = None) -> None:
+    """Every entry gets an answer or a cause. ``not_first`` asks for a second opinion on answers of that model,
+    and ``second`` is the other model that gives it. Without one, the configured models are asked again.
 
     ``announce`` is called once the stored answers are read and before the first call. It gets the entries by what
     they ask, which is the same whichever model answers.
     """
     if not entries:
         return
-    profiles, reach = _profiles(settings), _reach_of(context)
+    profiles, reach, name = _profiles(settings), _reach_of(context), settings.pre_vetting.model_profile
+    if second is not None:
+        profiles, reach, name = [second], _reach_of(context, "second"), settings.first_check.second_opinion_profile
     shared = SharedArtifacts(Path(context.run_root), Path(getattr(context, "attempt_root", None) or context.run_root), {
         "run_id": context.run_id, "job_id": getattr(context, "job_id", JOB), "attempt_id": context.attempt_id})
     accounting = _Accounting(context, stop)
@@ -746,7 +766,7 @@ def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, 
             context, settings, kind, scope_id, lane,
             _guidance(Path(context.repository_root), kind.role, kind.task), profiles, accounting, reach, vetting,
             tuple(sorted(range(len(profiles)), key=lambda index: index == not_first)),
-            {} if not_first is None else SECOND_COPY, shared)
+            {} if not_first is None else SECOND_COPY, shared, name)
         questions.recall(entries)
         if announce is not None:
             announce({questions._identity(entry, 0): entry for entry in entries})
@@ -861,18 +881,24 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
 
     ask(entries=entries, announce=announce)
     scores: dict[str, PreVettingScore] = {}
-    doubted: dict[int, list[_Entry]] = {}
+    doubted: dict[tuple[int, bool], list[_Entry]] = {}
+    other = _second_profile(settings)
+    first = {entry.observation_id: str(entry.model) for entry in entries}
     for entry in entries:
         score = scores[entry.observation_id] = _score(entry)
         checked = settled(score, vetting, known_exploited=entry.issue.known_exploited)
         if not in_scope(checked, vetting) and needs_second_opinion(
                 entry.issue.reported, entry.usual_impact, rated=checked.ceiling):
-            doubted.setdefault(entry.asked, []).append(
+            # The other model may have given the first answer itself, as the stand-in for a refusal.
+            elsewhere = other is not None and not same_model(first[entry.observation_id], other.model)
+            doubted.setdefault((entry.asked, elsewhere), []).append(
                 _Entry(entry.observation_id, entry.issue, entry.shown, entry.issue.excerpts))
     total.settle(questions)
-    for model, again in sorted(doubted.items()):
-        ask(entries=again, not_first=model, announce=count)
+    for (model, elsewhere), again in sorted(doubted.items()):
+        ask(entries=again, not_first=model, second=other if elsewhere else None, announce=count)
         for entry in again:
+            if other is not None and entry.found is not None and same_model(str(entry.model), first[entry.observation_id]):
+                entry.found, entry.cause = None, "refused"      # the same model twice is no second opinion
             second = settled(_score(entry), vetting, known_exploited=entry.issue.known_exploited)
             score = with_second_opinion(scores[entry.observation_id], second, vetting)
             if second.cause in NOT_THE_MODELS | {TOO_LARGE, OUTPUT_LIMIT}:      # then that is why there is no rating

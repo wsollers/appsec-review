@@ -231,8 +231,8 @@ set a lead aside (`review/issue_scores.py`, shared with the
 
 - It names source lines that were shown. Otherwise the lead is asked about once more and then counts as unrated.
 - When a tool reported the lead as critical or high, or its CWE usually has that impact, or its rule has the tag
-  `external/cert/severity/high`, or the rating itself says critical or high, the other model is asked in a second
-  conversation that doesn't mention the first one. The last case only exists where `[vetting] severities` leaves out
+  `external/cert/severity/high`, or the rating itself says critical or high, [another model](#the-second-opinion) is asked
+  in a second conversation that doesn't mention the first one. The last case only exists where `[vetting] severities` leaves out
   high: then each lead rated high takes a second question, and the estimate counts one for every lead. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
   is unrated. The CWE's impact is the worst one of all the lead's CWEs. The CERT tag rates the rule in general, so it
   is not used as the lead's reported severity and not shown to the model.
@@ -248,16 +248,29 @@ set a lead aside (`review/issue_scores.py`, shared with the
 An admitted lead that `check_admitted` doesn't name never loses its package because the model doubts the report; only the
 rating and the reachability step can do that.
 
-A lead that admission leaves out, or that `check_admitted` names, and that doesn't look real stays out whatever its rating is. When a tool, the CWE or
-the CERT tag says critical or high (for a library vulnerability its CVSS score), that takes the same answer from a
-second conversation, asked like the one about a low rating. The row's `not_real` holds the outcome and the other answer:
+#### The second opinion
 
-- `confirmed`: both say so, and the lead stays out.
+A lead is set aside as "does not look real" only when two different models say so. This holds for every lead that
+admission leaves out or that `check_admitted` names, whatever its severity, CWE or CERT tag is. The model of
+`second_opinion_profile` is asked in a second conversation, which doesn't mention the first one. The row's `not_real`
+holds the outcome and the other answer:
+
+- `confirmed`: both say so, and the lead stays out, whatever its rating is.
 - `disputed`: the second answer is another one. The lead goes on with that answer, and the higher of the two ratings
   decides, as for a lead that nobody called unreal. `admit_undecided = false` doesn't keep it out.
-- `missing`: there is no second answer. The lead is `unchecked` and has no rating.
+- `missing`: there is no second answer. The lead is `unchecked` and has no rating, so it isn't set aside.
 
-With all levels vetted, or with `admit_not_real = true`, one answer is enough.
+An answer of the model that gave the first answer is not a second opinion. This can happen when the other model refuses
+and the first one stands in for it. The answer is dropped, the outcome is `missing`, and the row says which model answered
+twice. When the model of `second_opinion_profile` already gave the first answer as a stand-in, the model of
+`model_profile` is asked instead. The same rules hold for the second opinion on a low rating.
+
+Without `second_opinion_profile`, `outage_fallback_model` gives the second opinion, or the first model again if there is
+none. Then two answers of one model can set a lead aside. All profiles in the repository name another model.
+
+With all levels vetted, or with `admit_not_real = true`, one answer is enough, because it doesn't keep the lead out.
+
+#### What is asked and shown
 
 Leads with the same rule and message on the same line, as two scanners with one rule set report them, are asked about
 once. Each has its own row, and `same_as` names the lead that was asked. `answered_by` names the model that gave the
@@ -418,8 +431,9 @@ The number is what the run asks at most for the leads and claims it knows at tha
   changed lead or claim, and another model in `models.first_check`, are new questions. So is a lead whose evidence has a line of
   more than 200 characters if its answer is from a version that cut such lines, and one whose function has braces that
   differ between `#if` branches. All other stored answers stay valid.
-- A second opinion counts from the start wherever it is possible, and is taken off again when the first rating needs none.
-  When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
+- A second opinion counts from the start wherever it is possible, and is taken off again when the first answer needs none.
+  One is possible for every lead that "does not look real" would set aside, so the number is up to twice the number of
+  these leads. When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
 - A second look at a lead counts once the first one asked for more source. The rounds of the third look don't count.
 - Questions that are repeated after an unusable answer, reachability questions and the severity triage don't count.
 
@@ -500,6 +514,11 @@ the check admits:
   run frozen before it existed has. Then a job also goes on when none of its claims has a rating.
 - `max_questions` (default `"all"`): the most scoring questions of the whole run, see
   [above](#a-limit-on-the-questions-of-a-run).
+- `second_opinion_profile` (`second_opinion` in `appsec-review.toml`, empty when it is missing): the entry of
+  `settings.models` that gives the [second opinions](#the-second-opinion), for leads and for claims. It must exist and have
+  `max_queries = 0`. Use another model than the one of `model_profile`. The result has it as `second_opinion_profile`. A
+  run that was frozen without it takes it over at a restart. Stored first answers stay valid; the second questions are
+  asked again, this time to the other model.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.

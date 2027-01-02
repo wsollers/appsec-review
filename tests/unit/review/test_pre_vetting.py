@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / "docs/schemas/inference-security-review")
 RESULT = "appsec-review/pre-vetting-score-result/1"
 MAIN, SECOND = "gemini-4-hydrogen", "claude-haiku-5.5"
+OPINION = "claude-sonnet-5-5"           # of first_check.second_opinion_profile
 READ_REFERENCE = pre_vetting._reference        # ``fresh`` puts a small catalog in its place
 EXCERPT = SourceExcerpt("src/a.c", 10, 12, ("10| read(size);", "11| copy(buffer, size);", "12| done();"), "main")
 
@@ -171,7 +172,7 @@ def test_a_later_attempt_asks_only_about_new_and_changed_issues(tmp_path, settin
 
     issues = [_issue(1, reported="high"), _issue(2), _issue(3)]
     asked, before = attempt("attempt_0001", issues)
-    assert asked == [(MAIN, [1, 2, 3]), (SECOND, [1])]
+    assert asked == [(MAIN, [1, 2, 3]), (OPINION, [1])]
 
     issues[2] = replace(issues[2], excerpts=(replace(EXCERPT, lines=(*EXCERPT.lines[:2], "12| stop();")),))
     asked, after = attempt("attempt_0002", [_issue(0), *issues])
@@ -249,7 +250,7 @@ def test_a_low_rating_of_what_a_tool_or_its_type_calls_serious_needs_a_second_mo
     assert (scores["claim-001"].ceiling, scores["claim-001"].second_opinion) == (ceiling, opinion)
     assert (scores["claim-002"].ceiling, scores["claim-002"].second_opinion) == ("medium", None)
     first, again = model.requests[:2]
-    assert (_numbers(first), _numbers(again), again.model) == ([1, 2], [1], SECOND)
+    assert (_numbers(first), _numbers(again), again.model) == ([1, 2], [1], OPINION)
     assert again.task_input["copy"] == "B" and again.cell_id != first.cell_id
     assert again.task_input["issues"] == first.task_input["issues"][:1]       # nothing about the first answer
     assert again.task_input.keys() - first.task_input.keys() == {"copy"}
@@ -757,6 +758,25 @@ def test_a_refused_second_opinion_is_told_from_one_that_another_try_can_bring(er
     score, = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="hunt",
                           issues=[_issue(1, reported="critical")]).values()
     assert (score.status, score.cause) == ("unscored", cause)
+
+
+@pytest.mark.parametrize(("stand_in", "status", "cause"), [
+    (MAIN, "unscored", "second_opinion_refused"), (SECOND, "scored", None)])
+def test_a_second_rating_by_the_model_of_the_first_one_sets_no_claim_aside(
+        stand_in, status, cause, tmp_path, settings, monkeypatch) -> None:
+    monkeypatch.setattr("appsec_review.inference.refusal_fallback.resolve_refusal_fallback_models",
+                        lambda *_args, **_options: (stand_in,))
+    models = {**settings.models, "second_opinion": replace(
+        settings.models["second_opinion"], provider="copilot-sdk", model="gemini-4-neon")}
+    settings = replace(settings, models=models)
+    model = _Model(lambda _number: "low")
+    infer = _failing(model, lambda request: _refusal() if request.model == "gemini-4-neon" else None)
+
+    score, = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="club",
+                          issues=[_issue(1, reported="high")]).values()
+
+    assert [request.model for request in model.requests] == [MAIN, stand_in]
+    assert (score.status, score.cause) == (status, cause)
 
 
 @pytest.mark.parametrize("refused", [1, 2])               # their order follows from what they say

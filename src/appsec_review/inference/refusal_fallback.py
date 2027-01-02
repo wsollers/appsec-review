@@ -107,6 +107,10 @@ def _spelling(model: str) -> str:
     return _name(model).replace(".", "-")
 
 
+def same_model(one: str, other: str) -> bool:
+    return _spelling(one) == _spelling(other)
+
+
 def independent_first(models: Sequence[str], authors: Iterable[str]) -> tuple[str, ...]:
     """The fallback models for a call that checks a claim: a model that wrote the claim comes last.
 
@@ -358,6 +362,6 @@ class RefusalFallback:
 __all__ = [
     "FALLBACK_PROVIDER", "REFUSAL_FALLBACK_EVENT", "RefusalFallback", "answered_by_author", "fallback_profile",
     "fallback_request", "independent_first", "refusal_fallback_of", "raise_if_refused", "refusal_summary",
-    "resolve_refusal_fallback_models", "unanswered_refusal",
+    "resolve_refusal_fallback_models", "same_model", "unanswered_refusal",
     "with_refusals",
 ]
