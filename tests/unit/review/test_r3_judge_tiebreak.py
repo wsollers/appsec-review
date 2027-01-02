@@ -57,7 +57,7 @@ from tests.config_support import toml_document
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "62a28bfefc56345ffd629c38589845b5b9e3fab3190843f28a6750901a653742"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "ed29dfd53d61dec4640b134a889479bdb25763473c7cc27456c38e7f91b6d1b0"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "4b361ce924ba8eea458bf6a0c26e34c1aa42bb038bd3735e29a0cb930f20974d"
 
 
 def _raw_inference_settings() -> dict:
@@ -238,8 +238,9 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     assert "r3_tiebreak_enabled" not in view["settings"]["roles"]["adjudication_judge"]
     assert semantic_settings_sha256(default_settings) == EXPECTED_CHECKED_IN_SEMANTIC_SHA256
     pre_520_raw = copy.deepcopy(raw)
-    # The first check with its third look, the rating and the reachability questions are newer than that hash; triage.max_leads was still set.
+    # The first check with its second opinion and third look, the rating and the reachability questions are newer than that hash; triage.max_leads was still set.
     del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"], pre_520_raw["models"]["third_look"]
+    del pre_520_raw["models"]["second_opinion"]
     del pre_520_raw["pre_vetting"], pre_520_raw["reach_judgments"]
     pre_520_raw["triage"]["max_leads"] = 5000
     pre_520_raw["routing"]["persona_rule"] = "persona-routing/1"

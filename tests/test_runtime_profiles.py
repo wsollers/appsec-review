@@ -161,6 +161,9 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
         if item["job_id"] == "job_lean_statement_check":  # must not be the model that wrote the statements
             assert actual["provider"] == "copilot-sdk" and actual["model"] != model, item
             continue
+        if item["setting"] == "settings.models.second_opinion":    # must not be the model that gave the first answer
+            assert actual["provider"] == "copilot-sdk" and actual["model"] != model, item
+            continue
         assert (actual["provider"], actual["model"], actual["reasoning"]) == ("copilot-sdk", model, "high"), item
         expected_tokens = (400000, 128000) if (item["job_id"] == "job_independent_review_club" and profile != "copilot-dev-opus-5.5") else (800000, 256000)
         assert (actual["max_input_tokens"], actual["max_output_tokens"]) == expected_tokens, item
@@ -210,7 +213,8 @@ def test_comparison_profile_bytes_and_resolved_identity_are_frozen(tmp_path, pro
     assert record["name"] == profile and record["sha256"] == expected
     assert record["document"] == tomllib.loads(layer.read_text(encoding="utf-8"))
     assert {item["model"] for item in configured_models(json.loads(frozen))
-            if item["job_id"] != "job_lean_statement_check"} == {model}
+            if item["job_id"] != "job_lean_statement_check"
+            and item["setting"] != "settings.models.second_opinion"} == {model}
     run_root = tmp_path / "frozen-run"
     JobRunner(config)._bind_configuration(run_root)
     manifest = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text())

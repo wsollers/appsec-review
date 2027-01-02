@@ -902,6 +902,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             pin_bundle(unit.job.run_root, third_guidance.bundle, files={"prompt.md": third_guidance.text})
             third = {"third_guidance": third_guidance,
                      "third_profile": settings.models[settings.first_check.third_look_profile]}
+        second = {}
+        if settings.first_check.second_opinion_profile:
+            second = {"second_profile": settings.models[settings.first_check.second_opinion_profile]}
         sources = AcceptedLookSources(
             core, settings=settings.first_check, job_id=JOB_ID,
             secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
@@ -911,7 +914,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                guidance=guidance, vetting=unit.job.config.vetting,
                                total=ScoringTotal(unit.job.run_root, settings.first_check.max_questions, unit.job.events.write),
                                on_estimate=lambda estimate: unit.job.events.write(
-                                   "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **third, **turn)
+                                   "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **third, **second, **turn)
 
     def triaged_collection(unit: UnitContext, scope: AcceptedScope):
         """The lead collection with the triage step's assessed severities (the scanner's own when triage is off) and

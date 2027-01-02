@@ -3952,6 +3952,19 @@ max_turns = 1
 timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
+# The other model that is asked when one answer of the first check, its third look or pre_vetting is not enough to set a
+# lead or a claim aside (first_check.second_opinion_profile). Keep it a different model from models.first_check.
+[jobs.job_inference_security_review.settings.models.second_opinion]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "medium"
+max_input_tokens = 128000
+max_output_tokens = 32000
+max_queries = 0
+max_turns = 1
+timeout_seconds = "detailed_model"
+thinking_min_output_tokens = 4096
+
 # Independent verification on a second model (T-5055, owner decision 2026-11-16). With every role on one model,
 # verification.require_distinct_model_for_ship_blocking published every ship-blocking finding as
 # ship_blocking_pending_distinct_verification and the attack-chain weakest-link verifier never launched
@@ -4142,6 +4155,8 @@ max_leads = 60
 # outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more or its rate limit
 # never clears; a refusal, or a limit that passes, is no outage. "" = none. When no model is left and 50 or more leads are
 # open, the job stops, and a restart asks only about those. Fewer open leads are held as not_scored.
+# second_opinion_profile names the model that must agree before a lead is set aside as "does not look real", or by a
+# rating below vetting against a serious report; the same for the claims of pre_vetting. "" = ask the same model again.
 # max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
 # tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
 # without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
@@ -4158,6 +4173,7 @@ admit_true_but_harmless = false
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
+second_opinion_profile = "second_opinion"
 max_unusable_share = 0.1
 max_questions = "all"
 check_admitted = "all"

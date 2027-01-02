@@ -117,12 +117,13 @@ class _Model:
 
 
 def _run(leads, model, *, admitted=None, would_admit=None, sources=None, batch_size=4, shared=None, at_once=1,
-         profile=PROFILE, vetting=None, reference=None, on_estimate=None, total=None, **switches):
+         profile=PROFILE, vetting=None, reference=None, on_estimate=None, total=None,
+         second_profile=None, **switches):
     return run_first_check(
         leads, admitted or {}, would_admit=would_admit, settings=FirstCheckSettings(True, batch_size, **switches),
         profile=profile, infer=model, sources=sources or _Sources(), reference=reference, guidance=GUIDANCE,
         schemas=SCHEMAS, shared=shared, slots=lambda _live, _waiting: at_once, vetting=vetting, on_estimate=on_estimate,
-        total=total)
+        total=total, second_profile=second_profile)
 
 
 def _states(outcome) -> dict[str, str]:
@@ -437,8 +438,9 @@ def test_only_a_look_at_all_of_its_code_sets_a_lead_aside(lines, function, path,
 
     outcome = _run([lead], model, sources=sources, vetting=VETTED)
 
-    assert [stage for stage, _ids in model.asked] == ["first_look", "second_look"]
-    first, second = (request.task_input["sources"]["S1"]["lines"] for request in model.requests)
+    assert [stage for stage, _ids in model.asked] == [
+        "first_look", "second_look", *(["second_look"] if answer == "does_not_look_real" else [])]
+    first, second = (request.task_input["sources"]["S1"]["lines"] for request in model.requests[:2])
     assert len(first) < lines == len(second)
     row = outcome.document["leads"][0]
     assert (row["state"], row["looks"], row["gap"]) == (state, 2, None) and not _goes_on(row)
@@ -548,7 +550,7 @@ def test_the_second_look_is_asked_when_only_it_is_known_to_show_everything() -> 
     model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low")
     row = _run([_lead("lead-0")], model, sources=Sources(), vetting=VETTED, admit_undecided=False).document["leads"][0]
 
-    assert [stage for stage, _ids in model.asked] == ["first_look", "second_look"] and not _goes_on(row)
+    assert [stage for stage, _ids in model.asked] == ["first_look", "second_look", "second_look"] and not _goes_on(row)
 
 
 def test_looks_at_all_of_the_code_that_a_lost_model_leaves_open_stop_the_check() -> None:
@@ -1801,11 +1803,11 @@ def test_a_serious_report_stays_out_as_unreal_only_when_a_second_conversation_sa
 
 
 @pytest.mark.parametrize("lead, options, calls", [
-    (_lead("lead", "medium"), {}, 1),
+    (_lead("lead", "medium"), {}, 2),
     (replace(_lead("lead", "medium"), rule_cwe=("CWE-1", "CWE-2", "CWE-3", "CWE-787")), {"reference": CWE_787}, 2),
     (_lead("lead", "high"), {"admit_not_real": True}, 1),
     (_lead("lead", "high"), {"vetting": None}, 1)])
-def test_one_answer_is_enough_when_nothing_serious_was_reported_or_the_lead_goes_on_anyway(lead, options, calls) -> None:
+def test_one_answer_that_a_lead_is_not_real_is_enough_only_when_the_lead_goes_on_anyway(lead, options, calls) -> None:
     model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "high")
 
     outcome = _run([lead], model, **{"vetting": VETTED, **options})
@@ -1814,10 +1816,78 @@ def test_one_answer_is_enough_when_nothing_serious_was_reported_or_the_lead_goes
     assert len(model.asked) == calls and outcome.document["counts"]["not_real_confirmed"] == calls - 1
 
 
+OPINION = replace(PROFILE, model="claude-sonnet-5-5")
+TWO_MODELS = {"vetting": VETTED, "second_opinion_profile": "second_opinion", "second_profile": OPINION}
+
+
+@pytest.mark.parametrize("second, state, outcome, answered_by", [
+    ("does_not_look_real", "does_not_look_real", "confirmed", OPINION.model),
+    ("looks_real", "looks_real", "disputed", PROFILE.model),
+    (None, "unchecked", "missing", None), ("refused", "unchecked", "missing", None)])
+def test_a_lead_is_set_aside_as_unreal_only_when_the_other_model_says_so_too(second, state, outcome, answered_by) -> None:
+    model = _Model(lambda *_args: "does_not_look_real", again=lambda *_args: second)
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        if second == "refused" and "copy" in request.task_input:
+            raise ProviderError("no", code="content_filter")
+        return model(request, timeout_seconds=timeout_seconds)
+
+    checked = _run([_lead("lead", "medium")], infer, **TWO_MODELS)
+
+    row = _rows(checked)["lead"]
+    assert (row["state"], row["not_real"]["outcome"]) == (state, outcome)
+    assert (row["not_real"]["other_answer"] or {}).get("answered_by") == answered_by
+    assert _goes_on(row) is (state != "does_not_look_real") and len(checked.gaps) == (state == "unchecked")
+    assert {request.model for request in model.requests if "copy" not in request.task_input} == {PROFILE.model}
+    assert {request.model for request in model.requests if "copy" in request.task_input} == (
+        set() if second == "refused" else {OPINION.model})
+    assert checked.document["second_opinion_profile"]["model"] == OPINION.model
+
+
+@pytest.mark.parametrize("profile, opinion, stand_in, state", [
+    (PROFILE, replace(HYDROGEN, model="gemini-4-neon"), PROFILE.model, "unchecked"),
+    (HYDROGEN, replace(HYDROGEN, model="gemini-4-neon"), PROFILE.model, "does_not_look_real"),
+    # One model under the two spellings that the providers use.
+    (replace(PROFILE, model="claude-haiku-5-5"), OPINION, "claude-haiku-5.5", "unchecked")])
+def test_a_stand_in_for_a_refusal_that_is_the_first_model_gives_no_second_opinion(
+        profile, opinion, stand_in, state, monkeypatch) -> None:
+    monkeypatch.setattr("appsec_review.inference.refusal_fallback.resolve_refusal_fallback_models",
+                        lambda *_args, **_options: (stand_in,))
+    model = _Model(lambda *_args: "does_not_look_real")
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        if request.model == opinion.model:
+            raise ProviderError("no", code="content_filter")
+        return model(request, timeout_seconds=timeout_seconds)
+
+    row = _rows(_run([_lead("lead", "medium")], infer, **{**TWO_MODELS, "profile": profile, "second_profile": opinion}))["lead"]
+
+    assert [request.model for request in model.requests] == [profile.model, stand_in]
+    assert row["state"] == state
+    if state == "unchecked":
+        assert row["not_real"]["outcome"] == "missing" and profile.model in str(row)
+
+
+def test_a_restart_with_another_model_for_second_opinions_drops_the_stored_ones_of_the_first_model(tmp_path) -> None:
+    shared, models = _shared(tmp_path), []
+
+    def check(**options: Any) -> dict[str, Any]:
+        model = _Model(lambda *_args: "does_not_look_real", again=YES if options else None)
+        row = _rows(_run([_lead("lead", "medium")], model, shared=shared, **{"vetting": VETTED, **options}))["lead"]
+        models.append([request.model for request in model.requests])
+        return row
+
+    with publication_scope_for_owner(shared):
+        states = [check()["state"], check(**TWO_MODELS)["state"], check(**TWO_MODELS)["state"]]
+
+    assert models == [[PROFILE.model, PROFILE.model], [OPINION.model], []]
+    assert states == ["does_not_look_real", "looks_real", "looks_real"]
+
+
 @pytest.mark.parametrize("answer", ["looks_real", "does_not_look_real"])
-@pytest.mark.parametrize("tag, asked", [("high", 2), ("medium", 1), (None, 1)])
-def test_a_high_cert_severity_asks_for_a_second_opinion_on_a_codeql_lead_without_a_cwe(
-        answer, tag, asked) -> None:
+@pytest.mark.parametrize("tag", ["high", "medium", None])
+def test_a_high_cert_severity_asks_for_a_second_opinion_on_a_codeql_lead_without_a_cwe(answer, tag) -> None:
+    asked = 2 if tag == "high" or answer == "does_not_look_real" else 1
     lead = replace(_lead("lead", "medium"), family="codeql", scanner="tool-codeql",
                    rule_id="cpp/cert/rule", rule_cwe=(), rule_author_severity_tag=tag)
     model = _Model(lambda *_args: answer, lambda *_args: "medium")
@@ -1827,8 +1897,9 @@ def test_a_high_cert_severity_asks_for_a_second_opinion_on_a_codeql_lead_without
     row, source = _rows(outcome)["lead"], outcome.document["sources"]["tool-codeql"]
     assert row["state"] == ("rated_below_vetting" if answer == "looks_real" else answer)
     assert len(model.asked) == asked
-    assert (outcome.document["estimate"]["second_opinions_at_most"] == source["second_opinions"]
-            == source["second_opinions_by_cert_severity"] == asked - 1)
+    assert outcome.document["estimate"]["second_opinions_at_most"] == 1
+    assert source["second_opinions"] == asked - 1
+    assert source["second_opinions_by_cert_severity"] == int(tag == "high" and answer == "looks_real")
     assert "cert/severity" not in str([request.task_input for request in model.requests])
 
 
@@ -2017,8 +2088,8 @@ def test_the_size_of_the_work_is_announced_before_the_first_question() -> None:
                    admitted={"a": ["reported_severity"], "b": ["reported_severity"]}, vetting=VETTED,
                    on_estimate=lambda estimate: seen.append((len(model.asked), dict(estimate))))
 
-    assert seen == [(0, {"leads": 3, "rated_by_cvss": 0, "issues": 3, "stored_answers": 0, "second_opinions_at_most": 2,
-                         "questions_at_most": 5, "calls": 2, "calls_at_most": 3})]
+    assert seen == [(0, {"leads": 3, "rated_by_cvss": 0, "issues": 3, "stored_answers": 0, "second_opinions_at_most": 3,
+                         "questions_at_most": 6, "calls": 2, "calls_at_most": 4})]
     assert outcome.document["estimate"] == seen[0][1] and len(model.asked) == 3
 
 
@@ -2034,13 +2105,13 @@ def test_the_leads_count_with_the_other_questions_of_the_run_and_a_restart_count
         return model.asked, outcome.document["estimate"]
 
     with publication_scope_for_owner(shared):
-        with pytest.raises(ScoringLimitError, match=r"up to 6 .*\(claims of the club: 1; leads of the tools: 5\)"):
-            check(5)
-        asked, estimate = check(6)
+        with pytest.raises(ScoringLimitError, match=r"up to 7 .*\(claims of the club: 1; leads of the tools: 6\)"):
+            check(6)
+        asked, estimate = check(7)
         again, later = check(1)         # nothing is left to ask, so no limit is too low
 
     assert asked == [("first_look", ("a", "b", "c")), ("first_look", ("a", "b"))]
-    assert (again, estimate["run_questions_at_most"], later["run_questions_at_most"]) == ([], 6, 6)
+    assert (again, estimate["run_questions_at_most"], later["run_questions_at_most"]) == ([], 7, 6)
     with pytest.raises(ValueError, match="needs the count of the whole run"):
         _run(leads, _Model(YES), max_questions=6)
 

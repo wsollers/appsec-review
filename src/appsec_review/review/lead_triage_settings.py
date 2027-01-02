@@ -196,6 +196,10 @@ class FirstCheckSettings:
     ``outage_fallback_model`` answers the remaining leads when the profile's model cannot be reached any more, with the
     profile's other values. Empty means none: the job stops then.
 
+    ``second_opinion_profile`` names the model profile that is asked when one answer is not enough: for every "does not
+    look real" and for a rating below ``job.vetting`` against a serious report, of leads and claims. It should be another
+    model than the one of ``model_profile``. Empty asks that one again.
+
     ``check_admitted`` names the leads that admission takes and that are checked first all the same: ``none``,
     ``assessed`` (those taken only for their assessed severity, whose scanner reported a known, lower one) or ``all``
     (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
@@ -229,6 +233,7 @@ class FirstCheckSettings:
     admit_true_but_harmless: bool = False
     admit_not_real: bool = False
     outage_fallback_model: str = ""
+    second_opinion_profile: str = ""
     check_admitted: str = "none"
     max_unusable_share: float = 1.0
     max_questions: CountLimit = ALL
@@ -262,6 +267,9 @@ class FirstCheckSettings:
             raise ValueError("first_check.model_profile is invalid")
         if not isinstance(self.third_look_profile, str) or not _PROFILE.fullmatch(self.third_look_profile):
             raise ValueError("first_check.third_look_profile is invalid")
+        if not isinstance(self.second_opinion_profile, str) or (
+                self.second_opinion_profile and not _PROFILE.fullmatch(self.second_opinion_profile)):
+            raise ValueError("first_check.second_opinion_profile is invalid")
         if self.third_look_undecided not in THIRD_LOOK_UNDECIDED:
             raise ValueError(f"first_check.third_look_undecided must be one of {', '.join(THIRD_LOOK_UNDECIDED)}")
         if not isinstance(self.outage_fallback_model, str) or not _OPTIONAL_MODEL.fullmatch(self.outage_fallback_model):
@@ -291,7 +299,8 @@ class FirstCheckSettings:
 class PreVettingSettings:
     """``settings.pre_vetting``: the quick questions about a candidate before it is vetted (``review.pre_vetting``).
 
-    ``first_check.outage_fallback_model`` also stands in for this profile's model when it cannot be reached.
+    ``first_check.outage_fallback_model`` also stands in for this profile's model when it cannot be reached, and
+    ``first_check.second_opinion_profile`` gives the second opinions here too.
     """
 
     model_profile: str = "first_check"

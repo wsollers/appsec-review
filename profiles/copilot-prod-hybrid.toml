@@ -122,6 +122,13 @@ model = "claude-haiku-5.5"
 provider = "copilot-sdk"
 model = "claude-haiku-5.5"
 
+[jobs.job_inference_security_review.settings.models.second_opinion]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+
 [jobs.job_inference_security_review.settings.models.planner]
 provider = "copilot-sdk"
 model = "gemini-4-neon"

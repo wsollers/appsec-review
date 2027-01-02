@@ -367,7 +367,8 @@ def test_checked_in_wsollers1_capacity_overlay_and_copilot_carbon_prod_profile()
         for part in entry["setting"].split("."):
             model_cfg = model_cfg[part]
         assert entry["provider"] == model_cfg["provider"] == "copilot-sdk"
-        if entry["setting"] == "settings.models.third_look":    # has its own model in every profile
+        # These have their own model in every profile.
+        if entry["setting"] in {"settings.models.third_look", "settings.models.second_opinion"}:
             continue
         # The first check of the leads left out stays on a cheap model in every profile.
         if entry["setting"] == "settings.models.first_check":
@@ -725,7 +726,8 @@ def test_ship_block_and_verification_default_to_the_recorded_decisions(tmp_path:
     # no claims) is the other frontier-model profile; analysts, hunters, refuters and judge stay on default.
     assert {name: profile.model for name, profile in settings.models.items()} == {
         "default": "claude-haiku-5-5", "triage": "claude-haiku-5-5", "first_check": "claude-haiku-5-5",
-        "third_look": "claude-haiku-5-5", "verifier": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5"}
+        "third_look": "claude-haiku-5-5", "second_opinion": "claude-sonnet-5-5", "verifier": "claude-sonnet-5-5",
+        "planner": "claude-sonnet-5-5"}
     record = settings.verifier_distinctness()
     assert record["distinct"] is True and record["warning"] is None
     # Omitting both tables keeps the same defaults.
@@ -912,6 +914,15 @@ def test_lead_admission_basis_is_closed_and_defaults_to_either(tmp_path: Path) -
     assert _settings(omitted).lanes.lead_admission_basis == "either"
     with pytest.raises(ValueError, match="lead_admission_basis must be one of"):
         _variant(tmp_path / "bad", ('lead_admission_basis = "either"', "lead_admission_basis = true"))
+
+
+def test_the_model_for_second_opinions_must_be_configured_and_gets_no_retrieval(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="first_check.second_opinion_profile names an unconfigured model profile: nowhere"):
+        _variant(tmp_path / "missing", ('second_opinion_profile = "second_opinion"', 'second_opinion_profile = "nowhere"'))
+    table = (ROOT / "appsec-review.toml").read_text(encoding="utf-8").split(f"{SECTION}.models.second_opinion]", 1)[1]
+    table = table.split("\n\n", 1)[0]
+    with pytest.raises(ValueError, match="models.second_opinion.max_queries must be 0"):
+        _variant(tmp_path / "queries", (table, table.replace("max_queries = 0", "max_queries = 4")))
 
 
 def test_hunting_settings_are_typed_semantic_and_bound_to_a_tool_free_planner_profile(tmp_path: Path) -> None:

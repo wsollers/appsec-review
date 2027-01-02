@@ -389,6 +389,7 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
         ("check_admitted", "coverage")]
     for name, first, value in (("admit_true_but_harmless", True, False), ("admit_not_real", False, True),
                                ("outage_fallback_model", "", "claude-haiku-5.5"), ("check_admitted", "none", "assessed"),
+                               ("second_opinion_profile", "", "second_opinion"),
                                ("max_unusable_share", 1.0, 0.2), ("max_questions", "all", 100)):
         first_check[name] = first
         earlier, changed = deepcopy(after), deepcopy(after)

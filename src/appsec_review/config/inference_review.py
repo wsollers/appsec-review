@@ -776,7 +776,7 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     if "first_check" in document:
         for name in ("max_unusable_share", "max_questions"):    # they stop the job, and change no result
             del document["first_check"][name]
-        for name in ("admit_not_real", "outage_fallback_model"):
+        for name in ("admit_not_real", "outage_fallback_model", "second_opinion_profile"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]
         if not settings.first_check.max_setup_bytes:
@@ -1240,6 +1240,11 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         if models[name].max_queries != 0:
             raise ValueError(f"{_PREFIX}.models.{name}.max_queries must be 0: the third look asks for source in its "
                              "answer")
+    if first_check.enabled and (name := first_check.second_opinion_profile):
+        if name not in models:
+            raise ValueError(f"{_PREFIX}.first_check.second_opinion_profile names an unconfigured model profile: {name}")
+        if models[name].max_queries != 0:
+            raise ValueError(f"{_PREFIX}.models.{name}.max_queries must be 0: a second opinion grants no retrieval")
     pre_vetting = PreVettingSettings.from_mapping(settings.get("pre_vetting"), f"{_PREFIX}.pre_vetting")
     if "pre_vetting" in settings:
         if pre_vetting.model_profile not in models:

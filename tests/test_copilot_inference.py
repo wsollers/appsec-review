@@ -195,7 +195,8 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         original = before["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             settings, original = settings[key], original[key]
-        quick_look = item["setting"] in {"settings.models.first_check", "settings.models.third_look"}
+        quick_look = item["setting"] in {
+            "settings.models.first_check", "settings.models.third_look", "settings.models.second_opinion"}
         expected_in, expected_out = (
             (200000, 64000) if item["job_id"] == "job_independent_review_club"
             else (128000, 32000) if quick_look else (800000, 256000)
@@ -371,7 +372,8 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
         model = after["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             model = model[key]
-        if item["setting"] == "settings.models.third_look":     # has its own model in every tier
+        # These have their own model in every tier.
+        if item["setting"] in {"settings.models.third_look", "settings.models.second_opinion"}:
             assert item["provider"] == "copilot-sdk"
             continue
         if item["setting"] == "settings.models.first_check":  # stays on the cheap model in every tier
@@ -422,8 +424,8 @@ def test_production_verification_requires_every_model_without_inference(sdk, mon
         lambda doc: [m for m in orig_configured(doc) if m["provider"] == "copilot-sdk"],
     )
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-prod")
-    sdk.models = ["claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5"]
-    assert copilot_sdk.verify()["models"] == ["claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5.5"]
+    sdk.models = ["claude-sonnet-5.5", "claude-opus-5.5", "gemini-4-neon", "claude-haiku-5.5"]
+    assert copilot_sdk.verify()["models"] == ["claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5.5", "gemini-4-neon"]
     assert sdk.options is None
     sdk.models.remove("claude-opus-5.5")
     with pytest.raises(RuntimeError, match="claude-opus-5.5"):
@@ -727,16 +729,17 @@ def test_tools_and_oversized_output_are_rejected(sdk):
     assert len(error.value.rejected_output) == 131072
 
 
-@pytest.mark.parametrize("profile,model", [
-    pytest.param("copilot-dev-astra-6.2", "gpt-6.2-astra", id="astra"),
-    pytest.param("copilot-dev-gemini", "gemini-4-carbon", id="gemini"),
-    pytest.param("copilot-dev-opus-5.5", "claude-opus-5.5", id="opus"),
+@pytest.mark.parametrize("profile,model,second", [
+    pytest.param("copilot-dev-astra-6.2", "gpt-6.2-astra", "gemini-4-carbon", id="astra"),
+    pytest.param("copilot-dev-gemini", "gemini-4-carbon", "claude-opus-5.5", id="gemini"),
+    pytest.param("copilot-dev-opus-5.5", "claude-opus-5.5", "gemini-4-carbon", id="opus"),
 ])
-def test_verification_uses_selected_configuration_without_inference(sdk, monkeypatch, profile, model):
+def test_verification_uses_selected_configuration_without_inference(sdk, monkeypatch, profile, model, second):
+    names = sorted([model, second])
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-dev")
-    sdk.models = [model]
+    sdk.models = names
     sdk.reasoning = ["low", "medium", "high"]
-    assert copilot_sdk.verify(profile)["models"] == [model]
+    assert copilot_sdk.verify(profile)["models"] == names
     assert sdk.options is None
     sdk.policy = "disabled"
     with pytest.raises(RuntimeError, match="unavailable"):
@@ -761,8 +764,8 @@ def test_verification_refuses_any_inherited_non_copilot_model_before_catalog_acc
 ])
 def test_uniform_production_verification_checks_model_without_inference(sdk, monkeypatch, profile, model):
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-dev")
-    # Every production profile gives the leads their first check on the small model.
-    names = sorted([model, "claude-haiku-5.5"])
+    # Every production profile gives the leads their first check on the small model, and a second opinion on another one.
+    names = sorted([model, "claude-haiku-5.5", "gemini-4-neon"])
     sdk.models = names
     sdk.reasoning = ["low", "medium", "high"]
     assert copilot_sdk.verify(profile) == {
