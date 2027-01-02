@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.config import VettingSettings
 from appsec_review.reporting import _tracker_common
+from appsec_review.reporting._critical_sast_tracker import is_noise_scanner_rule
 from appsec_review.reporting.live_issue_trackers import (
     CRITICAL_SAST_HTML_NAME,
     CRITICAL_SAST_JSON_NAME,
@@ -607,6 +608,14 @@ def test_a_lead_that_a_single_verifier_leaves_open_is_undetermined(
     assert (info.status, info.verifier_disposition) == (status, stance)
     assert "the loader rejects it" in info.rationale
     assert ("src/load.cpp:7 in LoadImage" in " ".join(info.gaps)) is ("unread" in limits)
+
+
+@pytest.mark.parametrize("scanner", ["cppcheck", "tool-cppcheck"])
+def test_a_scanner_that_could_not_parse_a_file_reports_no_issue(scanner: str) -> None:
+    assert is_noise_scanner_rule(scanner, "unknownMacro", category="error")
+    assert is_noise_scanner_rule(scanner, "internalAstError", category="error")
+    assert not is_noise_scanner_rule(scanner, "arrayIndexOutOfBounds", category="error")
+    assert not is_noise_scanner_rule("semgrep", "unknownMacro", category="error")
 
 
 def test_critical_sast_strict_noise_exclusion_deduplication_and_status_transitions(tmp_path: Path) -> None:

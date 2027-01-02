@@ -57832,7 +57832,7 @@
     "src/appsec_review/reachability/unread_files.py": "5daacce3ee2f9dfac58bfbdf454d6fadc9a903a47576b654179023998177d2d8",
     "src/appsec_review/reporting/__init__.py": "40cefcd46707e5775d9ec3eb3784ba305d443b202510506f8e47e636058e908b",
     "src/appsec_review/reporting/__main__.py": "c2a50e375f1cf7d1655c2864323bc40f5467425b189d329fb321054e0ea621dd",
-    "src/appsec_review/reporting/_critical_sast_tracker.py": "6a09a01a50d527aff32c2a24b85036f0b75668ad96bcae7f532b9e8ff4381a3b",
+    "src/appsec_review/reporting/_critical_sast_tracker.py": "2fc2bb1de4f4272f26da0f9bf0b28ec72cc6abb4b9231402dd754ff5e8725d42",
     "src/appsec_review/reporting/_hunt_blind_tracker.py": "2bd5e0a9b57c6358cdfe395aa0636318154eca2e33a1bd963ef8e4ad0d81b4aa",
     "src/appsec_review/reporting/_lead_decisions.py": "78588d4ebdad43582adb53a658c074d0d483a933a58664eaaa7a48ede10b7505",
     "src/appsec_review/reporting/_tracker_common.py": "cc23ffff4f5e4e50c5fdcfc129160b6ffdf27c2e62e398a40f41a363f54a4723",

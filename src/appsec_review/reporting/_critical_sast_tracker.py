@@ -11,6 +11,7 @@ from typing import Any
 
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.issue_stream import lead_rows_file
+from appsec_review.review.lead_families import BUILTIN_STYLISTIC_CLASSES
 from appsec_review.review.risk_exceptions import keep_dependencies, keep_hits
 
 from ._lead_decisions import HIGH_AND_ABOVE, LeadDecision, lead_decisions, most_open
@@ -342,6 +343,9 @@ def is_noise_scanner_rule(
     if sc in _EXCLUDED_SCANNERS or sc_base in _EXCLUDED_SCANNERS:
         return True
     if rid.startswith(("TM.", "ASVS:")):
+        return True
+    # The review never takes these for leads, so nothing would ever decide them here.
+    if any(item.matches(name, None, rid) for item in BUILTIN_STYLISTIC_CLASSES for name in {sc, f"tool-{sc_base}"}):
         return True
     if cat_low in {"shell_lint", "config_lint", "style", "maintainability"}:
         return True
