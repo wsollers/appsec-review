@@ -396,7 +396,7 @@ def test_review_scope_takes_file_owners_from_the_tagging_documents(_index_templa
         "schema": "appsec-review/tag-scope/3", "target_snapshot": before.target_snapshot,
         "project": {"logical_id": "p"},
         "components": [{"component_id": item.component_id, "logical_id": item.identity, "root": item.root,
-                        "manifest": None, "ecosystem": None} for item in before.components],
+                        "manifest": f"{item.root}/project", "ecosystem": None} for item in before.components],
         "ownership_rules": ownership_rules(),
         "project_sources": ProjectListing({path: ("component:0001",)}, frozenset({"component:0001"})).record(),
     }), encoding="utf-8")
