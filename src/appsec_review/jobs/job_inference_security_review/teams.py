@@ -234,8 +234,8 @@ from appsec_review.review.packages import (
     DEFAULT_SCA_PERSONA,
     SCA_TIER_LIBRARY_LINKED,
     SCA_TIER_SYMBOL_REACHABLE,
-    resolve_sca_review_lens,
     loaded_document,
+    resolve_sca_review_lens,
 )
 from appsec_review.review.request_store import RequestStore
 from appsec_review.review.streaming_pipeline import (
@@ -3392,8 +3392,8 @@ def _unlaunched_red_cell(
     manifest_sha256 = (
         getattr(getattr(ctx, "core", None), "manifest_sha256", None)
         or (
-            str(document["manifest_sha256"])
-            if document.get("manifest_sha256")
+            str(work.document["manifest_sha256"])
+            if isinstance(work.document, Mapping) and work.document.get("manifest_sha256")
             else None
         )
         or "0" * 64

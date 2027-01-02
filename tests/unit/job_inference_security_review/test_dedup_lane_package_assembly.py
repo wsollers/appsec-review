@@ -4,15 +4,18 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import gc
+import hashlib
 import json
 import multiprocessing
 import os
 from pathlib import Path
 import shutil
 import signal
+import sys
 import threading
 import time
-from types import SimpleNamespace
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,7 +30,7 @@ from appsec_review.review import hunt_plan, packages as packages_mod
 from appsec_review.review.lead_first_check import first_check_states
 from appsec_review.review.lead_triage import assessments_from_document
 from appsec_review.review.lead_families import collect_leads
-from appsec_review.review.models import Lane
+from appsec_review.review.models import IntegrityError, Lane
 from appsec_review.review.packages import (
     PackageSettings,
     assemble_packages as real_assemble_packages,
@@ -526,6 +529,83 @@ def test_hunt_packages_name_their_unit_context_and_readers_load_it_once(
     read.clear()
     assert job_mod.package_entities(job_ctx.run_root, document) == expected
     assert sorted(read) == sorted(units)
+
+
+def _bytes_held(value: Any) -> int:
+    """Everything reachable from ``value`` except code, as a size."""
+    seen: dict[int, Any] = {}
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if id(item) in seen or isinstance(item, (type, ModuleType, FunctionType)):
+            continue
+        seen[id(item)] = item
+        waiting.extend(gc.get_referents(item))
+    return sum(map(sys.getsizeof, seen.values()))
+
+
+def test_a_published_assembly_is_read_when_used_and_not_held(_pre_assembly_template, tmp_path: Path) -> None:
+    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path, attempt_id="attempt_0009")
+    result = _run_unit(job, job_ctx, "packages.assemble_hunt_packages", dict(outputs))
+    document = _read(job_ctx.run_root, result["artifact"])
+    manifest_path = job_ctx.run_root / document["package_manifest"]["path"]
+
+    assembly = job_mod._load_published_assembly(manifest_path, run_root=job_ctx.run_root)
+    assert assembly.manifest == json.loads(manifest_path.read_bytes())
+    assert [package.entry() for package in assembly.packages] == assembly.manifest["packages"]
+    assert [context.entry() for context in assembly.unit_contexts] == assembly.manifest["unit_contexts"]
+    for package in assembly.packages:
+        path = manifest_path.parent / "packages" / f"{package.package_id}.json"
+        assert package.resolved() == packages_mod.resolve_package_document(path)
+
+    works = job_mod.package_works(job_ctx.run_root, document)
+    before = _bytes_held(works)
+    for work in works:
+        assert packages_mod.loaded_document(work.document) == packages_mod.resolve_package_document(
+            job_ctx.run_root / next(row["path"] for row in document["packages"] if row["package_id"] == work.package_id))
+    cache = works[0].document._cache
+    cache._documents.clear()
+    cache._contexts._documents.clear()
+    assert _bytes_held(works) <= before + 4096
+
+
+def test_a_package_or_unit_context_changed_after_assembly_is_refused_when_used(
+    _pre_assembly_template, tmp_path: Path
+) -> None:
+    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path, attempt_id="attempt_0010")
+    result = _run_unit(job, job_ctx, "packages.assemble_hunt_packages", dict(outputs))
+    document = _read(job_ctx.run_root, result["artifact"])
+    row = document["packages"][0]
+    package = job_ctx.run_root / row["path"]
+    context = package.parent.parent / row["unit_context"]["path"]
+    for path in (package, context):
+        [work] = job_mod.package_works(job_ctx.run_root, {**document, "packages": [row]})
+        body = path.read_bytes()
+        path.chmod(0o600)
+        path.write_bytes(body + b" ")
+        with pytest.raises(IntegrityError):
+            packages_mod.loaded_document(work.document)
+        path.write_bytes(body)
+        assert packages_mod.loaded_document(work.document)["package_id"] == row["package_id"]
+
+
+def test_reading_many_packages_keeps_only_the_last_few(tmp_path: Path) -> None:
+    def stored(folder: str, document: dict[str, Any]) -> tuple[Path, str, int]:
+        body = json.dumps(document).encode()
+        sha256 = hashlib.sha256(body).hexdigest()
+        path = tmp_path / folder / f"{sha256}.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(body)
+        return path, sha256, len(body)
+
+    cache = packages_mod.PackageDocumentCache(limit=3)
+    documents = []
+    for index in range(12):
+        path, sha256, _size = stored("packages", {"package_id": f"p{index}", "number": index})
+        documents.append(packages_mod.PackageDocument(f"p{index}", path, sha256, None, cache))
+    assert [document["number"] for document in documents] == list(range(12))
+    assert [held["number"] for held in cache._documents.values()] == [9, 10, 11]
+    assert [document["number"] for document in documents] == list(range(12))
 
 
 def test_cross_instance_stamp_reuses_published_assembly_across_subprocesses(
