@@ -1446,8 +1446,8 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 ### `club_verification`
 
-1. In `club_verification.verify_propositions`, start once every lead is rated and both lanes have their packages, beside
-   `lead_review.teams` and `hunt_review.teams`, when `job_independent_review_club` published
+1. In `club_verification.verify_propositions`, start once every lead is rated, while the packages are still
+   being built and beside `lead_review.teams` and `hunt_review.teams`, when `job_independent_review_club` published
    `verifier_handoffs`, `club_board_and_coverage`, and `club_accounting_and_metrics`.
 2. Evaluate every `NeutralVerifierProposition` in parallel fresh blinded `independent_verifier`
    sessions (`independent-club-verifier-bridge/1`) using the shared SAST-blind
@@ -1566,8 +1566,7 @@ flowchart LR
   job["job_inference_security_review"] --> scope["scope.accept_manifest / scope.assemble_scope"]
   indexes["jobs/<upstream>/*/current/out/ (SQLite shards)"] --> scope
   club["jobs/job_independent_review_club/*/current/out/ (optional)"] --> bridge["club_verification.verify_propositions: parallel blind verifier + SAST-blind reanalysis"]
-  lp --> bridge
-  hp --> bridge
+  triage --> bridge
   scope --> triage["triage.lead_severity: parallel severity triage + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts, then first check"]
   triage --> plan["packages.plan_hunt_campaign: unclamped multi-wave plan or rank fallback"]
   plan --> lp["packages.assemble_lead_packages (max_leads_per_package=16)"]

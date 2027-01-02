@@ -3666,7 +3666,8 @@ class _Assembler:
         self.tag_reach: dict[str, str | tuple[tuple[str, int, int], ...]] = {}
         # What the context documents say about an entry besides its identity, and the entries as they are listed.
         self.entry_names: dict[str, dict[str, Any]] = {}
-        self.listed_entries: dict[tuple[str, str], dict[str, Any]] = {}
+        self.stored_names: dict[tuple[str, str], dict[str, Any]] = {}
+        self.listed_entries: dict[tuple[str, str, str | None], dict[str, Any]] = {}
         self.tags_on_tool_results: set[str] = set()
         # Collation facets (T-5008) by subject logical id, path and component id: tag, basis, ids.
         self.facet_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -4392,31 +4393,44 @@ class _Assembler:
         """The entries as a context document lists them: with the tag or name and the place the index has for each,
         so that a reader can tell what an entry is and whether it is about its own code."""
         unknown: dict[str, set[str]] = defaultdict(set)
+        held_by: dict[str, str | None] = {}
         for entry in entries:
-            if entry.shard_sha256 is not None and entry.id not in self.entry_names:
-                unknown[entry.shard_sha256].add(entry.id)
+            # An entry that doesn't say which shard holds it is looked up where the graph has it. What an entry is
+            # called never depends on the documents listed before, so every process writes the same one.
+            shard_sha256 = entry.shard_sha256
+            if shard_sha256 is None and (fact := self.graph.facts.get(entry.id)) is not None:
+                shard_sha256 = fact.shard_sha256
+            if shard_sha256 is not None or entry.id not in held_by:
+                held_by[entry.id] = shard_sha256
+        for identity, shard_sha256 in held_by.items():
+            if (shard_sha256 is not None and identity not in self.entry_names
+                    and (shard_sha256, identity) not in self.stored_names):
+                unknown[shard_sha256].add(identity)
         if unknown:
             store = self.scope.store
             for shard in self.scope.shards:
                 identities = unknown.get(str(shard["sha256"]))
                 if not identities:
                     continue
-                self.entry_names.update((identity, {}) for identity in identities)
+                self.stored_names.update(((str(shard["sha256"]), identity), {}) for identity in identities)
                 for row in store.names(shard, identities):
                     place = _place(row)
                     named = isinstance(row["name"], str) and row["name"] and row["name"] != place.get("path")
-                    self.entry_names[row["identity"]] = {**({"name": row["name"]} if named else {}), **place}
+                    self.stored_names[str(shard["sha256"]), row["identity"]] = {
+                        **({"name": row["name"]} if named else {}), **place}
         listed = []
         for entry in entries:
             # Where a scanner reported something is not told to a hunter that works without the scanners' results.
-            names = {} if scanner_blind and entry.id in self.tags_on_tool_results else self.entry_names.get(entry.id, {})
+            shard_sha256 = held_by[entry.id]
+            names = ({} if scanner_blind and entry.id in self.tags_on_tool_results
+                     else self.entry_names.get(entry.id) or self.stored_names.get((shard_sha256 or "", entry.id), {}))
             if entry.control_assessment is not None or not names:
                 listed.append({**_context_entry_record(entry, control_tier), **names})
                 continue
             # The same entry is in the context of many units: one record serves them all.
-            record = self.listed_entries.get((entry.id, entry.role))
+            record = self.listed_entries.get((entry.id, entry.role, shard_sha256))
             if record is None:
-                record = self.listed_entries[entry.id, entry.role] = {**entry.record(), **names}
+                record = self.listed_entries[entry.id, entry.role, shard_sha256] = {**entry.record(), **names}
             listed.append(record)
         return listed
 

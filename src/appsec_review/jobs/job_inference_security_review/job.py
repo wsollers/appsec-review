@@ -2197,8 +2197,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
         return preverify_out
 
-    # Nothing starts paying for a full review before every lead is rated and both lanes have their packages. That
-    # includes the club's claims: two verifiers look at each, so they cost more than all the ratings together.
+    # No full review starts before every lead is rated. The club's claims need no packages, so their two verifiers
+    # start then, while the packages are still being built.
     assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
         Unit("scope.accept_manifest", accept),
@@ -2209,7 +2209,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
         Unit("lead_review.teams", review(Lane.LEAD), assembled),
         Unit("hunt_review.teams", review(Lane.HUNT), assembled),
-        Unit("club_verification.verify_propositions", verify_club_propositions, assembled),
+        Unit("club_verification.verify_propositions", verify_club_propositions, ("triage.lead_severity",)),
         Unit("merge.claims", merge, ("lead_review.teams", "hunt_review.teams")),
         Unit("adjudicate.apply_policy", adjudicate_unit, ("merge.claims",)),
         Unit("scoring.score_claims", score, ("adjudicate.apply_policy",)),

@@ -129,6 +129,27 @@ def test_a_hunter_without_scanner_results_is_not_told_where_a_scanner_reported_s
     assert all(row["tag"] and row["path"] for row in assembler.listed_context(entries))
 
 
+@pytest.mark.parametrize("first", ["without", "other"])
+def test_an_entry_is_listed_with_its_name_whatever_was_listed_before(accepted, first) -> None:
+    """One process lists the entry first without its shard or under another one, another process lists it alone."""
+    scope, settings = accept_manifest(accepted.run_root), PackageSettings()
+    leads = collect_leads(scope)
+    alone, later = (_Assembler(scope, settings, leads) for _ in range(2))
+    fact = min((fact for fact in alone.graph.facts.values() if fact.kind == "sink_site" and fact.path),
+               key=lambda item: item.identity)
+    entry = context_entry(fact.identity, "sink_site", fact.shard_sha256)
+    other = next(str(shard["sha256"]) for shard in scope.shards if shard["sha256"] != fact.shard_sha256)
+    before = context_entry(fact.identity, "sink_site", None if first == "without" else other)
+
+    later.listed_context([before])
+    [listed] = later.listed_context([entry])
+
+    assert listed["path"] == fact.path
+    assert listed == alone.listed_context([entry])[0]
+    [without] = later.listed_context([context_entry(fact.identity, "sink_site")])
+    assert without["path"] == fact.path
+
+
 def test_routing_reads_every_tag_component_and_build_unit_of_a_shortened_package(accepted, whole, shortened) -> None:
     core = RetrievalCore(accepted.runs_dir, accepted.run_id)
     names = {row["identity"]: row["payload"]["tag"] for row in core.find(kind="tag_assignment", limit=100)["results"]}

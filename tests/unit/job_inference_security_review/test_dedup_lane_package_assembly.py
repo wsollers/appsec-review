@@ -265,14 +265,15 @@ def _direct_reference_assembly(job_ctx: JobContext, settings: Any, pre_outputs: 
     return assembly, ref_manifest, reference
 
 
-def test_no_paid_review_starts_before_both_lanes_have_their_packages() -> None:
+def test_no_lane_review_starts_before_both_lanes_have_their_packages() -> None:
     job = build_job(infer=ScriptedInfer({"ids": {}}), repository_root=ROOT)
-    paid = ("lead_review.teams", "hunt_review.teams", "club_verification.verify_propositions")
-    reviews = {unit.unit_id: set(unit.dependencies) for unit in job.units if unit.unit_id in paid}
+    both = {"packages.assemble_lead_packages", "packages.assemble_hunt_packages"}
+    needs = {unit.unit_id: set(unit.dependencies) for unit in job.units}
 
-    assert set(reviews) == set(paid)
-    assert all(needs == {"packages.assemble_lead_packages", "packages.assemble_hunt_packages"}
-               for needs in reviews.values())
+    assert needs["lead_review.teams"] == both
+    assert needs["hunt_review.teams"] == both
+    # The club's claims are checked from the club's own records and need no package.
+    assert needs["club_verification.verify_propositions"] == {"triage.lead_severity"}
 
 
 def test_sequential_lane_package_assembly_calls_assemble_and_publish_once(
