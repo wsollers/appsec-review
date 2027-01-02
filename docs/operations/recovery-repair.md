@@ -499,9 +499,10 @@ launch. The execution graph may differ from the parent's only in steps that run 
 remove or reconnect steps inside the restarted jobs, and the plan lists them as `changed_steps`. A
 change to any kept step is refused and the message names the step, with one exception: a kept step may
 also wait for other kept steps of the parent run. It isn't executed, so its finished result stays as it
-was, without whatever the new input would have added. `review-restart` makes this check
+was, without whatever the new input would have added. The check that Windows CodeQL has its image, memory
+and free disk space applies only when a selected job starts a Windows container. `review-restart` makes these checks
 before it stops the run or reloads the stack, from the parent's steps as Dagster stored them. The launch
-makes it again in the reloaded stack.
+makes them again in the reloaded stack.
 
 A job that the version to run has and this run never had is such an added step. `review-restart`
 [runs it for the first time or leaves it out](operator-scripts.md#restarting-the-same-run-after-a-fix)

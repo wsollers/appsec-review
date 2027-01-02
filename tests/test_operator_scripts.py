@@ -578,6 +578,26 @@ def test_review_start_parent_reexecution_never_launches_the_full_graph(box: Sand
     assert "2 selected; 30 retained" in result.stdout
 
 
+@pytest.mark.parametrize(("steps", "checked"), [
+    (["security_tagging__begin", "security_tagging__finalize"], False),
+    (["security_tagging__begin", "security_tagging__finalize", "program_reachability__default__query"], True),
+], ids=["no-windows-job", "windows-job"])
+def test_a_restart_needs_windows_codeql_only_for_jobs_that_use_it(box: Sandbox, steps, checked) -> None:
+    box.dagster.runs()
+    (box.repo / "runs" / APP_ID).mkdir()
+    box.state["exec"] = [
+        {"match": '"action": "preview"', "stdout": json.dumps(_parent_preview(step_keys=steps))},
+        {"match": "appsec_review.codeql.windows_preflight", "rc": 1, "stderr": "294 GiB free, 300 needed"},
+        *box.state.get("exec", []),
+    ]
+    box.save()
+    result = box.run("review-start", "--run-id", APP_ID, "--parent-run-id", UUID_ONE,
+                     "--restart-from-job", "job_security_tagging", "--dry-run")
+    assert any("appsec_review.codeql.windows_preflight" in call for call in box.docker_calls()) is checked
+    assert result.returncode == (3 if checked else 0), result.stdout + result.stderr
+    assert ("Windows CodeQL is not ready" in result.stderr) is checked
+
+
 def test_a_restart_of_a_first_error_run_gets_its_own_policy(box: Sandbox) -> None:
     from appsec_review.runtime import execution_safety as safety
     box.dagster.runs()

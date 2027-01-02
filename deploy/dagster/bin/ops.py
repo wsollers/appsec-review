@@ -12,7 +12,7 @@ Exit codes: 0 success, 1 failed, 2 usage error, 3 refused by a safety rule, 4 no
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -1128,8 +1128,18 @@ def release_finished_leases(code: Container, *, dry_run: bool = False) -> tuple[
     return tuple(released)
 
 
-def guard_windows_codeql(code: Container, profile: str, overlay: str) -> None:
-    """Refuse a run whose Windows CodeQL engine, image, network, memory or disk is not ready."""
+# The jobs that start a Windows container.
+WINDOWS_CONTAINER_JOBS = frozenset({"project_build", "codeql_analysis", "linked_binary_index", "program_reachability"})
+
+
+def guard_windows_codeql(code: Container, profile: str, overlay: str, steps: Iterable[str] | None = None) -> None:
+    """Refuse a run whose Windows CodeQL engine, image, network, memory or disk is not ready.
+
+    ``steps`` are the steps a restart runs again; one that starts no Windows container needs none of this.
+    """
+    if steps is not None and WINDOWS_CONTAINER_JOBS.isdisjoint(step.split("__", 1)[0] for step in steps):
+        say("windows codeql: not needed, no job of this restart starts a Windows container")
+        return
     result = docker("exec", code.id, "python", "-m", "appsec_review.codeql.windows_preflight", profile, overlay,
                     timeout=300)
     try:
@@ -1332,7 +1342,8 @@ def _review_start(args: argparse.Namespace) -> int:
     released = release_finished_leases(code, dry_run=args.dry_run)
     guard_resource_budget(active, code, profile, overlay, released=released)
     guard_host_capacity(code, profile, overlay)
-    guard_windows_codeql(code, profile, overlay)
+    if not parent_run_id:
+        guard_windows_codeql(code, profile, overlay)
     configuration = ROOT / "appsec-review.toml"
     if configuration.is_file():
         import review_run  # the documented helper: the image pin preflight stepwise.py also runs
@@ -1399,6 +1410,7 @@ def _review_start(args: argparse.Namespace) -> int:
                 or reexecution["retained_step_count"] < 1
                 or not reexecution.get("step_keys") or not reexecution.get("retained_outputs")):
             raise OpsError("parent re-execution returned no valid bounded plan", REFUSED)
+        guard_windows_codeql(code, profile, overlay, reexecution["step_keys"])
         identity["parent_reexecution"] = {
             "parent_run_id": parent_run_id, "from_job": restart_from_job,
             "plan_sha256": reexecution["sha256"],
