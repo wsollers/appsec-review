@@ -20,6 +20,7 @@ from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import GapCode, ProducerStatus, bounded_gap_messages, producer_gap
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import math
@@ -28,7 +29,7 @@ import re
 import shutil
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.config.inference_review import (
     JOB_ID, ClubVerificationSettings, InferenceSecurityReviewSettings, semantic_settings_sha256,
@@ -121,9 +122,9 @@ from appsec_review.review.lead_triage import (
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, ClaimState, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
-    ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
-    assemble_packages, largest_part, load_unit_context, publish_packages, resolve_package_document,
-    resolve_sca_review_lens, verify_package_manifest,
+    ASSEMBLY_RULE, Assembly, PackageDocument, PackageDocumentCache, PackageSettings, StoredPackage, StoredUnitContext,
+    UnitContextCache, assemble_packages, largest_part, load_unit_context, publish_packages, resolve_sca_review_lens,
+    verify_package_manifest,
 )
 from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
@@ -407,40 +408,36 @@ def _lane_assembly_gaps(
     return list(dict.fromkeys(selected))
 
 
-def _load_published_assembly(manifest_path: Path, *, run_root: Path) -> Assembly:
-    """Reload a verified unified package assembly published by a sibling unit subprocess."""
-    manifest_doc = verify_package_manifest(manifest_path, run_root=run_root)
+def _load_published_assembly(manifest_path: Path, *, run_root: Path, verified: bool = False) -> Assembly:
+    """The published package assembly. Bodies and unit contexts stay on disk and are checked again when they are read.
+
+    ``verified`` skips the check of every file for a caller that has just made it.
+    """
+    manifest_doc = (json.loads(manifest_path.read_bytes()) if verified
+                    else verify_package_manifest(manifest_path, run_root=run_root))
     assembly_dir = manifest_path.parent
-    unit_contexts_list: list[PackageUnitContext] = []
-    uc_by_sha: dict[str, PackageUnitContext] = {}
-    for entry in manifest_doc["unit_contexts"]:
-        uc_bytes = read_file_bytes(assembly_dir / str(entry["path"]))
-        uc = PackageUnitContext(
-            unit_key=str(entry["unit_key"]),
-            document=json.loads(uc_bytes.decode("utf-8")),
-            body=uc_bytes,
-        )
-        unit_contexts_list.append(uc)
-        uc_by_sha[str(entry["sha256"])] = uc
-    packages_list: list[Package] = []
+    contexts = UnitContextCache()
+    unit_contexts_list = [StoredUnitContext.from_entry(entry, assembly_dir, contexts)
+                          for entry in manifest_doc["unit_contexts"]]
+    uc_by_sha = {context.sha256: context for context in unit_contexts_list}
+    packages_list: list[StoredPackage] = []
     for entry in manifest_doc["packages"]:
-        pkg_path = assembly_dir / "packages" / f"{entry['package_id']}.json"
-        pkg_bytes = read_file_bytes(pkg_path)
-        pkg_doc = json.loads(pkg_bytes.decode("utf-8"))
+        path = assembly_dir / "packages" / f"{entry['package_id']}.json"
+        lead_menu = json.loads(path.read_bytes()).get("lead_menu", ())
         uc_sha = entry.get("unit_context_sha256")
-        packages_list.append(
-            Package(
-                package_id=str(entry["package_id"]),
-                kind=str(entry["kind"]),
-                lane=str(entry["lane"]),
-                lead_family=entry.get("lead_family"),
-                partition_key=str(entry["partition_key"]),
-                lead_ids=tuple(sorted(str(item["observation_id"]) for item in pkg_doc.get("lead_menu", ()))),
-                unit_key=entry.get("unit_key"),
-                body=pkg_bytes,
-                unit_context=uc_by_sha[str(uc_sha)] if uc_sha is not None else None,
-            )
-        )
+        packages_list.append(StoredPackage(
+            package_id=str(entry["package_id"]),
+            kind=str(entry["kind"]),
+            lane=str(entry["lane"]),
+            lead_family=entry.get("lead_family"),
+            partition_key=str(entry["partition_key"]),
+            lead_ids=tuple(sorted(str(item["observation_id"]) for item in lead_menu)),
+            unit_key=entry.get("unit_key"),
+            sha256=str(entry["sha256"]),
+            size_bytes=int(entry["bytes"]),
+            file=path,
+            unit_context=uc_by_sha[str(uc_sha)] if uc_sha is not None else None,
+        ))
     gaps_tuple = tuple(
         ScopeGap(str(item["producer"]), str(item["scope"]), str(item["state"]), str(item["reason"]))
         for item in manifest_doc.get("gaps", ())
@@ -465,25 +462,36 @@ def _load_published_assembly(manifest_path: Path, *, run_root: Path) -> Assembly
     )
 
 
+_MEMBERSHIP_READERS = 8
+_MEMBERSHIP_CHUNK = 400
+
+
 def _membership(scope: AcceptedScope, entities: set[str]) -> dict[str, set[str]]:
     """Accepted shards (name/shard@sha256) holding each entity as a row or a relation endpoint."""
     found: dict[str, set[str]] = defaultdict(set)
     ordered = sorted(entities)
     if not ordered:
         return found
-    for shard in scope.shards:
-        label = f"{shard['name']}/{shard.get('shard_id', 'default')}@{shard['sha256']}"
+
+    def held(shard: Mapping[str, Any]) -> list[str]:
+        present: list[str] = []
         with open_shard(scope.run_root, shard) as database:
-            for offset in range(0, len(ordered), 400):
-                chunk = ordered[offset:offset + 400]
-                marks = ",".join("?" for _ in chunk)
-                for (identity,) in database.execute(f"SELECT identity FROM entities WHERE identity IN ({marks})", chunk):
-                    found[identity].add(label)
-                for row in database.execute(f"SELECT source_id, target_id FROM relations WHERE source_id IN ({marks}) "
-                                            f"OR target_id IN ({marks})", [*chunk, *chunk]):
-                    for identity in row:
-                        if identity in entities:
-                            found[identity].add(label)
+            for offset in range(0, len(ordered), _MEMBERSHIP_CHUNK):
+                chunk = ordered[offset:offset + _MEMBERSHIP_CHUNK]
+                rows = ",".join("(?)" for _ in chunk)
+                # One lookup per identity: a widely used function has very many relations, and one is enough.
+                present.extend(identity for (identity,) in database.execute(
+                    f"WITH wanted(identity) AS (VALUES {rows}) SELECT identity FROM wanted WHERE "
+                    "EXISTS (SELECT 1 FROM entities WHERE entities.identity = wanted.identity) "
+                    "OR EXISTS (SELECT 1 FROM relations WHERE relations.source_id = wanted.identity) "
+                    "OR EXISTS (SELECT 1 FROM relations WHERE relations.target_id = wanted.identity)", chunk))
+        return present
+
+    with ThreadPoolExecutor(max_workers=_MEMBERSHIP_READERS) as readers:
+        for shard, present in zip(scope.shards, readers.map(held, scope.shards)):
+            label = f"{shard['name']}/{shard.get('shard_id', 'default')}@{shard['sha256']}"
+            for identity in present:
+                found[identity].add(label)
     return found
 
 
@@ -542,46 +550,63 @@ def lead_package_rank(document: Mapping[str, Any]) -> tuple[int, str]:
     return (min(SEVERITY_ORDER[item] for item in severities), f"{partition_key}:{package_id}")
 
 
-def _granted_entities(record: Mapping[str, Any], packages_doc: Mapping[str, Any],
-                      unit: Mapping[str, Any] | None) -> tuple[str, ...]:
-    """A package's own identities, for a hunt package together with those of the unit context it names."""
-    if unit is None:
-        return tuple(record["entities"])
-    left_out = set(packages_doc["entities_left_out"])
-    return tuple(sorted({*record["entities"], *unit["entity_ids"]} - left_out))
+def _shared_grants(own_by_package: Iterable[tuple[str, Iterable[str]]], unit_ids: Iterable[str],
+                   left_out: Collection[str], names: dict[str, str]) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """Each package's identities together with those of the unit context it names.
+
+    Packages that add nothing to the unit's share one tuple, and equal identities share one string through
+    ``names``: on a large target the same identities are granted many times over.
+    """
+    shared = frozenset(unit_ids).difference(left_out)
+    common = tuple(names.setdefault(item, item) for item in sorted(shared))
+    for package_id, own in own_by_package:
+        extra = set(own).difference(left_out, shared)
+        yield package_id, common if not extra else tuple(
+            names.setdefault(item, item) for item in sorted(shared | extra))
 
 
 def package_entities(run_root: Path, packages_doc: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
-    """The identities every package of a lane document may cite. Each unit context is read once."""
-    units: dict[str, Mapping[str, Any]] = {}
-    entities = {}
+    """The identities every package of a lane document may cite. Each unit context is read once, one at a time."""
+    granted: dict[str, tuple[str, ...]] = {}
+    by_context: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for record in packages_doc["packages"]:
         reference = record.get("unit_context")
-        if reference is not None and reference["sha256"] not in units:
-            assembly_dir = (Path(run_root) / record["path"]).parent.parent
-            units[reference["sha256"]] = load_unit_context(assembly_dir, reference)
-        entities[record["package_id"]] = _granted_entities(
-            record, packages_doc, units[reference["sha256"]] if reference is not None else None)
-    return entities
+        if reference is None:
+            granted[record["package_id"]] = tuple(record["entities"])
+        else:
+            by_context[reference["sha256"]].append(record)
+    left_out = frozenset(packages_doc["entities_left_out"]) if by_context else frozenset()
+    names: dict[str, str] = {}
+    for records in by_context.values():
+        assembly_dir = (Path(run_root) / records[0]["path"]).parent.parent
+        unit_ids = load_unit_context(assembly_dir, records[0]["unit_context"])["entity_ids"]
+        granted.update(_shared_grants(
+            ((record["package_id"], record["entities"]) for record in records), unit_ids, left_out, names))
+    return {record["package_id"]: granted[record["package_id"]] for record in packages_doc["packages"]}
 
 
-def package_works(run_root: Path, packages_doc: Mapping[str, Any]) -> list[PackageWork]:
-    """The lane's verified packages as team work items."""
-    works = []
-    units: dict[str, dict[str, Any]] = {}
+def stored_package_documents(run_root: Path, packages_doc: Mapping[str, Any],
+                             cache: PackageDocumentCache | None = None) -> dict[str, PackageDocument]:
+    """The lane's verified package documents. Each is read, with its unit context merged in, when it is used."""
+    cache = cache or PackageDocumentCache()
+    documents = {}
     for record in packages_doc["packages"]:
         path = Path(run_root) / record["path"]
         if not path.is_file() or file_sha256(path) != record["sha256"]:
             raise IntegrityError(f"review package changed after assembly: {record['package_id']}")
-        # A hunt body references its unit context; the work item carries the verified, merged document.
-        document = resolve_package_document(path, unit_contexts=units)
-        reference = record.get("unit_context")
-        works.append(PackageWork(record["package_id"], Lane(record["lane"]), record["sha256"],
-                                 document, tuple(record["rank"]), record["basis"],
-                                 _granted_entities(record, packages_doc,
-                                                   units[reference["sha256"]] if reference is not None else None),
-                                 record["unit_key"]))
-    return works
+        documents[record["package_id"]] = PackageDocument(
+            record["package_id"], path, record["sha256"], record.get("unit_context"), cache)
+    return documents
+
+
+def package_works(run_root: Path, packages_doc: Mapping[str, Any]) -> list[PackageWork]:
+    """The lane's verified packages as team work items."""
+    documents = stored_package_documents(run_root, packages_doc)
+    entities = package_entities(run_root, packages_doc)
+    return [PackageWork(record["package_id"], Lane(record["lane"]), record["sha256"],
+                        documents[record["package_id"]], tuple(record["rank"]), record["basis"],
+                        entities[record["package_id"]], record["unit_key"])
+            for record in packages_doc["packages"]]
 
 
 def review_index_names(indexes: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -985,21 +1010,42 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     ) -> _SharedPackageAssembly:
         excluded = _excluded(scope)
         # The grant is the resolved package's identities: a hunt body's own plus its unit context's (T-5000).
-        entities_by_package = {
-            package.package_id: tuple(sorted(set(package.resolved()["retrieval"]["entity_ids"]) - excluded))
-            for package in assembly.packages
-        }
-        membership = _membership(
-            scope, {item for values in entities_by_package.values() for item in values}
-        )
+        # One unit context is read at a time: a large target's don't fit in memory together.
+        by_context: dict[str | None, list[tuple[int, Any]]] = {None: []}
+        contexts = {context.sha256: context for context in assembly.unit_contexts}
+        by_context.update({sha256: [] for sha256 in contexts})
+        for position, package in enumerate(assembly.packages):
+            by_context[package.unit_context.sha256 if package.unit_context is not None else None].append(
+                (position, package))
+        granted: dict[str, tuple[str, ...]] = {}
+        names: dict[str, str] = {}
+        fallback: set[str | None] = set()
+        predicates: dict[str, tuple[int, list[str]]] = {}
+
+        def note_citable(lead: Mapping[str, Any]) -> None:
+            fallback.update(normalize_cwe(cwe) for cwe in lead.get("rule_cwe", ()))
+            if lead.get("lead_family") == "dependency_advisory":
+                fallback.add("CWE-1395")
+
+        for sha256, members in by_context.items():
+            context = contexts[sha256].document if sha256 is not None else {}
+            # The leads a hunt package lists without a menu entry can be cited as well.
+            for lead in context.get("scanner_leads", ()):
+                note_citable(lead)
+            own = []
+            for position, package in members:
+                document = package.document()
+                own.append((package.package_id, document["retrieval"]["entity_ids"]))
+                for lead in document["lead_menu"]:
+                    note_citable(lead)
+                    known = predicates.get(lead["observation_id"])
+                    if known is None or position >= known[0]:
+                        predicates[lead["observation_id"]] = (
+                            position, [item.value for item in tool_rules.lead_predicates(lead)])
+            granted.update(_shared_grants(own, context.get("entity_ids", ()), excluded, names))
+        entities_by_package = {package.package_id: granted[package.package_id] for package in assembly.packages}
+        membership = _membership(scope, set(names))
         positions = {unit_row["unit_key"]: unit_row["position"] for unit_row in assembly.manifest["units"]}
-        leads = [lead for package in assembly.packages for lead in package.document()["lead_menu"]]
-        # The leads a hunt package lists without a menu entry can be cited as well.
-        citable = [*leads, *(lead for context in assembly.unit_contexts
-                             for lead in context.document.get("scanner_leads", ()))]
-        fallback = {normalize_cwe(cwe) for lead in citable for cwe in lead.get("rule_cwe", ())}
-        if any(lead.get("lead_family") == "dependency_advisory" for lead in citable):
-            fallback.add("CWE-1395")
         _vocabulary, crosswalk = _taxonomy(repo(unit))
         fallback |= {
             normalize_cwe(tag.split(":", 1)[1])
@@ -1008,10 +1054,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         }
         reference = base_reference.with_fallback(frozenset(item for item in fallback if item))
         cwe_ids = frozenset(item for item in reference.accepted_ids if item)
-        rule_predicates = {
-            lead["observation_id"]: [item.value for item in tool_rules.lead_predicates(lead)]
-            for lead in sorted(leads, key=lambda item: item["observation_id"])
-        }
+        rule_predicates = {key: predicates[key][1] for key in sorted(predicates)}
         return _SharedPackageAssembly(
             scope=scope,
             collection=collection,
@@ -1095,6 +1138,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         scope = _scope(unit)
         base_reference = load_cwe_reference(unit.job.run_root)
         collection: Any = None
+        computed_assembly: Assembly | None = None
 
         if stamped is not None:
             assembly, manifest_path, manifest_sha = stamped
@@ -1121,10 +1165,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     )
             finally:
                 core.close()
+            if computed_assembly is None:
+                raise IntegrityError("package assembly returned no packages")
 
             with bounded_file_lock(lock_path, _PACKAGE_ASSEMBLY_LOCK_TIMEOUT_SECONDS):
                 stamped_after = _try_load_stamped_assembly(stamp_path)
                 if stamped_after is not None:
+                    computed_assembly = None
                     assembly, manifest_path, manifest_sha = stamped_after
                 else:
                     manifest_path = publish_packages(
@@ -1143,7 +1190,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                             "manifest_sha256": manifest_sha,
                         },
                     )
-                    assembly = computed_assembly
+                    # The built bodies are let go here: a large target's don't fit beside what the lanes read next.
+                    computed_assembly = None
+                    assembly = _load_published_assembly(manifest_path, run_root=unit.job.run_root, verified=True)
 
         shared = _materialize_shared_assembly(
             unit,
@@ -1185,13 +1234,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             left_out = _excluded(shared.scope)
             per_pkg_gaps: list[str] = []
             max_bytes = settings.packages.max_package_bytes
-            too_big = [package for package in mine if len(package.body) > max_bytes]
+            too_big = [package for package in mine if package.size_bytes > max_bytes]
             for package in too_big:
                 part, part_bytes = largest_part(package.body)
                 unit.job.events.write("INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES", lane=lane.value,
                                       package_id=package.package_id, partition_key=package.partition_key,
-                                      bytes=len(package.body), max_package_bytes=max_bytes,
+                                      bytes=package.size_bytes, max_package_bytes=max_bytes,
                                       largest_part=part, largest_part_bytes=part_bytes)
+            shards_of: dict[int, list[str]] = {}
             for package in mine:
                 document = package.document()
                 if lane is Lane.LEAD:
@@ -1217,8 +1267,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 sanitized = {key: value for key, value in document.items()
                              if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
                 pkg_entities = shared.entities_by_package.get(package.package_id, ())
-                shards = sorted({label for identity in pkg_entities
-                                 for label in shared.membership.get(identity, ())})
+                # The parts of one unit share their identities, and so their shards.
+                shards = shards_of.get(id(pkg_entities))
+                if shards is None:
+                    shards = shards_of[id(pkg_entities)] = sorted({
+                        label for identity in pkg_entities for label in shared.membership.get(identity, ())})
                 basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
                                     **evidence_rules})
                 sca_lens = resolve_sca_review_lens(document.get("lead_family"))
@@ -1581,10 +1634,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def package_documents(unit: UnitContext) -> dict[str, Mapping[str, Any]]:
         documents: dict[str, Mapping[str, Any]] = {}
+        cache = PackageDocumentCache()
         for lane in ("lead", "hunt"):
             packages_doc = _read(unit.job.run_root, unit.output(f"packages.assemble_{lane}_packages")["artifact"])
-            documents.update({work.package_id: work.document for work in package_works(unit.job.run_root,
-                                                                                     packages_doc)})
+            documents.update(stored_package_documents(unit.job.run_root, packages_doc, cache))
         return documents
 
     def score(unit: UnitContext) -> Mapping[str, Any]:
