@@ -78,6 +78,7 @@ RELATED_KINDS = ("callee", "caller", "type", READ)
 MIN_READ_BYTES = 2_000              # of one lookup, also when the others took the room
 READ_LINES = 200                    # around a line that is in no function
 MAX_NOTE_CHARS = 4_000              # the lines that use a name are in the note
+LOOKUP_FIELDS = ("name", "path", "line", "end_line")
 MAX_CALLEES = 6
 MAX_CALLERS = 4
 MAX_TYPES = 4
@@ -492,7 +493,9 @@ class AcceptedLookSources:
         notes: list[str] = []
         left = max_bytes
         for number, request in enumerate(asked):
-            parameters = {key: value for key, value in request.items() if value is not None}
+            # In a fixed order: a stored answer comes back with sorted keys, and the next question must not change.
+            order = [*LOOKUP_FIELDS, *sorted(set(request) - set(LOOKUP_FIELDS))]
+            parameters = {key: request[key] for key in order if request.get(key) is not None}
             what = " ".join(f"{key} {value}" for key, value in parameters.items())[:200]
             if "path" not in parameters and "name" not in parameters:
                 notes.append("a lookup without a path or a name finds nothing")

@@ -100,7 +100,7 @@ exploration_enabled = true
 exploration_reserve = 20
 
 [jobs.job_inference_security_review.settings.teams]
-review_teams = 7
+review_teams = "auto"   # as many packages at once as free memory and the shared dispatcher allow
 
 [jobs.job_inference_security_review.settings.rounds]
 max_active_claims = 1000
@@ -221,10 +221,10 @@ max_gaps = 64
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = "all"
-max_model_turns = 100000
-max_input_tokens = 10000000000
-max_output_tokens = 1000000000
-max_retrieval_queries = 400000
+max_model_turns = "all"
+max_input_tokens = "all"
+max_output_tokens = "all"
+max_retrieval_queries = "all"
 page_size = 100
 
 [jobs.job_poc_generation.settings.models.default]

@@ -140,8 +140,8 @@ out, and about those of the admitted ones that `check_admitted` names:
 | `check_admitted` | Admitted leads whose answer decides, too |
 | --- | --- |
 | `none` | none |
-| `assessed` (shipped) | those with the single reason `assessed_severity` whose scanner reported a known severity outside `lead_admission`. The assessed severity comes from a rule table or a CWE; nobody has looked at the place |
-| `all` | every lead that admission takes |
+| `assessed` | those with the single reason `assessed_severity` whose scanner reported a known severity outside `lead_admission`. The assessed severity comes from a rule table or a CWE; nobody has looked at the place |
+| `all` (shipped) | every lead that admission takes |
 
 A KEV-listed lead is never one of them. The answer decides about these leads as about the others, so one of them
 stays out only after a model answered; without a usable answer it is `unchecked`. Its row keeps in
@@ -482,7 +482,7 @@ The `settings.first_check` table holds the first check's switch, batch size, lin
 (`settings.models.first_check`), the model for an outage, one switch for the leads that are checked although admission takes them, and three for what
 the check admits:
 
-- `check_admitted` (`assessed` in `appsec-review.toml`): `none`, `assessed` or `all`, as described
+- `check_admitted` (`all` in `appsec-review.toml`): `none`, `assessed` or `all`, as described
   [above](#first-check-of-every-lead). A configuration without it, as a run frozen before it existed has,
   means `none`.
 
