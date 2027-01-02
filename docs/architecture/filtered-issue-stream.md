@@ -582,6 +582,30 @@ it. Those findings then stay without a rating, and the SARIF accounting counts t
 `final-report.json` and `detailed-finding-report.json` don't contain anything from the view. Their formats are fixed,
 and they hold only the findings that the gate certified. `findings.sarif` doesn't have the lists either.
 
+### The tracker for critical SAST alerts while the review runs
+
+The review writes the rows of the gate and the first check long before its account of the alerts
+(`scores_and_findings/sast-alert-accounting.json`). Until that account exists, the
+[tracker for critical SAST alerts](../../src/appsec_review/reporting/_lead_decisions.py) takes them for each lead, the gate's
+row before the first check's:
+
+- **Severity.** The worst level of the lead's rating goes before the severity of its rule or tool. A lead rated below high isn't
+  listed. `summary.not_listed_rated_lower` counts those that are missing only for that reason. A lead without a rating keeps
+  the severity of its rule or tool. An advisory also keeps its own severity, whatever its leads were rated.
+- **Passed.** The lead is listed as undetermined and under review (`in_review_queue`), also if its rule is normally left out
+  as a style rule.
+- **Set aside.** The lead is undetermined. Its stage is the disposition that the final account uses, such as
+  `set_aside:below_severity` or `incomplete:first_check_does_not_look_real`, and its rationale gives the recorded reason.
+- **Held** (`not_scored`, `file_not_built`, `missing_fact`, `file_not_parsed`, `no_route_found`, or undecided by the first
+  check). The lead is undetermined and its rationale starts with "Not vetted".
+
+None of this makes a lead real or not an issue. If a row stands for several leads, the most open one decides what the row says.
+The final account, the adjudication and the findings go before these rows. The account has no ratings, so the severity is
+then that of the rule or tool again.
+
+Rows of a running attempt count only if the tracker includes work in flight. A last line that is still being written is
+skipped. A lead whose row is damaged is listed as not vetted.
+
 ## Runs without the filter
 
 A review that finished before the filter existed has no `issue_gate`. Every vetted issue then counts as passed,

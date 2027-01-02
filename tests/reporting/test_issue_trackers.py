@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config import VettingSettings
 from appsec_review.reporting import _tracker_common
 from appsec_review.reporting.live_issue_trackers import (
     CRITICAL_SAST_HTML_NAME,
@@ -25,6 +26,27 @@ from appsec_review.reporting.live_issue_trackers import (
     main as cli_main,
     refresh_run_issue_trackers,
     render_issue_tracker_artifacts,
+)
+from appsec_review.review.issue_stream import (
+    LEAD_SCOPE,
+    IssueGateWriter,
+    IssueRecord,
+    Rating,
+    Reachability,
+    decide,
+    lead_rows_file,
+)
+from appsec_review.storage import canonical_json
+from tests.issue_stream_support import (
+    FILE_NOT_BUILT,
+    FILE_NOT_PARSED,
+    HIGH_AND_ABOVE,
+    MISSING_FACT,
+    NO_PATH_BY_MODEL,
+    NO_ROUTE_FOUND,
+    NOT_REACHABLE,
+    REACHABLE,
+    lead_id,
 )
 
 
@@ -1884,6 +1906,174 @@ def test_a_lead_that_the_filter_set_aside_is_undetermined_and_named_as_such(tmp_
     assert {row["line"]: (row["triage_status"], row["triage_label"]) for row in bundle["findings"]} == {
         33: ("unclear", "Unclear: not vetted"), 44: ("unclear", "Unclear: not reachable"),
         55: ("unclear", "Unclear: no input path found (model-judged)")}
+
+
+def _gate_run(run_root: Path, leads: dict[str, dict[str, Any]]) -> Path:
+    """A running review with one scanner lead per name, each in its own file. Returns its attempt, which isn't sealed."""
+    _write_json(run_root / "run.json", {"profile": "prod", "run_id": run_root.name, "schema": "appsec-review/run-metadata/1"})
+    _create_observations_sqlite(
+        _seal_job(run_root, "job_evidence_collection") / "out" / "static_tool_observations" / "sast.sqlite",
+        [(lead_id(name), "alert", "An alert", _obs_payload(**{
+            "scanner": "codeql", "rule_id": "cpp/some-rule", "path": f"src/{name}.c", "line": 3, "severity": "high",
+            "message": f"{name} alert", **lead})) for name, lead in leads.items()])
+    attempt = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+    attempt.mkdir(parents=True)
+    return attempt
+
+
+def _write_gate(attempt: Path, records: list[IssueRecord]) -> None:
+    writer = IssueGateWriter(attempt, "lead")
+    for record in records:
+        writer.add(record, LEAD_SCOPE)
+
+
+def _gated(name: str, rating: Rating, reachability: Reachability | None = REACHABLE,
+           vetting: VettingSettings = HIGH_AND_ABOVE) -> IssueRecord:
+    return decide(
+        issue_id=lead_id(name), lane="lead", package_id="", weaknesses=(), statement=f"{name} alert",
+        locations=({"path": f"src/{name}.c", "start_line": 3},), rating=rating, reachability=reachability,
+        tools=("codeql",), vetting=vetting)
+
+
+def _write_triage(attempt: Path, leads: list[dict[str, Any]], rule_table: dict[str, str] | None = None) -> None:
+    _write_json(attempt / "out" / "lead_triage" / "lead-triage.json", {
+        "deterministic": [{"lead_id": lead_id(name), "value": value} for name, value in (rule_table or {}).items()],
+        "leads": [], "first_check": {"leads": leads}})
+
+
+def _first_checked(name: str, state: str, reason: str, severity: str | None = None) -> dict[str, Any]:
+    return {"lead_id": lead_id(name), "state": state, "reason": reason, "gap": None, "score": {
+        "status": "scored" if severity else "invalid", "severity_floor": severity, "severity_ceiling": severity,
+        "model": "cheap-model", "reason": reason, "lines": [], "basis": "model", "cause": None}}
+
+
+def _sast_rows(run_root: Path, out_dir: Path, **options: Any) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """The rows by the name of their first file, and the summary."""
+    refresh_run_issue_trackers(run_root, out_dir=out_dir, **options)
+    tracker = json.loads((out_dir / CRITICAL_SAST_JSON_NAME).read_text("utf-8"))
+    return {Path(row["path"]).stem: row for row in tracker["findings"]}, tracker["summary"]
+
+
+def test_the_lead_gate_decides_severity_and_standing_while_the_review_runs(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-20-gate"
+    high = Rating("high", "high", "cheap-model", "An attacker sets the length.")
+    attempt = _gate_run(run_root, {
+        "passed": {"severity": "low"}, "style": {"scanner": "clang-tidy", "rule_id": "bugprone-x", "severity": "low"},
+        "range": {"severity": "medium"}, "lower": {}, "unscored": {}, "unreachable": {}, "routeless": {},
+        "unbuilt": {}, "factless": {}, "unparsed": {}})
+    _write_gate(attempt, [
+        _gated("passed", high), _gated("style", high), _gated("range", Rating("medium", "critical", reason="Depends.")),
+        _gated("lower", Rating("low", "medium", reason="Only a log line.")), _gated("unscored", Rating(), None),
+        _gated("unreachable", high, NOT_REACHABLE), _gated("routeless", high, NO_ROUTE_FOUND),
+        _gated("unbuilt", high, FILE_NOT_BUILT), _gated("factless", high, MISSING_FACT),
+        _gated("unparsed", high, FILE_NOT_PARSED)])
+    _write_triage(attempt, [], {name: "low" for name in ("passed", "style", "range", "unbuilt")})
+
+    rows, summary = _sast_rows(run_root, tmp_path / "out")
+
+    assert {row["status"] for row in rows.values()} == {STATUS_UNDETERMINED}
+    assert {name: (row["severity"], row["live_stage"]) for name, row in rows.items()} == {
+        "passed": ("high", "in_review_queue"), "style": ("high", "in_review_queue"),
+        "range": ("critical", "in_review_queue"), "unscored": ("high", "set_aside:not_scored"),
+        "unreachable": ("high", "set_aside:not_reachable"), "routeless": ("high", "set_aside:no_route_found"),
+        "unbuilt": ("high", "set_aside:file_not_built"), "factless": ("high", "set_aside:missing_fact"),
+        "unparsed": ("high", "set_aside:file_not_parsed")}
+    assert summary["not_listed_rated_lower"] == 1
+    assert rows["passed"]["rationale"] == "Under review: passed the lead gate. Rated high. An attacker sets the length."
+    assert rows["unreachable"]["rationale"].startswith("Set aside by the lead gate: not reachable.")
+    for name in ("unscored", "routeless", "unbuilt", "factless", "unparsed"):
+        assert rows[name]["rationale"].startswith("Not vetted, held by the lead gate: "), name
+
+
+def test_a_lead_that_the_first_check_left_out_is_named_as_set_aside_with_its_reason(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-20-first-check"
+    attempt = _gate_run(run_root, dict.fromkeys(("unreal", "harmless", "undecided", "below", "unnoticed"), {}))
+    _write_triage(attempt, [
+        _first_checked("unreal", "does_not_look_real", "The length is checked first."),
+        _first_checked("harmless", "true_but_harmless_not_admitted", "It only affects a log line.", "high"),
+        _first_checked("undecided", "undecided_not_admitted", "The caller is not shown."),
+        _first_checked("below", "rated_below_vetting", "Needs an administrator.", "high")])
+
+    rows, _summary = _sast_rows(run_root, tmp_path / "out")
+
+    assert {name: (row["status"], row["live_stage"], row["rationale"]) for name, row in rows.items()} == {
+        "unreal": (STATUS_UNDETERMINED, "incomplete:first_check_does_not_look_real",
+                   "Set aside: to the first check it does not look real. Not rated. The length is checked first."),
+        "harmless": (STATUS_UNDETERMINED, "incomplete:first_check_true_but_harmless",
+                     "Set aside: to the first check it is true but harmless. Rated high. It only affects a log line."),
+        "undecided": (STATUS_UNDETERMINED, "incomplete:first_check_undecided",
+                      "Not vetted: to the first check it stayed undecided. Not rated. The caller is not shown."),
+        "below": (STATUS_UNDETERMINED, "set_aside:below_severity",
+                  "Set aside, not vetted: rated below the severities that are vetted. Rated high. Needs an administrator."),
+        "unnoticed": (STATUS_UNDETERMINED, "in_review_queue", None)}
+
+
+def test_gate_rows_of_an_unsealed_attempt_count_without_their_torn_last_line(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-20-torn"
+    attempt = _gate_run(run_root, {"seen": {"severity": "low"}, "torn": {"severity": "low"}, "broken": {}})
+    _write_gate(attempt, [_gated("seen", Rating("high", "high")), _gated("unlisted", Rating("critical", "critical"))])
+    with lead_rows_file(attempt).open("ab") as stream:
+        stream.write(json.dumps({"issue_id": lead_id("broken"), "outcome": "passed"}).encode() + b"\n")
+        stream.write(canonical_json(_gated("torn", Rating("high", "high")).view())[:-20])
+
+    rows, _summary = _sast_rows(run_root, tmp_path / "out")
+    assert {name: (row["severity"], row["live_stage"]) for name, row in rows.items()} == {
+        "seen": ("high", "in_review_queue"), "unlisted": ("critical", "in_review_queue"),
+        "broken": ("high", "in_review_queue")}
+    assert rows["broken"]["rationale"] == "Not vetted: the lead gate's row can't be read."
+    assert rows["unlisted"]["tools"] == ["CodeQL"]
+
+    sealed, _summary = _sast_rows(run_root, tmp_path / "sealed", include_inflight=False)
+    assert {name: (row["live_stage"], row["rationale"]) for name, row in sealed.items()} == {
+        "broken": ("queued_for_isr", None)}
+
+
+def test_only_the_account_of_the_finished_review_replaces_what_the_gate_said(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-20-account"
+    attempt = _gate_run(run_root, {"first": {}, "second": {}})
+    _write_gate(attempt, [_gated("first", Rating("critical", "critical")), _gated("second", Rating("low", "low"))])
+    account = {"alerts": [{"observation_id": lead_id(name), "effective_severity": severity, "disposition": disposition,
+                           "admitted": True, "path": f"src/{name}.c", "start_line": 3}
+                          for name, severity, disposition in (("first", "low", "incomplete:cell_blocked"),
+                                                              ("second", "high", "reviewed_no_claim"))]}
+    _write_json(attempt / "out/review_packages/sast-alert-accounting-initial.json", account)
+    rows, _summary = _sast_rows(run_root, tmp_path / "before")
+    assert {name: (row["severity"], row["status"]) for name, row in rows.items()} == {"first": ("critical", STATUS_UNDETERMINED)}
+
+    _write_json(attempt / "out/scores_and_findings/sast-alert-accounting.json", account)
+    rows, summary = _sast_rows(run_root, tmp_path / "after")
+    assert {name: (row["severity"], row["status"]) for name, row in rows.items()} == {"second": ("high", STATUS_NOT_AN_ISSUE)}
+    assert summary["not_listed_rated_lower"] == 0
+
+
+@pytest.mark.parametrize(("other", "stage"), [
+    ("passed", "in_review_queue"), ("held", "set_aside:no_route_found"), ("unknown", "in_review_queue")])
+def test_a_row_of_several_leads_stays_as_open_as_its_most_open_lead(tmp_path: Path, other: str, stage: str) -> None:
+    run_root = tmp_path / "runs" / "2026-12-20-merged"
+    place = {"path": "src/one.c", "cwe": "CWE-787"}
+    attempt = _gate_run(run_root, {"aside": place, other: {**place, "scanner": "semgrep"}})
+    high = Rating("high", "high")
+    _write_gate(attempt, [_gated("aside", high, NO_PATH_BY_MODEL)] + (
+        [] if other == "unknown" else [_gated(other, high, REACHABLE if other == "passed" else NO_ROUTE_FOUND)]))
+
+    rows, _summary = _sast_rows(run_root, tmp_path / "out")
+    assert len(rows["one"]["observation_ids"]) == 2
+    assert (rows["one"]["status"], rows["one"]["live_stage"]) == (STATUS_UNDETERMINED, stage)
+
+
+def test_an_advisory_says_that_the_gate_set_its_lead_aside(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-20-advisory"
+    attempt = _gate_run(run_root, {"library": {
+        "scanner": "grype", "rule_id": "CVE-2026-0001", "category": "dependency_advisory", "severity": "high"}})
+    _write_json(_seal_job(run_root, "job_dependency_intelligence") / "out/sca_reachability/sca-reachability.json", {
+        "advisories": [{"advisory_id": "CVE-2026-0001", "severity": "high", "reachability": "direct_include",
+                        "direct": True, "package_name": "somelib", "package_version": "1.0"}]})
+    _write_gate(attempt, [_gated("library", Rating("low", "low", reason="The function is never called."))])
+
+    refresh_run_issue_trackers(run_root, out_dir=tmp_path / "out")
+    row, = json.loads((tmp_path / "out" / CRITICAL_SAST_JSON_NAME).read_text("utf-8"))["findings"]
+    assert (row["severity"], row["live_stage"]) == ("high", "set_aside:below_severity")
+    assert row["rationale"].endswith("Rated low. The function is never called.")
 
 
 def _club_answers(run_root: Path, dispositions: list[str | None], decisions: dict[str, Any] | None) -> None:

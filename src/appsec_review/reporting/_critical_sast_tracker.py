@@ -10,8 +10,10 @@ import re
 from typing import Any
 
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.issue_stream import lead_rows_file
 from appsec_review.review.risk_exceptions import keep_dependencies, keep_hits
 
+from ._lead_decisions import HIGH_AND_ABOVE, LeadDecision, lead_decisions, most_open
 from ._tracker_common import (
     SEVERITY_RANK,
     STATUS_LABELS,
@@ -1454,6 +1456,7 @@ def build_critical_sast_tracker(
     saa_by_obs: dict[str, Mapping[str, Any]] = {}
     lead_menu_by_obs: dict[str, Mapping[str, Any]] = {}
     triage_by_obs: dict[str, tuple[str | None, str | None]] = {}
+    decision_by_obs: dict[str, LeadDecision] = {}
     excluded_obs_ids: set[str] = set()
 
     isr_att = downstream.isr_attempt
@@ -1477,6 +1480,14 @@ def build_critical_sast_tracker(
                     if isinstance(val, str):
                         triage_by_obs[str(l_entry["lead_id"])] = (val, str(rsn or "") or None)
 
+        # The gate writes its rows before lead-triage.json, so they are read without it too.
+        decision_by_obs = lead_decisions(
+            isr_att.attempt_dir, lt_doc.get("first_check") if isinstance(lt_doc, Mapping) else None
+        )
+        if decision_by_obs:
+            _record_digest(lead_rows_file(isr_att.attempt_dir))
+            any_producer_present = True
+
         for saa_rel in (
             "scores_and_findings/sast-alert-accounting.json",
             "review_packages/sast-alert-accounting.json",
@@ -1493,6 +1504,9 @@ def build_critical_sast_tracker(
                 for ex in saa_doc.get("excluded_out_of_scope") or ():
                     if isinstance(ex, Mapping) and ex.get("observation_id"):
                         excluded_obs_ids.add(str(ex["observation_id"]))
+                if not saa_rel.endswith("-initial.json"):
+                    # The account of the finished review replaces what the gate said about its alerts.
+                    decision_by_obs = {oid: item for oid, item in decision_by_obs.items() if oid not in saa_by_obs}
                 break
 
         pkg_dir = isr_att.out_dir / "review_packages" / "assembly" / "packages"
@@ -1516,11 +1530,14 @@ def build_critical_sast_tracker(
     if not any_producer_present and not obs_rows and not saa_by_obs and not sca_advisories:
         return None
 
-    # Build unified observation set from obs_rows union saa_by_obs
-    all_obs_ids = sorted(set(obs_rows) | set(saa_by_obs))
+    # Build unified observation set from obs_rows union saa_by_obs union the gate's leads
+    gate_lead_ids = {oid for oid, item in decision_by_obs.items() if item.record is not None}
+    all_obs_ids = sorted(set(obs_rows) | set(saa_by_obs) | gate_lead_ids)
     primary_code_hits: list[RawSignalHit] = []
     corroborating_low_hits: list[RawSignalHit] = []
     sca_obs_by_cve: dict[str, list[RawSignalHit]] = defaultdict(list)
+    sca_rated_lower_by_cve: dict[str, list[RawSignalHit]] = defaultdict(list)
+    rated_lower_ids: set[str] = set()
 
     for oid in all_obs_ids:
         if oid in excluded_obs_ids:
@@ -1530,6 +1547,8 @@ def build_critical_sast_tracker(
         common = pay.get("common") if isinstance(pay.get("common"), Mapping) else {}
         saa = saa_by_obs.get(oid, {})
         lm = lead_menu_by_obs.get(oid, {})
+        decision = decision_by_obs.get(oid)
+        gate_row = decision.record if decision is not None else None
 
         scanner = str(
             saa.get("scanner")
@@ -1538,7 +1557,7 @@ def build_critical_sast_tracker(
             or pay.get("tool_id")
             or pay.get("tool")
             or pay.get("capability")
-            or ""
+            or (gate_row.tools[0] if gate_row is not None and gate_row.tools else "")
         ).strip()
         rule_id = str(
             saa.get("rule_id")
@@ -1588,6 +1607,9 @@ def build_critical_sast_tracker(
                     sline = int(fl_loc["start_line"])
                 if isinstance(fl_loc.get("end_line"), int):
                     eline = int(fl_loc["end_line"])
+        if path is None and decision is not None:
+            path, gate_line = decision.location
+            sline = gate_line if gate_line is not None else sline
         if path:
             path = path.replace("\\", "/").removeprefix("/target/source/").lstrip("./")
 
@@ -1600,13 +1622,15 @@ def build_critical_sast_tracker(
             or pay.get("message")
             or pay.get("description")
             or ob.get("text")
+            or (gate_row.statement if gate_row is not None else "")
             or rule_id
         ).strip()
         # Strip leading rule_id echo from ob.text when duplicated
         if msg.startswith(rule_id + " "):
             msg = msg[len(rule_id) + 1 :].strip()
 
-        if is_noise_scanner_rule(scanner, rule_id, category=cat_raw, message=msg):
+        passed_as_high = decision is not None and decision.passed_as_high
+        if not passed_as_high and is_noise_scanner_rule(scanner, rule_id, category=cat_raw, message=msg):
             continue
 
         # Severities
@@ -1639,6 +1663,12 @@ def build_critical_sast_tracker(
             is_high_crit = False
 
         display_sev = "critical" if "critical" in {eff_sev, ass_sev or ""} or (not saa_by_obs and rep_sev == "critical") else "high"
+        if decision is not None and decision.severity is not None:
+            # A rating of this very lead goes before the severity of its rule or tool.
+            if is_high_crit and decision.severity not in HIGH_AND_ABOVE:
+                rated_lower_ids.add(oid)
+            is_high_crit = decision.severity in HIGH_AND_ABOVE
+            eff_sev = display_sev = decision.severity
 
         # Resolve CWE
         cwe_candidates: list[str] = []
@@ -1661,6 +1691,8 @@ def build_critical_sast_tracker(
                     break
         if not cwe_candidates and rule_id in _FALLBACK_RULE_CWES:
             cwe_candidates.append(_FALLBACK_RULE_CWES[rule_id])
+        if not cwe_candidates and gate_row is not None:
+            cwe_candidates.extend(nc for raw_c in gate_row.weaknesses if (nc := normalize_cwe(raw_c)) is not None)
         if not cwe_candidates and path and sline and (path, sline) in corroborated_cwe_by_loc:
             cwe_candidates.append(corroborated_cwe_by_loc[(path, sline)])
         if not cwe_candidates:
@@ -1713,8 +1745,8 @@ def build_critical_sast_tracker(
             sca_msg = clean_tracker_str(rich_desc if (rich_desc and "a lead, not a confirmed" in msg) else msg)
             if "[" in sca_msg and "](" in sca_msg:
                 sca_msg = re.sub(r"\[([^\]]+)\]\(\d+\)", r"\1", sca_msg)
-            if is_high_crit:
-                sca_obs_by_cve[cve_id].append(
+            if is_high_crit or decision is not None:
+                (sca_obs_by_cve if is_high_crit else sca_rated_lower_by_cve)[cve_id].append(
                     RawSignalHit(
                         observation_id=oid,
                         scanner=scanner,
@@ -1836,6 +1868,8 @@ def build_critical_sast_tracker(
                 if not any(h.effective_severity in {"critical", "high"} for h in obs_list):
                     continue
                 adv_sev = "critical" if any(h.effective_severity == "critical" for h in obs_list) else "high"
+            # The advisory is listed for its own severity. What the gate said about its leads belongs to the row.
+            obs_list = obs_list or sca_rated_lower_by_cve.get(cve_id, [])
             pkg_name = str(adv.get("package_name") or "")
             pkg_ver = str(adv.get("package_version") or "")
             pkg_coord = f"{pkg_name}@{pkg_ver}" if pkg_name and pkg_ver else (pkg_name or str(adv.get("purl") or cve_id))
@@ -1931,6 +1965,7 @@ def build_critical_sast_tracker(
     ) -> dict[str, Any]:
         # Resolve observation statuses, propagating canonical_observation_id when deduplicated in ISR
         statuses = []
+        decisions: list[LeadDecision | None] = []       # of the leads that no later source says anything about
         admitted_expected = 0
         for oid in obs_ids:
             saa_entry = saa_by_obs.get(oid)
@@ -1942,6 +1977,9 @@ def build_critical_sast_tracker(
                 st = downstream.obs_status.get(str(saa_entry["canonical_observation_id"]))
             if st is not None:
                 statuses.append(st)
+                continue
+            canonical = str(saa_entry.get("canonical_observation_id") or "") if isinstance(saa_entry, Mapping) else ""
+            decisions.append(decision_by_obs.get(oid) or decision_by_obs.get(canonical))
 
         claim_ids: list[str] = []
         finding_ids: list[str] = []
@@ -2010,7 +2048,12 @@ def build_critical_sast_tracker(
             }
 
         target_count = max(1, admitted_expected) if saa_by_obs else len(obs_ids)
-        if statuses and len(statuses) >= target_count and all(st.status == STATUS_NOT_AN_ISSUE for st in statuses):
+        if (
+            statuses
+            and len(statuses) >= target_count
+            and not any(decisions)
+            and all(st.status == STATUS_NOT_AN_ISSUE for st in statuses)
+        ):
             win = statuses[0]
             return {
                 "status": STATUS_NOT_AN_ISSUE,
@@ -2049,6 +2092,9 @@ def build_critical_sast_tracker(
             if (win is not None and win.status != STATUS_NOT_AN_ISSUE)
             else ("queued_for_isr" if downstream.isr_attempt is None else "in_review_queue")
         )
+        rationale = win.rationale if win else None
+        if (win is None or win.status == STATUS_NOT_AN_ISSUE) and (gate_says := most_open(decisions)) is not None:
+            pending_stage, rationale = gate_says.stage, gate_says.rationale
         return {
             "status": STATUS_UNDETERMINED,
             "live_stage": pending_stage,
@@ -2060,7 +2106,7 @@ def build_critical_sast_tracker(
             "judge_verdict": win.judge_verdict if win else None,
             "adjudicated_state": win.adjudicated_state if win else None,
             **enriched,
-            "rationale": normalize_redacted_text(win.rationale) if win else None,
+            "rationale": normalize_redacted_text(rationale),
         }
 
     # Add SAST & IaC clusters
@@ -2232,6 +2278,7 @@ def build_critical_sast_tracker(
             tool_counts[t] += 1
     class_counts = Counter(r["vuln_class"] for r in finding_rows)
     raw_alerts_merged = sum(int(r["raw_alert_count"]) for r in finding_rows)
+    rated_lower_ids.difference_update(oid for r in finding_rows for oid in r["observation_ids"])
 
     for rel_name, sha in downstream.source_digests.items():
         source_digests.setdefault(rel_name, sha)
@@ -2254,6 +2301,7 @@ def build_critical_sast_tracker(
             "undetermined": int(status_counts.get(STATUS_UNDETERMINED, 0)),
             "corroborated_multi_tool": sum(1 for r in finding_rows if len(r["tools"]) >= 2),
             "reachable_sca": sum(1 for r in finding_rows if r["kind"] == "sca"),
+            "not_listed_rated_lower": len(rated_lower_ids),
             "asvs_mapped": asvs_mapped,
             "asvs_no_exact_link": asvs_no_link,
             "asvs_no_cwe": asvs_no_cwe,
@@ -2486,7 +2534,11 @@ def _render_critical_sast_html(
         "excludes stylistic, maintainability, const-ref, unnecessary-copy, dead-store, shebang, and CERT language-lawyer "
         "lint rules (e.g., Infer <code>PULSE_CONST_REFABLE</code> / <code>DEAD_STORE</code>, <code>clang-tidy</code> "
         "<code>readability-*</code> / <code>modernize-*</code> / <code>performance-*</code>, CodeQL CERT ordering/naming/"
-        "exception/<code>operator[]</code> rules); and excludes Low/Medium/Info alerts not triaged as High or Critical.</p>",
+        "exception/<code>operator[]</code> rules), unless the lead passed the lead gate with a High or Critical rating; and "
+        "excludes Low/Medium/Info alerts not triaged as High or Critical. While the review runs, a lead's own rating "
+        "goes before the severity of its rule or tool. For that, "
+        f"{int(summary['not_listed_rated_lower'])} alert(s) with a High or Critical tool or rule severity are not "
+        "listed: they were rated lower, which does not say that they are false or safe.</p>",
         "<details><summary>Published source files and SHA-256 digests</summary><ul>",
         *digest_items,
         "</ul></details></footer></main>",

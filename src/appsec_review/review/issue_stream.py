@@ -411,6 +411,15 @@ def start_records(attempt_root: Path) -> None:
     _rows_root(attempt_root).mkdir(parents=True, exist_ok=True)
 
 
+def _scope_file(scope: str) -> str:
+    return f"{hashlib.sha256(scope.encode()).hexdigest()[:32]}.jsonl"
+
+
+def lead_rows_file(attempt_root: Path) -> Path:
+    """Where the rows of the leads without a package are written."""
+    return _rows_root(attempt_root) / "lead" / _scope_file(LEAD_SCOPE)
+
+
 class IssueGateWriter:
     """Appends the records of one lane, one file per scope, from any number of threads and processes.
 
@@ -427,7 +436,7 @@ class IssueGateWriter:
         self._lock = threading.Lock()
 
     def _path(self, scope: str) -> Path:
-        return self._root / f"{hashlib.sha256(scope.encode()).hexdigest()[:32]}.jsonl"
+        return self._root / _scope_file(scope)
 
     def start(self, scope: str) -> None:
         """Drop what an earlier try at this scope wrote."""
