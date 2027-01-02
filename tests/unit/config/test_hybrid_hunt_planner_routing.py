@@ -75,7 +75,7 @@ def _make_brief() -> Brief:
     functions = (
         FunctionFact(_eid(EntityKind.SYMBOL, "session_open"), "session_open", paths[0], 10, sinks=1, entries=1),
         FunctionFact(_eid(EntityKind.SYMBOL, "parse_frame"), "parse_frame", paths[1], 20, sinks=1, entries=0),
-        FunctionFact(_eid(EntityKind.SYMBOL, "diag_emit"), "diag_emit", paths[2], 30, sinks=0, entries=0),
+        FunctionFact(_eid(EntityKind.SYMBOL, "diag_emit"), "diag_emit", paths[2], 30, sinks=1, entries=0),
     )
     entries = (
         EntryFact(

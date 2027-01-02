@@ -57998,7 +57998,7 @@
     "src/appsec_review/review/finding_severity/__init__.py": "c0dd3a498074634ea3b4cc41a67af3c0d7bcd3c413d5416ac5c7e02bfe70afa9",
     "src/appsec_review/review/finding_severity/adjudicator.py": "f3c7bebbab8349f33ba2828737ccbeb777cf57b3b174c11348dec87c98269062",
     "src/appsec_review/review/finding_severity/contracts.py": "40cb03be1501ed526b8fd4a97527eb111ba64409c337da3251c09ad24a6f2065",
-    "src/appsec_review/review/hunt_plan.py": "e60a54c6eb12b9bb44030c8d06efcbdeb3f82c89eeda78c3889ad84910653d92",
+    "src/appsec_review/review/hunt_plan.py": "e508dc48c42edeae4849aa400a44fcf28b6284d63295496530cdb83796ada500",
     "src/appsec_review/review/hunt_plan_settings.py": "ce8e9f37ca06a0e528c9963a0348edf490b90b012796eedb0f46b780dd90cc3f",
     "src/appsec_review/review/hunter_activity.py": "2b72fc802ffc11d99b1532255f125667c6d56f57c0536100325a46991ae22431",
     "src/appsec_review/review/identity.py": "add52aa90754f0b74ccc4f1ee0c64f0eda0d9dae91fd81abeea64f35086c8166",

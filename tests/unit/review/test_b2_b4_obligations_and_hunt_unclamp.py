@@ -141,7 +141,7 @@ def _eight_area_fixture(
             name=f"handle_svc_{idx}_{sub}",
             path=paths[idx - 1],
             line=10 * sub,
-            sinks=1 if sub == 1 else 0,
+            sinks=1,
             entries=1 if sub == 1 else 0,
         )
         for idx in range(1, 9)

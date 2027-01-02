@@ -878,7 +878,8 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   hunting campaign plan (`review/hunt_plan.py`, `packages.plan_hunt_campaign`; review protocol v3 section 4,
   T-5030) orders the units by its areas, each planned hunt package carries its area's mission as
   `campaign_area`, and the units the plan does not reach follow in rank order. One planner request covers one
-  brief; a surface larger than `hunting.brief_bounds` gets further briefs, each with its own request. A plan that is
+  brief; a surface larger than `hunting.brief_bounds` gets further briefs, each with its own request. A brief lists
+  the functions with a sink, an entry point, a lead or a threat-model check and counts the others per file. A plan that is
   empty or fails validation twice falls back to the rank with the gap `hunt_plan_unavailable:<code>`; when that
   happens to one of several briefs the gap is `hunt_plan_incomplete`. An integer `hunt_max_units` is a deliberate
   cut: each unit beyond it is a gap `beyond_hunt_max_units:<area>` (`below_hunt_cutoff` without a plan) and counts
