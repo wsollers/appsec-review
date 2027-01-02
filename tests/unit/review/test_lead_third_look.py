@@ -238,3 +238,7 @@ def test_lookups_read_the_accepted_source_by_place_and_by_name_without_its_secre
     assert token not in str(secret)
     none, notes = sources.read([{"path": "src/absent.c", "line": 1}, {}], max_bytes=8_000)
     assert none == () and len(notes) == 2
+
+    asked = {"path": "src/net.cpp", "line": 3, "end_line": 4}
+    stored = {key: asked[key] for key in sorted(asked)}     # as an answer comes back from the recordings
+    assert sources.read([asked], max_bytes=8_000) == sources.read([stored], max_bytes=8_000)

@@ -2989,7 +2989,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.admit_true_but_harmless` | `false` | coverage | true/false |
 | `settings.first_check.admit_undecided` | `true` | coverage | true/false |
 | `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
+| `settings.first_check.check_admitted` | `all` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
 | `settings.first_check.enabled` | `true` | coverage | true/false; must be true while `[vetting]` filters anything |
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_context_setup_bytes` | `8192` | coverage | 0..65536; absent in an older run means `0`, none |
