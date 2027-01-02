@@ -93,7 +93,7 @@ identities (enforced against `forbidden_markers` and `origin_actor_records`). Th
 propositions and checked their reachability. This job decides on them again in its one
 [issue stream](filtered-issue-stream.md#the-clubs-propositions) and pays only for ratings that are missing. Two
 verifiers look at each proposition that is left, which costs more than rating every lead. So
-`club_verification.verify_propositions` starts only when both lanes have their packages. It then runs
+`club_verification.verify_propositions` starts only when every lead is rated. It needs no packages, so it doesn't wait for them. It runs
 blind `independent_verifier` execution (`independent-club-verifier-bridge/1`,
 `review/independence.py::verify_independence()`) and bounded SAST-blind scope-expansion re-verification
 (`rounds.max_reanalysis_bounces`) concurrently with `lead_review.teams` and `hunt_review.teams`.

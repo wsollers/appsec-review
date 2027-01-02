@@ -122,6 +122,7 @@ from appsec_review.review.lead_triage import (
 )
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, ClaimState, IntegrityError, Lane, Predicate
+from appsec_review.review.package_workers import SplitBuild
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, PackageDocument, PackageDocumentCache, PackageSettings, StoredPackage, StoredUnitContext,
     UnitContextCache, assemble_packages, largest_part, load_unit_context, publish_packages, resolve_sca_review_lens,
@@ -145,7 +146,7 @@ from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.scoring_total import ScoringTotal
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
-from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
+from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor, capacity
 from appsec_review.runtime.artifacts import completed_instances, unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.oom_guard import in_isolated_worker, limit_malloc_arenas
@@ -1167,6 +1168,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         behavior_core=core,
                         hunt_selection=hunt_plan.selection_from_document(plan_doc),
                         document_navigation=True,
+                        split=SplitBuild(out_dir, lambda: RetrievalCore(
+                            unit.job.run_root.parent, scope.run_id, manifest_sha256=scope.manifest_sha256,
+                            manifest_path=scope.manifest_path, limits=retrieval_limits(unit.job))),
                     )
             finally:
                 core.close()
@@ -1183,6 +1187,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         computed_assembly,
                         out_dir,
                         run_root=unit.job.run_root,
+                        allowed=capacity.split_slots,
                     )
                     manifest_sha = file_sha256(manifest_path)
                     atomic_json(
@@ -2192,8 +2197,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
         return preverify_out
 
-    # Nothing starts paying for a full review before every lead is rated and both lanes have their packages. That
-    # includes the club's claims: two verifiers look at each, so they cost more than all the ratings together.
+    # No full review starts before every lead is rated. The club's claims need no packages, so their two verifiers
+    # start then, while the packages are still being built.
     assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
         Unit("scope.accept_manifest", accept),
@@ -2204,7 +2209,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
         Unit("lead_review.teams", review(Lane.LEAD), assembled),
         Unit("hunt_review.teams", review(Lane.HUNT), assembled),
-        Unit("club_verification.verify_propositions", verify_club_propositions, assembled),
+        Unit("club_verification.verify_propositions", verify_club_propositions, ("triage.lead_severity",)),
         Unit("merge.claims", merge, ("lead_review.teams", "hunt_review.teams")),
         Unit("adjudicate.apply_policy", adjudicate_unit, ("merge.claims",)),
         Unit("scoring.score_claims", score, ("adjudicate.apply_policy",)),

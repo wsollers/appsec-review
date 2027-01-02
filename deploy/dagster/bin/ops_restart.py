@@ -546,8 +546,8 @@ class Restart:
                 self.refuse(f"the parent run continues more than {CHAIN_RUNS} runs, or itself. {self.untouched}")
             run = self.chain_run(run["parentRunId"])
 
-    def check_fit(self, parent: dict, plan: RestartPlan, graph: dict) -> None:
-        """What the launch check would refuse, found before anything is stopped or reloaded."""
+    def check_fit(self, parent: dict, plan: RestartPlan, graph: dict) -> set[str]:
+        """What the launch check would refuse, found before anything is stopped or reloaded; the steps that run again."""
         import reexecute_run
         from appsec_review.orchestration.restart_graph import plan_steps, without
         from appsec_review.orchestration.topology import project_dependencies
@@ -579,6 +579,7 @@ class Restart:
                         "Name the job of each step with --rerun-job to run it again")
         self.ops.say(f"  checked: {len(selected)} of {len(current)} steps run again; the other steps and the "
                      "configuration fit the parent run")
+        return selected
 
     # -- how to launch
     def recorded_target(self, dispatches: list[dict]) -> str | None:
@@ -864,7 +865,8 @@ class Restart:
         if not plan.rerun:
             say("every job of this run has finished; nothing to restart (use --rerun-job <job> to repeat one)")
             return ops.OK
-        self.check_fit(parent, plan, graph)
+        selected = self.check_fit(parent, plan, graph)
+        ops.guard_windows_codeql(code, options[1], ops.resolve_overlay(options[3]) or "", selected)
         if args.dry_run:
             self.print_steps(active, options, parent, plan, commit)
             return ops.OK

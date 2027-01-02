@@ -1887,6 +1887,16 @@ def copy_slots(live: int, waiting: int, size: int) -> int:
     return current.copy_workers(live, waiting, size) if current is not None else min(4, os.cpu_count() or 1)
 
 
+def split_slots(live: int, waiting: int, size: int) -> int:
+    """How many processes may share a stage's own work when each holds ``size`` bytes of its own.
+
+    The same share as for copies: half of the free processors, and no more than fit into the free memory. A retry
+    after a fault gets two at most.
+    """
+    allowed = copy_slots(live, waiting, size)
+    return min(2, allowed) if os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1" else allowed
+
+
 def copy_batch_bytes(largest: int) -> int:
     """How many bytes of files one copy thread takes at once when the largest file has ``largest`` bytes."""
     return max(_THREAD_BYTES, largest)
