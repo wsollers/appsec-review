@@ -71,6 +71,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import sys
+import threading
 from typing import Callable, Any
 
 from appsec_review.config.limits import CountLimit, parse_count_limit
@@ -438,6 +439,10 @@ class UnitContext:
     document: Mapping[str, Any]
     body: bytes
 
+    @property
+    def size_bytes(self) -> int:
+        return len(self.body)
+
     @cached_property
     def sha256(self) -> str:
         return hashlib.sha256(self.body).hexdigest()
@@ -479,6 +484,10 @@ class Package:
     body: bytes
     # The document a hunt body references, or a finding-lead body that had to leave something out.
     unit_context: UnitContext | None = None
+
+    @property
+    def size_bytes(self) -> int:
+        return len(self.body)
 
     @property
     def sha256(self) -> str:
@@ -603,6 +612,187 @@ def resolve_package_document(package_path: Path, *,
     if reference["sha256"] not in unit_contexts:
         unit_contexts[reference["sha256"]] = load_unit_context(assembly_dir, reference)
     return merge_unit_context(document, unit_contexts[reference["sha256"]])
+
+
+class UnitContextCache:
+    """The last few verified unit contexts by hash. All of a large target's don't fit in memory together."""
+
+    def __init__(self, limit: int = 4) -> None:
+        self._limit = limit
+        self._documents: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def load(self, assembly_dir: Path, reference: Mapping[str, Any]) -> dict[str, Any]:
+        sha256 = str(reference["sha256"])
+        with self._lock:
+            if sha256 in self._documents:
+                self._documents.move_to_end(sha256)
+                return self._documents[sha256]
+        document = load_unit_context(assembly_dir, reference)
+        with self._lock:
+            self._documents[sha256] = document
+            self._documents.move_to_end(sha256)
+            while len(self._documents) > self._limit:
+                self._documents.popitem(last=False)
+        return document
+
+
+def _read_published(path: Path, sha256: str, label: str) -> bytes:
+    try:
+        body = path.read_bytes()
+    except OSError as exc:
+        raise IntegrityError(f"{label} is missing or unreadable") from exc
+    if hashlib.sha256(body).hexdigest() != sha256:
+        raise IntegrityError(f"{label} changed after assembly")
+    return body
+
+
+@dataclass(frozen=True, slots=True)
+class StoredUnitContext:
+    """A published unit context that is read, and checked against its hash, each time it is used."""
+
+    unit_key: str
+    sha256: str
+    path: str
+    size_bytes: int
+    counts: Mapping[str, int]
+    assembly_dir: Path
+    cache: UnitContextCache
+
+    @classmethod
+    def from_entry(
+        cls, entry: Mapping[str, Any], assembly_dir: Path, cache: UnitContextCache,
+    ) -> StoredUnitContext:
+        return cls(
+            str(entry["unit_key"]), str(entry["sha256"]), str(entry["path"]), int(entry["bytes"]),
+            dict(entry["counts"]), assembly_dir, cache,
+        )
+
+    @property
+    def document(self) -> dict[str, Any]:
+        return self.cache.load(self.assembly_dir, self.reference())
+
+    @property
+    def entity_ids(self) -> frozenset[str]:
+        return frozenset(self.document["entity_ids"])
+
+    @property
+    def body(self) -> bytes:
+        return _read_published(self.assembly_dir / self.path, self.sha256, f"unit context {self.sha256}")
+
+    def reference(self) -> dict[str, Any]:
+        return {
+            "schema": UNIT_CONTEXT_SCHEMA, "path": self.path, "sha256": self.sha256,
+            "size_bytes": self.size_bytes, "counts": dict(self.counts),
+        }
+
+    def entry(self) -> dict[str, Any]:
+        return {
+            "unit_key": self.unit_key, "schema": UNIT_CONTEXT_SCHEMA, "path": self.path,
+            "sha256": self.sha256, "bytes": self.size_bytes, "counts": dict(self.counts),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPackage:
+    """A published package whose body stays on disk."""
+
+    package_id: str
+    kind: str
+    lane: str
+    lead_family: str | None
+    partition_key: str
+    lead_ids: tuple[str, ...]
+    unit_key: str | None
+    sha256: str
+    size_bytes: int
+    file: Path
+    unit_context: StoredUnitContext | None = None
+
+    @property
+    def body(self) -> bytes:
+        return _read_published(self.file, self.sha256, f"review package {self.package_id}")
+
+    def document(self) -> dict[str, Any]:
+        return json.loads(self.body)
+
+    def resolved(self) -> dict[str, Any]:
+        document = self.document()
+        if self.unit_context is None:
+            return document
+        return merge_unit_context(document, self.unit_context.document)
+
+    def entry(self) -> dict[str, Any]:
+        return {
+            "package_id": self.package_id, "kind": self.kind, "lane": self.lane,
+            "lead_family": self.lead_family, "partition_key": self.partition_key,
+            "unit_key": self.unit_key, "lead_count": len(self.lead_ids), "sha256": self.sha256,
+            "bytes": self.size_bytes,
+            "unit_context_sha256": None if self.unit_context is None else self.unit_context.sha256,
+        }
+
+
+class PackageDocumentCache:
+    """The last few merged package documents, and the unit contexts they came from."""
+
+    def __init__(self, limit: int = 16) -> None:
+        self._limit = limit
+        self._documents: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._lock = threading.Lock()
+        self._contexts = UnitContextCache()
+
+    def load(
+        self, package_id: str, path: Path, sha256: str, reference: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if sha256 in self._documents:
+                self._documents.move_to_end(sha256)
+                return self._documents[sha256]
+        document = json.loads(_read_published(path, sha256, f"review package {package_id}"))
+        if reference is not None:
+            document = merge_unit_context(document, self._contexts.load(path.parent.parent, reference))
+        with self._lock:
+            self._documents[sha256] = document
+            self._documents.move_to_end(sha256)
+            while len(self._documents) > self._limit:
+                self._documents.popitem(last=False)
+        return document
+
+
+class PackageDocument(Mapping[str, Any]):
+    """A package's merged document, read and checked when it is used."""
+
+    __slots__ = ("package_id", "_path", "_sha256", "_reference", "_cache")
+
+    def __init__(
+        self, package_id: str, path: Path, sha256: str, reference: Mapping[str, Any] | None,
+        cache: PackageDocumentCache,
+    ) -> None:
+        self.package_id = package_id
+        self._path = path
+        self._sha256 = sha256
+        self._reference = reference
+        self._cache = cache
+
+    def load(self) -> dict[str, Any]:
+        return self._cache.load(self.package_id, self._path, self._sha256, self._reference)
+
+    def __getitem__(self, key: str) -> Any:
+        # The reference answers how large a package is without reading it.
+        if key == "unit_context" and self._reference is not None:
+            return self._reference
+        return self.load()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.load())
+
+    def __len__(self) -> int:
+        return len(self.load())
+
+
+def loaded_document(document: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``document`` as a plain mapping, read once. For code that looks at many of its parts."""
+    return document.load() if isinstance(document, PackageDocument) else document
 
 
 def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:

@@ -13,6 +13,7 @@ from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.bounded_club import ClubNomination, ClubQuestion, ClubRegister
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError, Lane
+from appsec_review.review.packages import loaded_document
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.source_windows import MAX_LINE_CHARS
 from appsec_review.review.teams import TeamUnavailable
@@ -91,7 +92,7 @@ def _locator_answer(result: Mapping[str, Any]) -> dict[str, Any]:
 
 def _packet(ctx: ReviewContext, scope: AcceptedScope, work: PackageWork, question: ClubQuestion,
             nominations: Sequence[ClubNomination]) -> tuple[dict[str, Any], dict[str, Any], str | None]:
-    package = work.document
+    package = loaded_document(work.document)
     if (package["run_id"] != scope.run_id or package["manifest_sha256"] != scope.manifest_sha256
             or package["target_snapshot"] != scope.target_snapshot or package["package_id"] != work.package_id):
         raise IntegrityError("bounded club package/run/manifest/snapshot pin mismatch")

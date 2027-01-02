@@ -235,6 +235,7 @@ from appsec_review.review.packages import (
     SCA_TIER_LIBRARY_LINKED,
     SCA_TIER_SYMBOL_REACHABLE,
     resolve_sca_review_lens,
+    loaded_document,
 )
 from appsec_review.review.request_store import RequestStore
 from appsec_review.review.streaming_pipeline import (
@@ -996,8 +997,9 @@ class ReviewContext:
         with self._lock:
             cached = self._views.get(work.package_id)
         if cached is None:
+            document = loaded_document(work.document)
             cached = build_view(
-                work.document,
+                document,
                 self.core,
                 ViewLimits.from_settings(self.settings.packages),
                 scanner_blind=blind,
@@ -1008,7 +1010,7 @@ class ReviewContext:
                 else None,
             )
             if blind:
-                leaks = audit_scanner_blind_leakage(work.document, dict(cached.document))
+                leaks = audit_scanner_blind_leakage(document, dict(cached.document))
                 if leaks:
                     raise IntegrityError(
                         f"scanner_blind_leakage: hunt package {work.package_id} leaked scanner fields: "
@@ -1856,7 +1858,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         authors=authors,
     )
     if role == Role.HYPOTHESIS_HUNTER:
-        cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
+        cell.assignment = hunter_activity.assignment(spec, capability, loaded_document(work.document), routing, guidance["bundle"],
             configured=(work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()) or str(work.unit_key or "").split("@area:", 1)[0] in getattr(ctx.settings.lanes, "hunt_unit_keys", ())))
     return cell
 
@@ -2734,7 +2736,7 @@ def _apply_sca_lead_routing(
 
 def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
     """persona-routing/2 and stack-routing/1 for one package, with every basis recorded."""
-    document = work.document
+    document = loaded_document(work.document)
     scope = document["scope"]
     languages: dict[str, float] = {}
     for identity in scope.get("source_ids", ()):
@@ -2967,7 +2969,7 @@ def _package_has_crypto_signal(
             or _cwe_is_crypto(seed.get("weakness_cwe"))
         ):
             return True
-    doc = work.document if isinstance(work.document, Mapping) else {}
+    doc = loaded_document(work.document) if isinstance(work.document, Mapping) else {}
     unit_facets = doc.get("unit_facets")
     if isinstance(unit_facets, Mapping):
         for fvals in unit_facets.values():
@@ -3187,7 +3189,7 @@ def _covers_for_unlaunched(ctx: Any, min_count: int) -> Mapping[str, Sequence[st
 
 def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
     """Pure in-memory routing for unlaunched packages (0 SQLite queries)."""
-    document = work.document if isinstance(work.document, Mapping) else {}
+    document = loaded_document(work.document) if isinstance(work.document, Mapping) else {}
     scope = document.get("scope") if isinstance(document.get("scope"), Mapping) else {}
     source_languages = getattr(ctx, "source_languages", None) or {}
     build_unit_languages = getattr(ctx, "build_unit_languages", None) or {}
@@ -3390,8 +3392,8 @@ def _unlaunched_red_cell(
     manifest_sha256 = (
         getattr(getattr(ctx, "core", None), "manifest_sha256", None)
         or (
-            str(work.document["manifest_sha256"])
-            if isinstance(work.document, Mapping) and work.document.get("manifest_sha256")
+            str(document["manifest_sha256"])
+            if document.get("manifest_sha256")
             else None
         )
         or "0" * 64
@@ -3489,7 +3491,7 @@ def _unlaunched_red_cell(
         cell.assignment = hunter_activity.assignment(
             spec,
             capability,
-            work.document,
+            loaded_document(work.document),
             routing,
             guidance["bundle"],
             configured=(work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()) or str(work.unit_key or "").split("@area:", 1)[0] in getattr(ctx.settings.lanes, "hunt_unit_keys", ())),
@@ -6954,7 +6956,7 @@ def _build_sca_tier_claims_under_lock(
         return []
     primary_idx, primary_red = primary_pair
     ctx = pkg_state.ctx
-    doc = work.document
+    doc = loaded_document(work.document)
     corroboration = (doc.get("neighborhood") or {}).get("corroboration") or ()
     applicable_rows = [
         row for row in corroboration
@@ -9579,7 +9581,7 @@ def _package_place(room: PackageRoom, pkg_state: _StreamingPackageState) -> Pack
         # A hunt package names the size of its unit context; to write out all of a huge one again takes too long.
         size = unit_context.get("size_bytes") if isinstance(unit_context, Mapping) else None
         pkg_state.place = room.place(
-            len(pkg_state.work.entities), size if type(size) is int else len(canonical_json(document)))
+            len(pkg_state.work.entities), size if type(size) is int else len(canonical_json(loaded_document(document))))
     return pkg_state.place
 
 
