@@ -89,6 +89,7 @@ from appsec_review.retrieval.core import (
 )
 
 _REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
+from appsec_review.retrieval.index import _entity_lookup
 from appsec_review.retrieval.observations import SEVERITY_ORDER
 from appsec_review.reachability.published import published_stores
 from appsec_review.retrieval.workers import open_worker_core
@@ -476,13 +477,14 @@ def _membership(scope: AcceptedScope, entities: set[str]) -> dict[str, set[str]]
     def held(shard: Mapping[str, Any]) -> list[str]:
         present: list[str] = []
         with open_shard(scope.run_root, shard) as database:
+            rows_by_identity = _entity_lookup(database)
             for offset in range(0, len(ordered), _MEMBERSHIP_CHUNK):
                 chunk = ordered[offset:offset + _MEMBERSHIP_CHUNK]
                 rows = ",".join("(?)" for _ in chunk)
                 # One lookup per identity: a widely used function has very many relations, and one is enough.
                 present.extend(identity for (identity,) in database.execute(
                     f"WITH wanted(identity) AS (VALUES {rows}) SELECT identity FROM wanted WHERE "
-                    "EXISTS (SELECT 1 FROM entities WHERE entities.identity = wanted.identity) "
+                    f"EXISTS (SELECT 1 FROM {rows_by_identity} WHERE entities.identity = wanted.identity) "
                     "OR EXISTS (SELECT 1 FROM relations WHERE relations.source_id = wanted.identity) "
                     "OR EXISTS (SELECT 1 FROM relations WHERE relations.target_id = wanted.identity)", chunk))
         return present
