@@ -18,7 +18,6 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
-from ..jobs.job_dependency_intelligence.native_advisories import RECORD_KIND_SUMMARY, TOOL_ID
 from .c_subjects import CRYPTOGRAPHY, LOGIN_CHECK, REMOTE_REQUEST, SESSION_STATE, SIGN_IN, scan_excerpt
 from .session_code import words
 
@@ -83,6 +82,9 @@ def _looked_up(lookups: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str, str
 
     A product without a single database row was compared with nothing, so its result proves nothing.
     """
+    # Imported here because jobs that this job's own inputs depend on import this package.
+    from ..jobs.job_dependency_intelligence.native_advisories import RECORD_KIND_SUMMARY, TOOL_ID
+
     return frozenset(
         (str(dependency), str(row.get("package_version")))
         for row in lookups
